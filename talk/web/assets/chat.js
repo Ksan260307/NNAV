@@ -1,0 +1,473 @@
+/* 会話画面
+ *   音声認識: Web Speech API (SpeechRecognition)   ※Chrome / Edge
+ *   読み上げ: voice.js (文ごとに区切って届いた端から読む)
+ * 成長状況はここには出さない(成長画面 growth.html)。
+ */
+"use strict";
+
+const chatEl = $("chat");
+
+const state = {
+  busy: false,          // 返事待ち
+  convMode: false,      // 会話モード(マイク ON)
+  listening: false,
+  emptyRounds: 0,
+  speechLang: "en-US",
+  msgEls: new Map(),    // id -> element
+};
+
+// スマホのコントローラー(remote.html)。つながっている間、ナビの声はスマホから出す
+const remote = {
+  enabled: false,       // サーバが --remote で起動している
+  phoneSpeaker: false,  // スマホが声を出している(この PC は読み上げない)
+  wait: null,           // スマホが読み終えるのを待っている { id, timer, then }
+  lastReport: "",
+};
+const pcSpeaks = () => !remote.phoneSpeaker;
+
+// ---------------------------------------------------------------------------
+// 表示
+// ---------------------------------------------------------------------------
+function scrollDown() { chatEl.scrollTop = chatEl.scrollHeight; }
+
+function sysLine(text, cls = "") {
+  chatEl.appendChild(el("div", "sys " + cls, text));
+  scrollDown();
+}
+
+/** メッセージを 1 件追加する。各メッセージの下に「日本語訳」ボタンを付ける。 */
+function addMessage(m) {
+  const isNavi = m.role === "assistant";
+  const wrap = el("div", "msg " + (isNavi ? "navi" : "user") + (m.proactive ? " proactive" : ""));
+  const bubble = el("div", "bubble", m.text || "");
+  wrap.appendChild(bubble);
+
+  const actions = el("div", "actions");
+  const trBtn = el("button", "act tr", "日本語訳");
+  trBtn.type = "button";
+  trBtn.addEventListener("click", () => toggleTranslation(wrap));
+  actions.appendChild(trBtn);
+
+  if (isNavi) {
+    const say = el("button", "act", "🔊 もう一度");
+    say.type = "button";
+    say.addEventListener("click", () => { tts.cancel(); tts.say(bubble.textContent); });
+    const up = el("button", "act", "👍");
+    const down = el("button", "act", "👎");
+    up.type = down.type = "button";
+    up.title = "いい返事";
+    down.title = "いまいち";
+    if (m.rating === 1) up.classList.add("on");
+    if (m.rating === -1) down.classList.add("on");
+    up.addEventListener("click", () => rate(wrap, true, up, down));
+    down.addEventListener("click", () => rate(wrap, false, down, up));
+    actions.append(say, up, down);
+  }
+  wrap.appendChild(actions);
+
+  if (m.ja) wrap.dataset.ja = m.ja;
+  if (m.id) setMsgId(wrap, m.id);
+  chatEl.appendChild(wrap);
+  scrollDown();
+  return wrap;
+}
+
+function setMsgId(wrap, id) {
+  wrap.dataset.id = id;
+  state.msgEls.set(id, wrap);
+}
+
+async function toggleTranslation(wrap) {
+  const btn = wrap.querySelector(".act.tr");
+  const box = wrap.querySelector(".ja");
+  if (box) {                       // 2 回目以降は表示/非表示の切り替え
+    box.hidden = !box.hidden;
+    btn.classList.toggle("on", !box.hidden);
+    return;
+  }
+  if (wrap.dataset.ja) { showTranslation(wrap, wrap.dataset.ja); return; }
+  const id = wrap.dataset.id;
+  if (!id) { toast("返事が終わってから押してください"); return; }
+  btn.disabled = true;
+  btn.textContent = "翻訳中…";
+  try {
+    const j = await sendJSON("POST", "/api/translate", { id });
+    wrap.dataset.ja = j.ja;
+    showTranslation(wrap, j.ja);
+  } catch (e) {
+    toast("翻訳に失敗しました: " + e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "日本語訳";
+  }
+}
+
+function showTranslation(wrap, ja) {
+  const actions = wrap.querySelector(".actions");
+  wrap.insertBefore(el("div", "ja", ja), actions.nextSibling);
+  wrap.querySelector(".act.tr").classList.add("on");
+  if (wrap === chatEl.lastElementChild) scrollDown();
+}
+
+async function rate(wrap, positive, btn, other) {
+  const id = wrap.dataset.id;
+  if (!id) return;
+  try {
+    await sendJSON("POST", "/api/feedback", { id, positive });
+    btn.classList.add("on");
+    other.classList.remove("on");
+  } catch { toast("送信できませんでした"); }
+}
+
+/** 振り返りの結果(英語の添削・表現)をユーザー発話の下に出す。ナビの記憶や成長は出さない。 */
+function showReflection(ev) {
+  const wrap = state.msgEls.get(ev.reply_to);
+  if (!wrap) return;
+  const parts = [];
+  for (const c of ev.corrections || []) {
+    const fix = el("span", "fix");
+    fix.append(el("span", "wrong", c.original), " → ", el("span", "right", c.corrected));
+    if (c.explanation) fix.append(el("span", "why", c.explanation));
+    parts.push(fix);
+  }
+  for (const g of ev.good || []) parts.push(el("span", "learned", "👏 いい表現: " + g));
+  for (const t of ev.taught || []) parts.push(el("span", "learned", "📘 覚えたい表現: " + t));
+  if (!parts.length) return;
+  const note = el("div", "note");
+  note.append(...parts);
+  wrap.appendChild(note);
+  if (wrap.nextElementSibling === chatEl.lastElementChild || wrap === chatEl.lastElementChild) scrollDown();
+}
+
+function setAvatar(mode) {
+  const a = $("avatar");
+  a.classList.toggle("speaking", mode === "speaking");
+  a.classList.toggle("thinking", mode === "thinking");
+  a.classList.toggle("listening", mode === "listening");
+}
+tts.onState = (mode) => setAvatar(mode);
+
+function updateTtsQuick() {
+  const b = $("ttsQuick");
+  b.textContent = tts.enabled ? "🔊" : "🔇";
+  b.title = tts.enabled ? "読み上げ ON(押すと OFF)" : "読み上げ OFF(押すと ON)";
+}
+$("ttsQuick").addEventListener("click", () => { tts.setEnabled(!tts.enabled); updateTtsQuick(); });
+
+// ---------------------------------------------------------------------------
+// 音声認識
+// ---------------------------------------------------------------------------
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null;
+let finalText = "";
+
+function setupRecognition() {
+  if (!SR) {
+    $("micBtn").disabled = true;
+    $("hint").textContent = "このブラウザは音声認識に対応していません。Chrome か Edge で開くとマイクが使えます(テキスト入力は使えます)。";
+    return;
+  }
+  rec = new SR();
+  rec.interimResults = true;
+  rec.continuous = false;   // 話し終えて間が空いたら区切る
+  rec.maxAlternatives = 1;
+
+  rec.onstart = () => { state.listening = true; finalText = ""; updateMic(); setAvatar("listening"); };
+  rec.onresult = (e) => {
+    let interim = "";
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const r = e.results[i];
+      if (r.isFinal) finalText += r[0].transcript;
+      else interim += r[0].transcript;
+    }
+    const box = $("interim");
+    box.hidden = false;
+    box.textContent = (finalText + " " + interim).trim() || "…";
+  };
+  rec.onerror = (e) => {
+    if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+      state.convMode = false;
+      toast("マイクの使用が許可されていません。ブラウザのアドレスバーから許可してください。", 6000);
+    } else if (e.error === "network") {
+      toast("音声認識サービスに接続できません。");
+    }
+  };
+  rec.onend = () => {
+    state.listening = false;
+    $("interim").hidden = true;
+    setAvatar("");
+    const text = finalText.trim();
+    finalText = "";
+    if (text) {
+      state.emptyRounds = 0;
+      send(text, "voice");
+    } else if (state.convMode && !state.busy) {
+      // 何も聞こえなかった。しばらく続いたら一時停止する
+      state.emptyRounds++;
+      if (state.emptyRounds >= 4) {
+        state.convMode = false;
+        state.emptyRounds = 0;
+        toast("しばらく声が聞こえなかったので、マイクを止めました。");
+      } else {
+        setTimeout(listen, 250);
+      }
+    }
+    updateMic();
+  };
+}
+
+function listen() {
+  if (!rec || state.listening || state.busy || !state.convMode) return;
+  rec.lang = state.speechLang;
+  try { rec.start(); } catch { /* すでに開始している */ }
+}
+
+function updateMic() {
+  const b = $("micBtn");
+  b.classList.toggle("active", state.convMode && state.listening);
+  b.classList.toggle("paused", state.convMode && !state.listening);
+  b.title = state.convMode ? "会話モードを終了" : "話しかける";
+  reportPc();
+}
+
+/** 会話モード(マイク)の ON/OFF。PC のボタンとスマホのボタンの両方から呼ぶ。 */
+function setConvMode(on) {
+  if (!rec) { reportPc(); return; }
+  if (!on) {
+    state.convMode = false;
+    cancelWait();
+    if (state.listening) rec.abort();
+    updateMic();
+    return;
+  }
+  if (state.convMode && (state.listening || state.busy)) { reportPc(); return; }
+  state.convMode = true;
+  state.emptyRounds = 0;
+  cancelWait();
+  tts.cancel();               // ナビが話している途中でも割り込める
+  updateMic();
+  listen();
+}
+
+$("micBtn").addEventListener("click", () => setConvMode(!state.convMode));
+
+// ---------------------------------------------------------------------------
+// 送信と受信
+// ---------------------------------------------------------------------------
+function errorBubble(text) {
+  const e = addMessage({ role: "assistant", text });
+  e.classList.add("error");
+  e.querySelector(".actions").remove();
+}
+
+async function send(text, source) {
+  text = text.trim();
+  if (!text || state.busy) return;
+  state.busy = true;
+  $("sendBtn").disabled = true;
+  if (state.listening) rec.abort();
+  tts.cancel();
+
+  const userEl = addMessage({ role: "user", text });
+  let naviEl = null;
+  let bubble = null;
+  let replyId = null;
+  let replyLen = 0;
+  setAvatar("thinking");
+  reportPc();
+
+  try {
+    const r = await fetch(api("/api/chat"), {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, source }),
+    });
+    if (!r.ok || !r.body) throw new Error(await errorText(r));
+    const reader = r.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf("\n\n")) >= 0) {
+        const chunk = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        for (const line of chunk.split("\n")) {
+          if (!line.startsWith("data: ")) continue;
+          const ev = JSON.parse(line.slice(6));
+          if (ev.type === "user") {
+            setMsgId(userEl, ev.id);
+          } else if (ev.type === "delta") {
+            if (!naviEl) {
+              naviEl = addMessage({ role: "assistant", text: "" });
+              bubble = naviEl.querySelector(".bubble");
+              bubble.classList.add("typing");
+            }
+            bubble.textContent += ev.text;
+            if (pcSpeaks()) tts.feed(ev.text);
+            scrollDown();
+          } else if (ev.type === "done") {
+            if (!naviEl) naviEl = addMessage({ role: "assistant", text: ev.text });
+            naviEl.querySelector(".bubble").classList.remove("typing");
+            naviEl.querySelector(".bubble").textContent = ev.text;
+            setMsgId(naviEl, ev.id);
+            replyId = ev.id;
+            replyLen = ev.text.length;
+            if (pcSpeaks()) tts.flush();
+            if (store.get("autoTr", false)) toggleTranslation(naviEl);
+          } else if (ev.type === "error") {
+            errorBubble(ev.message);
+          }
+        }
+      }
+    }
+  } catch (e) {
+    errorBubble("接続できませんでした: " + e.message);
+    checkServer();
+  } finally {
+    if (bubble) bubble.classList.remove("typing");
+    state.busy = false;
+    $("sendBtn").disabled = false;
+    if (!tts.pending) setAvatar("");
+    reportPc();
+    // 会話モードなら、ナビが話し終えてから次を聞き取る(自分の声を拾わないため)
+    if (state.convMode) {
+      if (remote.phoneSpeaker && replyId) waitPhone(replyId, replyLen, () => setTimeout(listen, 300));
+      else tts.whenIdle(() => setTimeout(listen, 200));
+    }
+  }
+}
+
+$("textForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const input = $("textInput");
+  const text = input.value;
+  if (!text.trim() || state.busy) return;
+  input.value = "";
+  send(text, "text");
+});
+
+function connectEvents() {
+  const es = new EventSource(api("/api/events?role=chat"));
+  es.onmessage = (m) => {
+    const ev = JSON.parse(m.data);
+    switch (ev.type) {
+      case "reflection": showReflection(ev); break;
+      case "proactive":
+        addMessage({ id: ev.id, role: "assistant", text: ev.text, proactive: true });
+        if (!state.busy && pcSpeaks()) tts.say(ev.text);
+        break;
+      case "remote_mic": setConvMode(ev.on); break;
+      case "phone_state": setPhoneSpeaker(ev.phone_speaker); break;
+      case "phone_spoken": if (remote.wait && remote.wait.id === ev.id) finishWait(); break;
+      case "profile": $("naviName").textContent = ev.name; break;
+      case "notice": if (/失敗|エラー|error/i.test(ev.message)) toast(ev.message, 5000); break;
+      default: break;     // 成長・内面の通知は成長画面で見る
+    }
+  };
+}
+
+// ---------------------------------------------------------------------------
+// スマホのコントローラー
+// ---------------------------------------------------------------------------
+/** この画面のマイク状態をサーバへ(スマホのボタン表示に使う)。変化したときだけ。 */
+function reportPc(force = false) {
+  if (!remote.enabled) return;
+  const body = { conv: state.convMode, listening: state.listening, busy: state.busy };
+  const key = JSON.stringify(body);
+  if (!force && key === remote.lastReport) return;
+  remote.lastReport = key;
+  sendJSON("POST", "/api/remote/pc", body)
+    .then((j) => setPhoneSpeaker(j.phone_speaker))
+    .catch(() => { remote.lastReport = ""; });
+}
+
+function setPhoneSpeaker(on) {
+  on = !!on;
+  if (on === remote.phoneSpeaker) return;
+  remote.phoneSpeaker = on;
+  $("remoteBtn").classList.toggle("on", on);
+  $("remoteBtn").title = on ? "スマホとつながっています(ナビの声はスマホから)" : "スマホをコントローラーにする(QR コード)";
+  if (on) {                          // 声はスマホに任せる
+    const resume = state.convMode && !state.busy && !state.listening && tts.pending > 0;
+    tts.cancel();                    // 読み終わり待ちの聞き取りも消えるので、必要なら再開する
+    if (resume) setTimeout(listen, 300);
+  } else if (remote.wait) {
+    finishWait();                    // スマホが離れたら待たずに聞き取りへ
+  }
+}
+
+/** スマホが返事を読み終えるまで聞き取りを待つ(PC のマイクがスマホの声を拾わないように)。 */
+function waitPhone(id, len, then) {
+  cancelWait();
+  const ms = Math.min(60000, 4000 + len * 85);   // 知らせが来なくても、読み終わる頃には再開
+  remote.wait = { id, then, timer: setTimeout(finishWait, ms) };
+}
+function finishWait() {
+  const w = remote.wait;
+  if (!w) return;
+  clearTimeout(w.timer);
+  remote.wait = null;
+  w.then();
+}
+function cancelWait() {
+  if (remote.wait) clearTimeout(remote.wait.timer);
+  remote.wait = null;
+}
+
+async function openRemoteDialog() {
+  const dlg = $("remoteDlg");
+  try {
+    showRemoteInfo(await getJSON("/api/remote/info"));
+  } catch (e) {
+    toast("サーバに接続できません: " + e.message);
+    return;
+  }
+  dlg.showModal();
+}
+
+function showRemoteInfo(info) {
+  $("remoteOn").hidden = !info.enabled;
+  $("remoteOff").hidden = !!info.enabled;
+  $("qrReissue").hidden = !info.enabled;
+  if (!info.enabled) return;
+  const urls = info.urls || [];
+  // サーバが自分で作った SVG(QR コード)。文字列から組み立てたものではない
+  $("qrBox").innerHTML = info.qr || "";
+  $("qrUrl").textContent = urls[0] || "この PC の LAN アドレスが見つかりません。Wi-Fi につながっているか確認してください。";
+  $("qrMore").hidden = urls.length < 2;
+  $("qrOthers").replaceChildren(...urls.slice(1).map((u) => el("div", "qr-url", u)));
+}
+
+$("remoteBtn").addEventListener("click", openRemoteDialog);
+$("remoteClose").addEventListener("click", () => $("remoteDlg").close());
+$("qrReissue").addEventListener("click", async () => {
+  if (!confirm("QR コードを作り直すと、いま接続しているスマホは使えなくなります。作り直しますか?")) return;
+  try { showRemoteInfo(await sendJSON("POST", "/api/remote/reissue")); toast("新しい QR コードを作りました"); }
+  catch (e) { toast("失敗しました: " + e.message); }
+});
+
+async function init() {
+  tts.init();
+  updateTtsQuick();
+  setupRecognition();
+  const ok = await checkServer();
+  if (!ok) return;
+  remote.enabled = !!ok.remote;
+  if (remote.enabled) reportPc(true);
+  try {
+    const j = await getJSON("/api/state");
+    $("naviName").textContent = j.name;
+    document.title = `${j.name} — Navi English Talk`;
+    state.speechLang = j.speech.lang || "en-US";
+    if (store.get("rate", null) === null) tts.rate = j.speech.rate || 1;
+    for (const m of j.messages) addMessage(m);
+    if (!j.messages.length) sysLine("はじめまして。マイクを押して、英語で話しかけてみましょう。例: \"Hi! My name is ...\"");
+  } catch (e) {
+    sysLine("読み込みに失敗しました: " + e.message);
+  }
+  connectEvents();
+}
+
+init();

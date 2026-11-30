@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ナビの設定</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="page">
+  <header class="top">
+    <a class="icon-btn" href="index.html">← 会話</a>
+    <div class="who"><strong>設定</strong></div>
+    <nav class="nav"><a class="icon-btn" href="growth.html">成長</a></nav>
+  </header>
+  <div class="conn" id="conn" hidden></div>
+
+  <main class="content">
+    <form id="profileForm" autocomplete="off">
+      <section class="card">
+        <h2>プロフィール</h2>
+        <label class="field">名前
+          <input type="text" id="name" maxlength="40" placeholder="未設定なら会話で付けた名前を使います">
+          <span class="muted small" id="nameHint"></span>
+        </label>
+        <label class="field">プロフィール(年齢設定・生い立ち・好きなものなど)
+          <textarea id="profile" rows="3" maxlength="2000" placeholder="例: I'm a young Navi who lives in Kei's PC. I love space, cats, and rainy days."></textarea>
+        </label>
+      </section>
+
+      <section class="card">
+        <h2>しゃべり方</h2>
+        <div class="grid3">
+          <label class="field">口調
+            <select id="formality">
+              <option value="casual">くだけた(親友)</option>
+              <option value="friendly">フレンドリー</option>
+              <option value="polite">ていねい(先生)</option>
+            </select>
+          </label>
+          <label class="field">話す量
+            <select id="talkative">
+              <option value="short">少なめ</option>
+              <option value="normal">ふつう</option>
+              <option value="chatty">おしゃべり</option>
+            </select>
+          </label>
+          <label class="field">英語の難しさ
+            <select id="english_level">
+              <option value="auto">自動(あなたに合わせる)</option>
+              <option value="easier">やさしめ</option>
+              <option value="harder">少し難しめ</option>
+            </select>
+          </label>
+        </div>
+        <label class="field">口癖(カンマ区切り)
+          <input type="text" id="catchphrases" maxlength="300" placeholder="例: Awesome!, You know what?">
+        </label>
+        <label class="field">しゃべり方のメモ
+          <textarea id="speaking_notes" rows="2" maxlength="2000" placeholder="例: よく褒めてくれる。ときどきダジャレを言う。"></textarea>
+        </label>
+      </section>
+
+      <section class="card">
+        <h2>性格</h2>
+        <p class="muted small">ナビのふだんの性格を決めます。会話のたびにナビの気持ちはこの性格を中心に揺れ動き、その気持ちが返事の調子に表れます。気持ちの動きは成長画面で見られます。</p>
+        <label class="check"><input type="checkbox" id="abc_enabled"> 会話で気持ちが揺れ動くようにする</label>
+        <div class="presets" id="presets"></div>
+
+        <div class="slider" data-key="a">
+          <div class="slider-head"><strong>ノリ</strong><output id="a_out"></output></div>
+          <input type="range" id="a" min="0" max="2" step="0.1">
+          <div class="slider-ends"><span>落ち着いて控えめ</span><span>好奇心のまま全力</span></div>
+        </div>
+        <div class="slider">
+          <div class="slider-head"><strong>こだわり</strong><output id="b_out"></output></div>
+          <input type="range" id="b" min="0" max="2" step="0.1">
+          <div class="slider-ends"><span>おおらか</span><span>きっちり完璧主義</span></div>
+        </div>
+        <div class="slider sub">
+          <div class="slider-head"><span>こだわりの向き</span><output id="b_inner_out"></output></div>
+          <input type="range" id="b_inner" min="0" max="1" step="0.1">
+          <div class="slider-ends"><span>外向き(相手の評価を気にする)</span><span>内向き(自分の理想に厳しい)</span></div>
+        </div>
+        <div class="slider">
+          <div class="slider-head"><strong>冷静さ</strong><output id="c_out"></output></div>
+          <input type="range" id="c" min="0" max="2" step="0.1">
+          <div class="slider-ends"><span>その場に夢中</span><span>一歩引いて考える</span></div>
+        </div>
+        <div class="sub">
+          <div class="slider-head"><span>何について冷静に考えるか(比率)</span></div>
+          <div class="grid4">
+            <label class="mini">物事の仕組み <input type="range" id="c1" min="0" max="1" step="0.1"></label>
+            <label class="mini">話の流れ <input type="range" id="c2" min="0" max="1" step="0.1"></label>
+            <label class="mini">自分のこと <input type="range" id="c3" min="0" max="1" step="0.1"></label>
+            <label class="mini">相手との関係 <input type="range" id="c4" min="0" max="1" step="0.1"></label>
+          </div>
+        </div>
+        <div class="slider">
+          <div class="slider-head"><strong>揺れやすさ</strong><output id="volatility_out"></output></div>
+          <input type="range" id="volatility" min="0" max="2" step="0.1">
+          <div class="slider-ends"><span>いつも安定</span><span>会話でころころ変わる</span></div>
+        </div>
+        <div class="slider">
+          <div class="slider-head"><strong>人の反応への敏感さ</strong><output id="social_out"></output></div>
+          <input type="range" id="social" min="1" max="2" step="0.1">
+          <div class="slider-ends"><span>気にしない</span><span>敏感</span></div>
+        </div>
+        <label class="check"><input type="checkbox" id="subtype_mod"> こだわりの向きと冷静さの比率で、揺れ方に癖をつける(上級者向け)</label>
+        <label class="field">性格のメモ
+          <textarea id="notes" rows="2" maxlength="2000" placeholder="例: 負けず嫌いだけど素直。宇宙の話になると止まらない。"></textarea>
+        </label>
+      </section>
+
+      <div class="save-bar">
+        <span class="muted small" id="saveState"></span>
+        <button type="submit" class="primary" id="saveBtn">保存する</button>
+      </div>
+    </form>
+
+    <section class="card">
+      <h2>声 <span class="muted small">このブラウザに保存</span></h2>
+      <label class="field">読み上げの声 <select id="voiceSelect"></select></label>
+      <label class="field">速さ <output id="rateLabel">1.00</output>
+        <input type="range" id="rateInput" min="0.6" max="1.4" step="0.05">
+      </label>
+      <label class="check"><input type="checkbox" id="ttsToggle"> 返事を読み上げる</label>
+      <label class="check"><input type="checkbox" id="autoTrToggle"> ナビの返事を自動で日本語訳する</label>
+      <button type="button" class="wide-btn" id="voiceTest">声を試す</button>
+    </section>
+
+    <section class="card">
+      <h2>接続先 <span class="muted small">このブラウザに保存</span></h2>
+      <p class="muted small">GitHub Pages から開いたときは、あなたの PC で動くサーバに接続します。</p>
+      <label class="field">サーバの URL
+        <input type="text" id="apiBase" placeholder="空欄 = 自動">
+      </label>
+      <div class="row-btns">
+        <button type="button" class="wide-btn" id="apiSave">保存して再読み込み</button>
+        <button type="button" class="wide-btn" id="apiTest">接続を確認</button>
+      </div>
+    </section>
+  </main>
+</div>
+<div class="toast" id="toast" hidden></div>
+<script src="assets/common.js"></script>
+<script src="assets/voice.js"></script>
+<script src="assets/settings.js"></script>
+</body>
+</html>

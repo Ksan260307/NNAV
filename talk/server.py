@@ -1,0 +1,329 @@
+"""ローカル Web サーバ。
+
+画面 (talk/web/) はこのサーバからも、GitHub Pages からも配信できる。
+Pages から開いた場合は、画面がこの PC のサーバ (http://127.0.0.1:8765) に接続する。
+
+  GET  /                     会話画面        /growth.html 成長画面   /settings.html 設定画面
+  GET  /api/health           接続確認
+  GET  /api/state            会話画面用(名前・直近の会話)
+  POST /api/chat             {"text", "source"} → 返事を SSE で少しずつ返す
+  POST /api/feedback         {"id", "positive"}
+  POST /api/translate        {"id"} → {"ja"}
+  GET  /api/growth           成長画面用(段階・記憶・ABC の内面状態)
+  GET  /api/profile          プロフィール・しゃべり方・性格
+  PUT  /api/profile          保存
+  POST /api/abc/reset        内面状態を性格の基準値に戻す
+  POST /api/sleep            いま記憶を整理させる
+  GET  /api/events           裏で起きたこと(添削・成長・自発発話)を SSE で受け取る
+  GET  /api/diary            日記(journal.jsonl)の末尾
+
+  スマホのコントローラー(remote.py。--remote で起動したときだけ LAN に公開)
+  GET  /r/{token}            QR の行き先。合言葉を Cookie に移して /remote.html へ
+  GET  /api/remote/info      [PC のみ] QR コードと接続先
+  POST /api/remote/reissue   [PC のみ] 合言葉を作り直す
+  POST /api/remote/pc        [PC のみ] 会話画面のマイク状態を知らせる
+  GET  /api/remote/state     [スマホ] 名前・直近の会話・マイク状態
+  POST /api/remote/mic       [スマホ] {"on"} PC のマイクを ON/OFF
+  POST /api/remote/hello     [スマホ] {"speaker"} 心拍。スマホから声を出すか
+  POST /api/remote/bye       [スマホ] 画面を閉じた(PC が読み上げを引き継ぐ)
+  POST /api/remote/spoken    [スマホ] {"id"} 返事を読み終えた(PC が聞き取りを再開する)
+  GET  /api/remote/events    [スマホ] 会話とマイク状態の変化を SSE で受け取る
+
+安全のため、別オリジンからの接続は allowed_origins に書いたものだけ許可し、
+Host ヘッダは 127.0.0.1 / localhost のみ受け付ける(DNS リバインディング対策)。
+LAN (スマホ) からは、合言葉の Cookie があるときにコントローラー用の画面と API だけ開ける。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import queue
+from typing import Any, Dict, List, Optional
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from .navi import TalkNavi, _describe_error
+from .remote import COOKIE, COOKIE_MAX_AGE, RemoteHub, is_loopback
+
+LOOPBACK_NAMES = {"127.0.0.1", "localhost", "::1"}
+REMOTE_PC_ONLY = {"/api/remote/info", "/api/remote/reissue", "/api/remote/pc"}
+REMOTE_EVENTS = {"chat_user", "chat_delta", "chat_done", "chat_error", "proactive", "mic_state",
+                 "profile"}
+
+WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+
+
+class ChatIn(BaseModel):
+    text: str
+    source: str = "text"
+
+
+class IdIn(BaseModel):
+    id: str
+
+
+class FeedbackIn(BaseModel):
+    id: str
+    positive: bool
+
+
+class MicIn(BaseModel):
+    on: bool
+
+
+class HelloIn(BaseModel):
+    speaker: bool = True
+
+
+class PcStateIn(BaseModel):
+    conv: bool
+    listening: bool = False
+    busy: bool = False
+
+
+def _sse(event: Dict[str, Any]) -> str:
+    return "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
+
+
+def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None) -> FastAPI:
+    cfg = navi.cfg
+    app = FastAPI(title="Navi English Talk")
+
+    app.add_middleware(CORSMiddleware, allow_origins=list(cfg.allowed_origins),
+                       allow_methods=["GET", "POST", "PUT"], allow_headers=["Content-Type"])
+
+    @app.middleware("http")
+    async def private_network(request: Request, call_next):
+        """公開サイト (Pages) → localhost の接続に Chrome が求める許可ヘッダ。"""
+        response = await call_next(request)
+        if not request.url.path.startswith("/api/"):
+            # 画面の更新がスマホなどに古いまま残らないよう、毎回確かめてから使わせる
+            response.headers.setdefault("Cache-Control", "no-cache")
+        if request.headers.get("access-control-request-private-network") == "true":
+            origin = request.headers.get("origin", "")
+            if origin in cfg.allowed_origins:
+                response.headers["Access-Control-Allow-Private-Network"] = "true"
+        return response
+
+    remote = RemoteHub(cfg.file("remote_token"), cfg.remote_enabled, cfg.port)
+    app.state.remote = remote
+
+    if trusted_hosts is None and not remote.enabled:
+        trusted_hosts = ["*"] if cfg.host in ("0.0.0.0", "::") else ["127.0.0.1", "localhost"]
+    if trusted_hosts is not None:
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=trusted_hosts)
+
+    @app.middleware("http")
+    async def lan_guard(request: Request, call_next):
+        """--remote のとき: PC 自身は今まで通り、LAN (スマホ) はコントローラーだけ。"""
+        if not remote.enabled:
+            return await call_next(request)
+        path = request.url.path
+        if is_loopback(request.client.host if request.client else None):
+            # DNS リバインディング対策(TrustedHost の代わり)
+            if trusted_hosts is None and (request.url.hostname or "") not in LOOPBACK_NAMES:
+                return JSONResponse({"detail": "invalid host"}, status_code=400)
+            return await call_next(request)
+        if path == "/":
+            return RedirectResponse("/remote.html", status_code=303)
+        if path == "/remote.html" or path.startswith("/assets/") or path.startswith("/r/"):
+            return await call_next(request)
+        if path.startswith("/api/remote/") and path not in REMOTE_PC_ONLY:
+            if remote.check(request.cookies.get(COOKIE)):
+                return await call_next(request)
+            return JSONResponse({"detail": "PC の画面に出ている QR コードを読み取り直してください"},
+                                status_code=401)
+        return JSONResponse({"detail": "forbidden"}, status_code=403)
+
+    # ------------------------------------------------------------------
+    @app.get("/api/health")
+    def health() -> Dict[str, Any]:
+        return {"ok": True, "name": navi.name, "app": "navi-english-talk",
+                "remote": remote.enabled}
+
+    @app.get("/api/state")
+    def state() -> Dict[str, Any]:
+        return {
+            "name": navi.name,
+            "messages": navi.recent_messages(40),
+            "speech": {"lang": cfg.speech_lang, "rate": cfg.voice_rate},
+        }
+
+    @app.post("/api/chat")
+    def chat(body: ChatIn) -> StreamingResponse:
+        text = body.text.strip()
+        if not text:
+            raise HTTPException(400, "empty message")
+        source = body.source if body.source in ("voice", "text") else "text"
+
+        def gen():
+            for ev in navi.chat(text, source):
+                yield _sse(ev)
+
+        return StreamingResponse(gen(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache"})
+
+    @app.post("/api/feedback")
+    def feedback(body: FeedbackIn) -> Dict[str, Any]:
+        try:
+            navi.feedback(body.id, body.positive)
+        except KeyError:
+            raise HTTPException(404, "message not found")
+        return {"ok": True}
+
+    @app.post("/api/translate")
+    def translate(body: IdIn) -> Dict[str, Any]:
+        try:
+            return {"id": body.id, "ja": navi.translate(body.id)}
+        except KeyError:
+            raise HTTPException(404, "message not found")
+        except Exception as exc:
+            raise HTTPException(502, _describe_error(exc))
+
+    @app.get("/api/growth")
+    def growth() -> Dict[str, Any]:
+        return navi.status()
+
+    @app.get("/api/profile")
+    def get_profile() -> Dict[str, Any]:
+        return {"profile": navi.profile.to_dict(), "effective_name": navi.name,
+                "learned_name": navi.memory.get("navi", "name")}
+
+    @app.put("/api/profile")
+    async def put_profile(request: Request) -> Dict[str, Any]:
+        try:
+            data = await request.json()
+        except Exception:
+            raise HTTPException(400, "invalid json")
+        if not isinstance(data, dict):
+            raise HTTPException(400, "invalid profile")
+        return {"profile": navi.set_profile(data), "effective_name": navi.name}
+
+    @app.post("/api/abc/reset")
+    def abc_reset() -> Dict[str, Any]:
+        navi.reset_inner_state()
+        return {"ok": True}
+
+    @app.post("/api/sleep")
+    def sleep() -> Dict[str, Any]:
+        summary = navi.sleep()
+        return {"ok": summary is not None, "summary": summary}
+
+    @app.get("/api/diary")
+    def diary(n: int = 50) -> Dict[str, Any]:
+        return {"entries": navi.journal.tail(max(1, min(n, 500)))}
+
+    def event_stream(types: Optional[set] = None, who: str = "") -> StreamingResponse:
+        q = navi.bus.subscribe()
+
+        def presence(delta: int) -> None:
+            """会話画面・コントローラーが開いた/閉じたことを相手に知らせる。"""
+            if not who or not remote.enabled:
+                return
+            speaker_before = remote.phone_state()["phone_speaker"]
+            remote.attach(who, delta)
+            if who == "pc":
+                navi.bus.publish({"type": "mic_state", **remote.pc_state()})
+            elif speaker_before != remote.phone_state()["phone_speaker"]:
+                navi.bus.publish({"type": "phone_state", **remote.phone_state()})
+
+        async def gen():
+            presence(+1)
+            try:
+                yield _sse({"type": "hello"})
+                while True:
+                    try:
+                        ev = await asyncio.to_thread(q.get, True, 15.0)
+                        if types is None or ev.get("type") in types:
+                            yield _sse(ev)
+                    except queue.Empty:
+                        yield ": keep-alive\n\n"
+            finally:
+                navi.bus.unsubscribe(q)
+                presence(-1)
+
+        return StreamingResponse(gen(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache"})
+
+    @app.get("/api/events")
+    async def events(role: str = "") -> StreamingResponse:
+        # 会話画面は role=chat で接続する(スマホに「PC の画面が開いている」と伝えるため)
+        return event_stream(who="pc" if role == "chat" else "")
+
+    # ------------------------------------------------------------------
+    # スマホのコントローラー
+    # ------------------------------------------------------------------
+    @app.get("/r/{token}")
+    def remote_pair(token: str):
+        if not remote.enabled or not remote.check(token):
+            return HTMLResponse(
+                "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+                "<body style='font-family:sans-serif;padding:24px;line-height:1.7'>"
+                "<h2>この QR コードは使えません</h2><p>PC の会話画面で 📱 ボタンを押し、"
+                "表示された新しい QR コードを読み取ってください。</p></body>", status_code=403)
+        resp = RedirectResponse("/remote.html", status_code=303)
+        resp.set_cookie(COOKIE, token, max_age=COOKIE_MAX_AGE, httponly=True, samesite="strict")
+        return resp
+
+    @app.get("/api/remote/info")
+    def remote_info() -> Dict[str, Any]:
+        return remote.info()
+
+    @app.post("/api/remote/reissue")
+    def remote_reissue() -> Dict[str, Any]:
+        if not remote.enabled:
+            raise HTTPException(409, "remote is disabled")
+        remote.reissue()
+        return remote.info()
+
+    @app.post("/api/remote/pc")
+    def remote_pc(body: PcStateIn) -> Dict[str, Any]:
+        st = remote.set_pc(body.conv, body.listening, body.busy)
+        navi.bus.publish({"type": "mic_state", **st})
+        return {**st, **remote.phone_state()}
+
+    @app.get("/api/remote/state")
+    def remote_state() -> Dict[str, Any]:
+        msgs = [{k: m.get(k) for k in ("id", "role", "text", "proactive")}
+                for m in navi.recent_messages(30)]
+        return {"name": navi.name, "messages": msgs, "mic": remote.pc_state()}
+
+    @app.post("/api/remote/mic")
+    def remote_mic(body: MicIn) -> Dict[str, Any]:
+        navi.bus.publish({"type": "remote_mic", "on": body.on})
+        return {"ok": True, "mic": remote.pc_state()}
+
+    @app.post("/api/remote/hello")
+    def remote_hello(body: HelloIn) -> Dict[str, Any]:
+        """スマホの心拍(15 秒ごと)。speaker = スマホから声を出すか。"""
+        if remote.set_phone(body.speaker):
+            navi.bus.publish({"type": "phone_state", **remote.phone_state()})
+        return {"ok": True, "mic": remote.pc_state()}
+
+    @app.post("/api/remote/bye")
+    def remote_bye() -> Dict[str, Any]:
+        """スマホの画面が閉じられた(sendBeacon)。PC が読み上げを引き継ぐ。"""
+        if remote.set_phone(False, online=False):
+            navi.bus.publish({"type": "phone_state", **remote.phone_state()})
+        return {"ok": True}
+
+    @app.post("/api/remote/spoken")
+    def remote_spoken(body: IdIn) -> Dict[str, Any]:
+        """スマホが返事を読み終えた。PC はこれを待ってから聞き取りを再開する。"""
+        navi.bus.publish({"type": "phone_spoken", "id": body.id})
+        return {"ok": True}
+
+    @app.get("/api/remote/events")
+    async def remote_events() -> StreamingResponse:
+        return event_stream(REMOTE_EVENTS, who="phone")
+
+    # 画面(API より後にマウントする)
+    app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
+    return app

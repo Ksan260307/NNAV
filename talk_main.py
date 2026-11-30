@@ -1,0 +1,128 @@
+"""英会話ナビ起動スクリプト。
+
+    python talk_main.py                 # サーバを起動してブラウザで開く
+    python talk_main.py --mock          # Claude を呼ばずに画面だけ試す
+    python talk_main.py --port 9000     # ポートを変える
+    python talk_main.py --data-dir me2  # 別の個体を育てる
+    python talk_main.py --remote        # スマホをコントローラーにする(同じ Wi-Fi に公開)
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import threading
+import webbrowser
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from talk.config import Config  # noqa: E402
+
+
+def make_llm(cfg: Config):
+    """設定に従って Claude への接続を作る。"""
+    has_key = bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
+    backend = cfg.backend
+    if backend == "auto":
+        backend = "api" if has_key else "cli"
+
+    if backend == "api":
+        from talk.llm import LLM
+
+        if not has_key:
+            print("[System] ANTHROPIC_API_KEY が設定されていません。会話するには設定してください。\n"
+                  "         PowerShell:  $env:ANTHROPIC_API_KEY = \"sk-ant-...\"")
+        print("[System] 接続: API キー (Claude Console の従量課金)")
+        return LLM(cfg)
+
+    from talk.llm_cli import ClaudeCodeLLM, CLIError, auth_status, login_command
+
+    try:
+        llm = ClaudeCodeLLM(cfg)
+    except CLIError as exc:
+        print(f"[System] {exc}")
+        sys.exit(1)
+    print(f"[System] 接続: Claude Code CLI (サブスクリプションの使用量) — {llm.cli}")
+    st = auth_status(llm.cli)
+    if st.get("loggedIn"):
+        print(f"[System] ログイン済み ({st.get('authMethod', '?')})")
+    else:
+        print("[System] Claude Code にログインしていません。次のコマンドでログインしてから話しかけてください:\n"
+              f"         {login_command(llm.cli)}")
+    return llm
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Navi English Talk")
+    ap.add_argument("--data-dir", default="talk_data", help="記憶の保存先")
+    ap.add_argument("--host", default=None)
+    ap.add_argument("--port", type=int, default=None)
+    ap.add_argument("--mock", action="store_true", help="Claude を呼ばないフェイクで起動")
+    ap.add_argument("--backend", choices=["auto", "cli", "api"], default=None,
+                    help="cli = サブスクリプション(Claude Code CLI) / api = API キー")
+    ap.add_argument("--no-daemon", action="store_true", help="睡眠・自発発話を無効化")
+    ap.add_argument("--no-browser", action="store_true", help="ブラウザを自動で開かない")
+    ap.add_argument("--remote", action="store_true",
+                    help="スマホをコントローラーにする(同じ Wi-Fi の端末から QR コードで接続)")
+    args = ap.parse_args()
+
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except Exception:
+            pass
+
+    cfg = Config.load(args.data_dir)
+    if args.host:
+        cfg.host = args.host
+    if args.port:
+        cfg.port = args.port
+    if args.no_daemon:
+        cfg.daemon_enabled = False
+    if args.backend:
+        cfg.backend = args.backend
+    cfg.save()
+    if args.remote:                 # その回だけ有効(常に使うなら config.json の remote_enabled)
+        cfg.remote_enabled = True
+    bind_host = cfg.host
+    if cfg.remote_enabled and cfg.host in ("127.0.0.1", "localhost") and not args.host:
+        bind_host = "0.0.0.0"       # スマホから届くように LAN にも公開する
+
+    import uvicorn
+
+    from talk.daemon import NaviDaemon
+    from talk.navi import TalkNavi
+    from talk.server import create_app
+
+    if args.mock:
+        from talk.fake import FakeLLM
+
+        navi = TalkNavi(cfg, llm=FakeLLM())
+        print("[System] --mock: Claude を呼ばずに起動しました(返事は固定文です)。")
+    else:
+        navi = TalkNavi(cfg, llm=make_llm(cfg))
+
+    if cfg.daemon_enabled:
+        NaviDaemon(navi).start()
+
+    url = f"http://{cfg.host}:{cfg.port}/"
+    st = navi.status()
+    print(f"[System] {st['name']} / 段階 {st['stage']['code']} / {st['turns']} ターン / {url}")
+    if cfg.remote_enabled:
+        from talk.remote import lan_addresses
+
+        addrs = ", ".join(lan_addresses()) or "(LAN のアドレスが見つかりません)"
+        print(f"[System] スマホのコントローラー: 有効 (この PC の LAN アドレス: {addrs})\n"
+              "         会話画面の 📱 ボタンで QR コードを出し、同じ Wi-Fi のスマホで読み取ってください。\n"
+              "         Windows のファイアウォールの確認が出たら「プライベート ネットワーク」を許可してください。")
+    if not args.no_browser:
+        threading.Timer(1.2, lambda: webbrowser.open(url)).start()
+    try:
+        uvicorn.run(create_app(navi), host=bind_host, port=cfg.port, log_level="warning")
+    finally:
+        navi.save()
+
+
+if __name__ == "__main__":
+    main()
