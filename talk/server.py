@@ -32,7 +32,11 @@ Pages から開いた場合は、画面がこの PC のサーバ (http://127.0.0
   GET  /api/remote/info      [PC のみ] QR コードと接続先
   POST /api/remote/reissue   [PC のみ] 合言葉を作り直す
   POST /api/remote/pc        [PC のみ] 会話画面のマイク状態を知らせる
-  GET  /api/remote/state     [スマホ] 名前・直近の会話・マイク状態
+  POST /api/remote/interim   [PC のみ] {"text"} 聞き取り中の文字(スマホに字幕として出す)
+  GET  /api/remote/state     [スマホ] 名前・直近の会話・マイク状態・気分・成長段階
+  GET  /api/remote/status    [スマホ] 気分・成長段階・返事の途中か
+  GET  /api/remote/history   [スマホ] ?before=<id> それより前の会話(さかのぼって読む)
+  POST /api/remote/feedback  [スマホ] {"id", "positive"} 👍 / 👎
   POST /api/remote/mic       [スマホ] {"on"} PC のマイクを ON/OFF
   POST /api/remote/chat      [スマホ] {"text"} 入力欄から送る(返事はイベントで流れる)
   POST /api/remote/translate [スマホ] {"id"} → {"ja"} 日本語訳
@@ -50,6 +54,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import mimetypes
 import os
 import queue
 import threading
@@ -69,10 +74,14 @@ from .navi import ProfileConflict, TalkNavi, _describe_error
 from .remote import COOKIE, COOKIE_MAX_AGE, RemoteHub, is_loopback
 
 LOOPBACK_NAMES = {"127.0.0.1", "localhost", "::1"}
-REMOTE_PC_ONLY = {"/api/remote/info", "/api/remote/reissue", "/api/remote/pc"}
+REMOTE_PC_ONLY = {"/api/remote/info", "/api/remote/reissue", "/api/remote/pc", "/api/remote/interim"}
 REMOTE_EVENTS = {"chat_user", "chat_delta", "chat_done", "chat_error", "proactive", "mic_state",
-                 "profile"}
+                 "profile", "reflection", "stage_up", "interim"}
+REMOTE_PAGES = {"/remote.html", "/remote.webmanifest"}   # LAN (スマホ) から開ける画面
+REMOTE_TEXT_MAX = 1000          # スマホの入力欄から送れる長さ
+REMOTE_MSG_KEYS = ("id", "role", "text", "proactive", "ja", "ts", "rating")
 
+mimetypes.add_type("application/manifest+json", ".webmanifest")
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 
 
@@ -98,6 +107,11 @@ class MicIn(BaseModel):
 
 class HelloIn(BaseModel):
     speaker: bool = True
+
+
+class InterimIn(BaseModel):
+    text: str = ""
+    whisper: bool = False    # Whisper で書き起こし中
 
 
 class PcStateIn(BaseModel):
@@ -156,7 +170,7 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
             return await call_next(request)
         if path == "/":
             return RedirectResponse("/remote.html", status_code=303)
-        if path == "/remote.html" or path.startswith("/assets/") or path.startswith("/r/"):
+        if path in REMOTE_PAGES or path.startswith("/assets/") or path.startswith("/r/"):
             return await call_next(request)
         if path.startswith("/api/remote/") and path not in REMOTE_PC_ONLY:
             if remote.check(request.cookies.get(COOKIE)):
@@ -420,12 +434,47 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
         navi.bus.publish({"type": "mic_state", **st})
         return {**st, **remote.phone_state()}
 
+    def remote_msgs(msgs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        return [{k: m.get(k) for k in REMOTE_MSG_KEYS if m.get(k) is not None} for m in msgs]
+
+    def remote_status() -> Dict[str, Any]:
+        st = navi.stage()
+        return {"mood": navi.mood.label_ja(), "stage": st.name, "level": st.level,
+                "busy": navi.busy()}
+
     @app.get("/api/remote/state")
     def remote_state() -> Dict[str, Any]:
-        msgs = [{k: m.get(k) for k in ("id", "role", "text", "proactive", "ja")}
-                for m in navi.recent_messages(30)]
-        return {"name": navi.name, "readings": navi.readings(), "messages": msgs,
-                "mic": remote.pc_state()}
+        msgs = navi.recent_messages(40)
+        return {"name": navi.name, "readings": navi.readings(), "messages": remote_msgs(msgs),
+                "more": len(navi.history) > len(msgs), "mic": remote.pc_state(),
+                **remote_status()}
+
+    @app.get("/api/remote/status")
+    def remote_status_api() -> Dict[str, Any]:
+        """ヘッダーに出す気分・成長段階(振り返りのあとにスマホが取り直す)。"""
+        return remote_status()
+
+    @app.get("/api/remote/history")
+    def remote_history(before: str, n: int = 30) -> Dict[str, Any]:
+        """before より前の会話を n 件(古い順)。"""
+        n = max(1, min(n, 100))
+        with navi._lock:
+            ids = [m["id"] for m in navi.history]
+        if before not in ids:
+            raise HTTPException(404, "message not found")
+        i = ids.index(before)
+        older = navi.recent_messages(len(ids))[max(0, i - n):i]
+        return {"messages": remote_msgs(older), "more": i - n > 0}
+
+    @app.post("/api/remote/feedback")
+    def remote_feedback(body: FeedbackIn) -> Dict[str, Any]:
+        return feedback(body)
+
+    @app.post("/api/remote/interim")
+    def remote_interim(body: InterimIn) -> Dict[str, Any]:
+        navi.bus.publish({"type": "interim", "text": body.text.strip()[:500],
+                          "whisper": body.whisper})
+        return {"ok": True}
 
     @app.post("/api/remote/mic")
     def remote_mic(body: MicIn) -> Dict[str, Any]:
@@ -438,6 +487,8 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
         text = body.text.strip()
         if not text:
             raise HTTPException(400, "empty message")
+        if len(text) > REMOTE_TEXT_MAX:
+            raise HTTPException(413, f"{REMOTE_TEXT_MAX} 文字までにしてください")
         if navi.busy():
             raise HTTPException(409, "ナビが返事をしているところです。少し待ってから送ってください")
 
