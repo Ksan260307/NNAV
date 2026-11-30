@@ -10,127 +10,240 @@
 <div class="page">
   <header class="top">
     <a class="icon-btn" href="index.html">← 会話</a>
-    <div class="who"><strong>設定</strong></div>
+    <div class="who"><strong>設定</strong><span class="sub" id="whoName"></span></div>
     <nav class="nav"><a class="icon-btn" href="growth.html">成長</a></nav>
   </header>
   <div class="conn" id="conn" hidden></div>
+  <div class="outside" id="outside" hidden>
+    <span id="outsideText">別の画面で設定が更新されました。</span>
+    <button type="button" class="chip-btn" id="outsideReload">読み込み直す</button>
+  </div>
+
+  <nav class="toc" aria-label="目次">
+    <a href="#sec-you">あなた</a><a href="#sec-navi">ナビ</a><a href="#sec-talk">しゃべり方</a>
+    <a href="#sec-topics">話題</a><a href="#sec-persona">性格</a><a href="#sec-preview">確認</a>
+    <a href="#sec-history">履歴</a><a href="#sec-voice">声</a><a href="#sec-conn">接続先</a>
+  </nav>
 
   <main class="content">
     <form id="profileForm" autocomplete="off">
-      <section class="card">
+      <fieldset id="formSet" class="plain" disabled>
+      <p class="muted small" id="loading">設定を読み込んでいます…</p>
+
+      <section class="card" id="sec-you">
         <h2>あなたについて・聞き取り</h2>
-        <label class="field">あなたの名前(英字)
-          <input type="text" id="user_name" maxlength="40" placeholder="例: Kyohei">
-          <span class="muted small">ナビはいつもこの名前で呼びます。声の聞き取りで別の名前になっても上書きされません。</span>
-        </label>
-        <label class="field">聞き取りの辞書
-          <textarea id="vocab_text" rows="4" spellcheck="false" placeholder="例:&#10;Kyohei = Kelly, Kyo hey&#10;Shibuya = She be you ya"></textarea>
-          <span class="muted small">1 行に 1 語。「正しい言葉 = 聞き間違い, 聞き間違い」と書くと、声で話したときに自動で直します。ナビが会話から気づいた聞き間違いも、ここに自動で追加されます。</span>
-        </label>
-      </section>
-
-      <section class="card">
-        <h2>ナビのプロフィール</h2>
-        <label class="field">名前
-          <input type="text" id="name" maxlength="40" placeholder="未設定なら会話で付けた名前を使います">
-          <span class="muted small" id="nameHint"></span>
-        </label>
-        <label class="field">プロフィール(年齢設定・生い立ち・好きなものなど)
-          <textarea id="profile" rows="3" maxlength="2000" placeholder="例: I'm a young Navi who lives in Kei's PC. I love space, cats, and rainy days."></textarea>
-        </label>
-      </section>
-
-      <section class="card">
-        <h2>しゃべり方</h2>
-        <div class="grid3">
-          <label class="field">口調
-            <select id="formality">
-              <option value="casual">くだけた(親友)</option>
-              <option value="friendly">フレンドリー</option>
-              <option value="polite">ていねい(先生)</option>
-            </select>
+        <div class="grid2">
+          <label class="field" data-key="user_name">あなたの名前(英字)
+            <input type="text" id="user_name" data-limit placeholder="例: Kyohei" aria-describedby="user_name_hint">
+            <span class="muted small" id="user_name_hint">ナビはいつもこの名前を正しい名前として扱います。声の聞き取りで別の名前になっても上書きされません。</span>
+            <span class="warn-text small" id="user_name_warn" hidden></span>
           </label>
-          <label class="field">話す量
-            <select id="talkative">
-              <option value="short">少なめ</option>
-              <option value="normal">ふつう</option>
-              <option value="chatty">おしゃべり</option>
-            </select>
-          </label>
-          <label class="field">英語の難しさ
-            <select id="english_level">
-              <option value="auto">自動(あなたに合わせる)</option>
-              <option value="easier">やさしめ</option>
-              <option value="harder">少し難しめ</option>
-            </select>
+          <label class="field" data-key="user_nickname">呼び方(ニックネーム)
+            <input type="text" id="user_nickname" data-limit placeholder="例: Kyo(空欄なら名前で呼びます)">
           </label>
         </div>
-        <label class="field">口癖(カンマ区切り)
-          <input type="text" id="catchphrases" maxlength="300" placeholder="例: Awesome!, You know what?">
+        <label class="field" data-key="user_name_reading">名前の読み方(読み上げ用の綴り)
+          <input type="text" id="user_name_reading" data-limit placeholder="例: Kyo-hey(読み上げの発音が変なときだけ)">
+          <span class="muted small">ナビの声が名前を読むとき、この綴りで発音します。画面の文字は変わりません。 <button type="button" class="link-btn" data-say="user">試す</button></span>
         </label>
-        <label class="field">しゃべり方のメモ
-          <textarea id="speaking_notes" rows="2" maxlength="2000" placeholder="例: よく褒めてくれる。ときどきダジャレを言う。"></textarea>
+        <div class="grid2">
+          <label class="field" data-key="user_goal">英語を学ぶ目的
+            <select id="user_goal" data-choice="user_goal"></select>
+          </label>
+          <label class="field" data-key="user_level">あなたの英語レベル
+            <select id="user_level" data-choice="user_level"></select>
+            <span class="muted small">自動のときは会話から推定します。選ぶと推定より優先されます。</span>
+          </label>
+        </div>
+        <label class="field" data-key="user_about">あなたについて(仕事・趣味・最近のことなど)
+          <textarea id="user_about" rows="2" data-limit placeholder="例: エンジニア。週末はキャンプに行く。来年アメリカ旅行の予定。日本語で書いても大丈夫です。"></textarea>
+        </label>
+        <label class="field" data-key="vocab">聞き取りの辞書
+          <textarea id="vocab_text" rows="4" spellcheck="false" data-limit placeholder="例:&#10;Kyohei = Kelly, Kyo hey&#10;Shibuya = She be you ya"></textarea>
+          <span class="muted small">1 行に 1 語。「正しい言葉 = 聞き間違い, 聞き間違い」と書くと、声で話したときに自動で直します。ナビが会話から気づいた聞き間違いも、ここに自動で追加されます(<span class="tag">自動</span> の印)。</span>
+        </label>
+        <div class="vocab-tools">
+          <span class="muted small" id="vocabCount"></span>
+          <button type="button" class="chip-btn" id="vocabTidy">並べ替えて重複をまとめる</button>
+        </div>
+        <ul class="vocab-list" id="vocabList"></ul>
+      </section>
+
+      <section class="card" id="sec-navi">
+        <h2>ナビのプロフィール</h2>
+        <div class="grid2">
+          <label class="field" data-key="name">名前
+            <input type="text" id="name" data-limit placeholder="未設定なら会話で付けた名前を使います">
+            <span class="muted small" id="nameHint"></span>
+            <span class="warn-text small" id="name_warn" hidden></span>
+          </label>
+          <label class="field" data-key="name_reading">名前の読み方(読み上げ用の綴り)
+            <input type="text" id="name_reading" data-limit placeholder="例: Nah-vee">
+            <span class="muted small"><button type="button" class="link-btn" data-say="navi">試す</button></span>
+          </label>
+        </div>
+        <button type="button" class="chip-btn" id="useLearnedName" hidden></button>
+        <label class="field" data-key="profile">プロフィール(年齢設定・生い立ち・好きなものなど)
+          <textarea id="profile" rows="3" data-limit placeholder="例: I'm a young Navi who lives in Kei's PC. I love space, cats, and rainy days."></textarea>
+        </label>
+        <button type="button" class="link-btn" data-template="profile">例を入れる</button>
+        <div class="grid2">
+          <label class="field" data-key="likes">好きなもの
+            <input type="text" id="likes" data-limit placeholder="例: space, cats, rainy days">
+          </label>
+          <label class="field" data-key="dislikes">苦手なもの
+            <input type="text" id="dislikes" data-limit placeholder="例: thunder, being rushed">
+          </label>
+        </div>
+      </section>
+
+      <section class="card" id="sec-talk">
+        <h2>しゃべり方</h2>
+        <div class="grid3">
+          <label class="field" data-key="relationship">ナビとの関係 <select id="relationship" data-choice="relationship"></select></label>
+          <label class="field" data-key="formality">口調 <select id="formality" data-choice="formality"></select></label>
+          <label class="field" data-key="talkative">話す量 <select id="talkative" data-choice="talkative"></select></label>
+          <label class="field" data-key="english_level">英語の難しさ <select id="english_level" data-choice="english_level"></select></label>
+          <label class="field" data-key="humor">ユーモア <select id="humor" data-choice="humor"></select></label>
+          <label class="field" data-key="questions">質問の多さ <select id="questions" data-choice="questions"></select></label>
+          <label class="field" data-key="praise">ほめ方 <select id="praise" data-choice="praise"></select></label>
+          <label class="field" data-key="correction">間違いの直し方 <select id="correction" data-choice="correction"></select></label>
+          <label class="field" data-key="japanese">日本語の手助け <select id="japanese" data-choice="japanese"></select></label>
+        </div>
+        <p class="muted small" id="choiceNote"></p>
+        <label class="field" data-key="catchphrases">口癖(カンマ区切り・8 個まで)
+          <input type="text" id="catchphrases" data-limit placeholder="例: Awesome!, You know what?">
+        </label>
+        <ul class="chips" id="catchChips"></ul>
+        <label class="field" data-key="speaking_notes">しゃべり方のメモ
+          <textarea id="speaking_notes" rows="2" data-limit placeholder="例: よく褒めてくれる。ときどきダジャレを言う。"></textarea>
+        </label>
+        <button type="button" class="link-btn" data-template="speaking_notes">例を入れる</button>
+      </section>
+
+      <section class="card" id="sec-topics">
+        <h2>話題</h2>
+        <label class="field" data-key="topics_like">話したい話題
+          <input type="text" id="topics_like" data-limit placeholder="例: movies, cooking, travel plans">
+          <span class="muted small">ナビが話題を出すとき(自分から話しかけるときも)、ここから選びます。</span>
+        </label>
+        <label class="field" data-key="topics_avoid">避けたい話題
+          <input type="text" id="topics_avoid" data-limit placeholder="例: politics, my job">
+          <span class="muted small">ナビはこの話題を自分からは出しません。</span>
         </label>
       </section>
 
-      <section class="card">
+      <section class="card" id="sec-persona">
         <h2>性格</h2>
         <p class="muted small">ナビのふだんの性格を決めます。会話のたびにナビの気持ちはこの性格を中心に揺れ動き、その気持ちが返事の調子に表れます。気持ちの動きは成長画面で見られます。</p>
-        <label class="check"><input type="checkbox" id="abc_enabled"> 会話で気持ちが揺れ動くようにする</label>
+        <div class="describe" aria-live="polite"><span class="k">いまの性格</span><span id="describeJa">-</span></div>
+        <label class="check" data-key="abc_enabled"><input type="checkbox" id="abc_enabled"> 会話で気持ちが揺れ動くようにする</label>
+        <p class="muted small" id="abcHint"></p>
+
+        <h3>プリセット</h3>
         <div class="presets" id="presets"></div>
+        <p class="muted small" id="presetDesc"></p>
+        <div class="row-chips">
+          <button type="button" class="chip-btn" id="randomP">おまかせ</button>
+          <button type="button" class="chip-btn" id="defaultP">性格を初期値に戻す</button>
+          <button type="button" class="chip-btn" id="undoPreset" hidden>↶ 当てはめる前に戻す</button>
+        </div>
 
         <div class="slider" data-key="a">
           <div class="slider-head"><strong>ノリ</strong><output id="a_out"></output></div>
-          <input type="range" id="a" min="0" max="2" step="0.1">
+          <input type="range" id="a" min="0" max="2" step="0.1" aria-label="ノリ">
           <div class="slider-ends"><span>落ち着いて控えめ</span><span>好奇心のまま全力</span></div>
+          <details class="help"><summary>説明</summary>楽しいこと・面白いことに素直に反応する度合いです。高いほどはしゃぎやすく、低いほど落ち着いた返事になります。</details>
         </div>
-        <div class="slider">
+        <div class="slider" data-key="b">
           <div class="slider-head"><strong>こだわり</strong><output id="b_out"></output></div>
-          <input type="range" id="b" min="0" max="2" step="0.1">
+          <input type="range" id="b" min="0" max="2" step="0.1" aria-label="こだわり">
           <div class="slider-ends"><span>おおらか</span><span>きっちり完璧主義</span></div>
+          <details class="help"><summary>説明</summary>きちんとしたい・うまくやりたい気持ちの強さです。高いと、正確さを求められたときに慎重になったり、自分の言葉を言い直したりします。</details>
         </div>
-        <div class="slider sub">
-          <div class="slider-head"><span>こだわりの向き</span><output id="b_inner_out"></output></div>
-          <input type="range" id="b_inner" min="0" max="1" step="0.1">
-          <div class="slider-ends"><span>外向き(相手の評価を気にする)</span><span>内向き(自分の理想に厳しい)</span></div>
-        </div>
-        <div class="slider">
+        <div class="slider" data-key="c">
           <div class="slider-head"><strong>冷静さ</strong><output id="c_out"></output></div>
-          <input type="range" id="c" min="0" max="2" step="0.1">
+          <input type="range" id="c" min="0" max="2" step="0.1" aria-label="冷静さ">
           <div class="slider-ends"><span>その場に夢中</span><span>一歩引いて考える</span></div>
+          <details class="help"><summary>説明</summary>一歩引いて考える度合いです。高いと、話をまとめたり、自分の気持ちを振り返ったりします。何について考えるかは「上級者向け」で決められます。</details>
         </div>
-        <div class="sub">
-          <div class="slider-head"><span>何について冷静に考えるか(比率)</span></div>
-          <div class="grid4">
-            <label class="mini">物事の仕組み <input type="range" id="c1" min="0" max="1" step="0.1"></label>
-            <label class="mini">話の流れ <input type="range" id="c2" min="0" max="1" step="0.1"></label>
-            <label class="mini">自分のこと <input type="range" id="c3" min="0" max="1" step="0.1"></label>
-            <label class="mini">相手との関係 <input type="range" id="c4" min="0" max="1" step="0.1"></label>
-          </div>
-        </div>
-        <div class="slider">
+        <div class="slider" data-key="volatility">
           <div class="slider-head"><strong>揺れやすさ</strong><output id="volatility_out"></output></div>
-          <input type="range" id="volatility" min="0" max="2" step="0.1">
+          <input type="range" id="volatility" min="0" max="2" step="0.1" aria-label="揺れやすさ">
           <div class="slider-ends"><span>いつも安定</span><span>会話でころころ変わる</span></div>
+          <details class="help"><summary>説明</summary>会話の内容で気持ちがどれだけ動くかです。0 に近いと、何を言われてもほとんど変わりません。</details>
         </div>
-        <div class="slider">
-          <div class="slider-head"><strong>人の反応への敏感さ</strong><output id="social_out"></output></div>
-          <input type="range" id="social" min="1" max="2" step="0.1">
-          <div class="slider-ends"><span>気にしない</span><span>敏感</span></div>
-        </div>
-        <label class="check"><input type="checkbox" id="subtype_mod"> こだわりの向きと冷静さの比率で、揺れ方に癖をつける(上級者向け)</label>
-        <label class="field">性格のメモ
-          <textarea id="notes" rows="2" maxlength="2000" placeholder="例: 負けず嫌いだけど素直。宇宙の話になると止まらない。"></textarea>
+
+        <details class="advanced" id="advanced">
+          <summary>上級者向けの項目</summary>
+          <div class="slider" data-key="b_inner">
+            <div class="slider-head"><span>こだわりの向き</span><output id="b_inner_out"></output></div>
+            <input type="range" id="b_inner" min="0" max="1" step="0.1" aria-label="こだわりの向き">
+            <div class="slider-ends"><span>外向き(相手の評価を気にする)</span><span>内向き(自分の理想に厳しい)</span></div>
+          </div>
+          <div class="sub" data-key="c_weights">
+            <div class="slider-head"><span>何について冷静に考えるか(比率)</span></div>
+            <div class="grid4">
+              <label class="mini">物事の仕組み <output id="c1_out"></output><input type="range" id="c1" min="0" max="1" step="0.1"></label>
+              <label class="mini">話の流れ <output id="c2_out"></output><input type="range" id="c2" min="0" max="1" step="0.1"></label>
+              <label class="mini">自分のこと <output id="c3_out"></output><input type="range" id="c3" min="0" max="1" step="0.1"></label>
+              <label class="mini">相手との関係 <output id="c4_out"></output><input type="range" id="c4" min="0" max="1" step="0.1"></label>
+            </div>
+          </div>
+          <div class="slider" data-key="social">
+            <div class="slider-head"><span>人の反応への敏感さ</span><output id="social_out"></output></div>
+            <input type="range" id="social" min="1" max="2" step="0.1" aria-label="人の反応への敏感さ">
+            <div class="slider-ends"><span>気にしない</span><span>敏感</span></div>
+          </div>
+          <label class="check" data-key="subtype_mod"><input type="checkbox" id="subtype_mod"> こだわりの向きと冷静さの比率で、揺れ方に癖をつける</label>
+        </details>
+
+        <label class="field" data-key="notes">性格のメモ
+          <textarea id="notes" rows="2" data-limit placeholder="例: 負けず嫌いだけど素直。宇宙の話になると止まらない。"></textarea>
         </label>
+        <button type="button" class="link-btn" data-template="notes">例を入れる</button>
+        <label class="check"><input type="checkbox" id="reset_inner"> 保存するときに、いまの気持ちを新しい性格の状態に戻す</label>
+        <p class="warn-text small" id="bigChange" hidden>性格を大きく変えました。いまの気持ちも戻すと、新しい性格がすぐ返事に表れます。</p>
       </section>
+
+      <section class="card" id="sec-preview">
+        <h2>確認</h2>
+        <p class="muted small">保存する前に、この設定でどうなるかを確かめられます。</p>
+        <div class="row-btns">
+          <button type="button" class="wide-btn" id="sampleBtn">この設定で話してみる</button>
+        </div>
+        <div class="sample" id="sampleBox" hidden>
+          <p id="sampleText"></p>
+          <button type="button" class="chip-btn" id="sampleSay">読み上げる</button>
+        </div>
+        <details class="prompt-view">
+          <summary>ナビへの指示を見る <span class="muted small" id="promptChars"></span></summary>
+          <pre id="promptText"></pre>
+        </details>
+        <p class="warn-text small" id="promptWarn" hidden>指示が長めです。長すぎると、ナビが一部を守りにくくなります。メモを短くまとめるのがおすすめです。</p>
+      </section>
+      </fieldset>
 
       <div class="save-bar">
         <span class="muted small" id="saveState"></span>
-        <button type="submit" class="primary" id="saveBtn">保存する</button>
+        <button type="button" class="ghost" id="revertBtn" disabled>変更を取り消す</button>
+        <button type="submit" class="primary" id="saveBtn" disabled title="Ctrl+S でも保存できます">保存する</button>
       </div>
     </form>
 
-    <section class="card">
+    <section class="card" id="sec-history">
+      <h2>履歴・バックアップ</h2>
+      <p class="muted small">保存するたびに履歴が残ります(直近 20 件)。戻しても、聞き取りの辞書は今のままです。</p>
+      <ul class="history" id="historyList"></ul>
+      <div class="row-btns wrap">
+        <button type="button" class="wide-btn" id="exportBtn">ファイルに書き出す</button>
+        <button type="button" class="wide-btn" id="importBtn">ファイルから読み込む</button>
+        <button type="button" class="wide-btn danger" id="resetBtn">初期値に戻す</button>
+      </div>
+      <input type="file" id="importFile" accept="application/json,.json" hidden>
+    </section>
+
+    <section class="card" id="sec-voice">
       <h2>声 <span class="muted small">このブラウザに保存</span></h2>
       <label class="field">読み上げの声 <select id="voiceSelect"></select></label>
       <label class="field">速さ <output id="rateLabel">1.00</output>
@@ -141,7 +254,7 @@
       <button type="button" class="wide-btn" id="voiceTest">声を試す</button>
     </section>
 
-    <section class="card">
+    <section class="card" id="sec-conn">
       <h2>接続先 <span class="muted small">このブラウザに保存</span></h2>
       <p class="muted small">GitHub Pages から開いたときは、あなたの PC で動くサーバに接続します。</p>
       <label class="field">サーバの URL
@@ -154,6 +267,19 @@
     </section>
   </main>
 </div>
+
+<dialog class="dlg" id="conflictDlg">
+  <div class="dlg-body">
+    <h2>別の画面で設定が更新されました</h2>
+    <p class="small">この画面を開いたあとに、別のタブ・端末で保存されたか、ナビが聞き取りの辞書に言葉を覚えました。</p>
+    <p class="small muted" id="conflictWhat"></p>
+    <div class="dlg-actions">
+      <button type="button" class="chip-btn" id="conflictReload">あちらの内容を読み込む(この画面の変更は捨てる)</button>
+      <button type="button" class="primary" id="conflictOverwrite">この画面の変更で上書き</button>
+    </div>
+  </div>
+</dialog>
+
 <div class="toast" id="toast" hidden></div>
 <script src="assets/common.js"></script>
 <script src="assets/voice.js"></script>
