@@ -62,38 +62,38 @@
       </section>
 
       <section class="card">
-        <h2>性格 <span class="muted small">ABC モデル</span></h2>
-        <p class="muted small">性格の基準値を決めます。会話のたびにナビの内面はこの基準値を中心に揺れ動き(Core v3.2.2)、その状態が返事の調子に表れます。動きは成長画面で見られます。</p>
-        <label class="check"><input type="checkbox" id="abc_enabled"> ABC モデルで内面を動かす</label>
+        <h2>性格</h2>
+        <p class="muted small">ナビのふだんの性格を決めます。会話のたびにナビの気持ちはこの性格を中心に揺れ動き、その気持ちが返事の調子に表れます。気持ちの動きは成長画面で見られます。</p>
+        <label class="check"><input type="checkbox" id="abc_enabled"> 会話で気持ちが揺れ動くようにする</label>
         <div class="presets" id="presets"></div>
 
         <div class="slider" data-key="a">
-          <div class="slider-head"><strong>A 自然体・ノリ</strong><output id="a_out"></output></div>
+          <div class="slider-head"><strong>ノリ</strong><output id="a_out"></output></div>
           <input type="range" id="a" min="0" max="2" step="0.1">
           <div class="slider-ends"><span>落ち着いて控えめ</span><span>好奇心のまま全力</span></div>
         </div>
         <div class="slider">
-          <div class="slider-head"><strong>B こだわり・基準</strong><output id="b_out"></output></div>
+          <div class="slider-head"><strong>こだわり</strong><output id="b_out"></output></div>
           <input type="range" id="b" min="0" max="2" step="0.1">
           <div class="slider-ends"><span>おおらか</span><span>きっちり完璧主義</span></div>
         </div>
         <div class="slider sub">
-          <div class="slider-head"><span>B の向き</span><output id="b_inner_out"></output></div>
+          <div class="slider-head"><span>こだわりの向き</span><output id="b_inner_out"></output></div>
           <input type="range" id="b_inner" min="0" max="1" step="0.1">
-          <div class="slider-ends"><span>B2 外向き(相手の評価を気にする)</span><span>B1 内向き(自分の理想に厳しい)</span></div>
+          <div class="slider-ends"><span>外向き(相手の評価を気にする)</span><span>内向き(自分の理想に厳しい)</span></div>
         </div>
         <div class="slider">
-          <div class="slider-head"><strong>C 俯瞰・メタ</strong><output id="c_out"></output></div>
+          <div class="slider-head"><strong>冷静さ</strong><output id="c_out"></output></div>
           <input type="range" id="c" min="0" max="2" step="0.1">
           <div class="slider-ends"><span>その場に夢中</span><span>一歩引いて考える</span></div>
         </div>
         <div class="sub">
-          <div class="slider-head"><span>C のタイプ(比率)</span></div>
+          <div class="slider-head"><span>何について冷静に考えるか(比率)</span></div>
           <div class="grid4">
-            <label class="mini">C1 構造俯瞰 <input type="range" id="c1" min="0" max="1" step="0.1"></label>
-            <label class="mini">C2 場面整序 <input type="range" id="c2" min="0" max="1" step="0.1"></label>
-            <label class="mini">C3 自己意識 <input type="range" id="c3" min="0" max="1" step="0.1"></label>
-            <label class="mini">C4 社会文脈 <input type="range" id="c4" min="0" max="1" step="0.1"></label>
+            <label class="mini">物事の仕組み <input type="range" id="c1" min="0" max="1" step="0.1"></label>
+            <label class="mini">話の流れ <input type="range" id="c2" min="0" max="1" step="0.1"></label>
+            <label class="mini">自分のこと <input type="range" id="c3" min="0" max="1" step="0.1"></label>
+            <label class="mini">相手との関係 <input type="range" id="c4" min="0" max="1" step="0.1"></label>
           </div>
         </div>
         <div class="slider">
@@ -104,9 +104,9 @@
         <div class="slider">
           <div class="slider-head"><strong>人の反応への敏感さ</strong><output id="social_out"></output></div>
           <input type="range" id="social" min="1" max="2" step="0.1">
-          <div class="slider-ends"><span>気にしない</span><span>敏感(γ_social)</span></div>
+          <div class="slider-ends"><span>気にしない</span><span>敏感</span></div>
         </div>
-        <label class="check"><input type="checkbox" id="subtype_mod"> サブタイプの弱修飾を使う(仕様 §2.7。上級者向け)</label>
+        <label class="check"><input type="checkbox" id="subtype_mod"> こだわりの向きと冷静さの比率で、揺れ方に癖をつける(上級者向け)</label>
         <label class="field">性格のメモ
           <textarea id="notes" rows="2" maxlength="2000" placeholder="例: 負けず嫌いだけど素直。宇宙の話になると止まらない。"></textarea>
         </label>

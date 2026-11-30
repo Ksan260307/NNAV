@@ -1,4 +1,4 @@
-/* 設定画面: プロフィール・しゃべり方・性格(ABC)はサーバへ、声・接続先はこのブラウザへ保存 */
+/* 設定画面: プロフィール・しゃべり方・性格はサーバへ、声・接続先はこのブラウザへ保存 */
 "use strict";
 
 const SLIDERS = ["a", "b", "b_inner", "c", "volatility", "social"];
@@ -21,8 +21,9 @@ function showValues() {
   for (const k of SLIDERS) {
     const v = Number($(k).value);
     $(k + "_out").textContent = k === "b_inner"
-      ? (v >= 0.6 ? `内向き寄り ${v.toFixed(1)}` : v <= 0.4 ? `外向き寄り ${(1 - v).toFixed(1)}` : "半々")
-      : v.toFixed(1) + (k === "social" ? "" : ` (${v < 0.5 ? "Low" : v < 1.5 ? "Mid" : "High"})`);
+      ? (v >= 0.6 ? "内向き寄り" : v <= 0.4 ? "外向き寄り" : "半々")
+      : k === "social" ? (v < 1.3 ? "ふつう" : v < 1.7 ? "やや敏感" : "とても敏感")
+      : (v < 0.5 ? "低め" : v < 1.5 ? "ふつう" : "高め");
   }
 }
 

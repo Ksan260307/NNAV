@@ -1,14 +1,19 @@
-/* 成長画面: 段階・記憶・ABC モデルの内面状態 */
+/* 成長画面: 段階・記憶・いまの気持ち */
 "use strict";
 
 const SERIES = [
-  { key: "A", label: "A 自然体・ノリ", cls: "s1" },
-  { key: "B", label: "B こだわり・基準", cls: "s2" },
-  { key: "C", label: "C 俯瞰・メタ", cls: "s3" },
+  { key: "A", label: "ノリ", cls: "s1" },
+  { key: "B", label: "こだわり", cls: "s2" },
+  { key: "C", label: "冷静さ", cls: "s3" },
 ];
 const STATE_ICON = { Normal: "●", Runaway: "▲", Zero: "■" };
-const R_TEXT = { R0: "安定", R1: "やや不安定", R2: "不安定", R3: "かなり不安定" };
-const EF_LABEL = { E0: "E0 体調", E1: "E1 環境", E2: "E2 人の反応", E3: "E3 ノイズ" };
+const STATE_TEXT = { Normal: "ふつう", Runaway: "高ぶり", Zero: "ダウン" };
+const LEVEL_TEXT = { Low: "低め", Mid: "ふつう", High: "高め" };
+const SWING_TEXT = { Stable: "落ち着いている", Swing: "揺れている", Spike: "大きく揺れた" };
+const R_TEXT = { R0: "落ち着いている", R1: "少しそわそわ", R2: "そわそわ", R3: "かなり乱れている" };
+const EF_LABEL = { E0: "疲れ", E1: "まわりの状況", E2: "相手の反応", E3: "雑音" };
+const stateText = (s) => STATE_TEXT[s] || s;
+const pct = (v) => Math.round(v / 2 * 100) + "%";   // 0〜2 を 0〜100% で見せる
 
 function fillList(ul, items, render) {
   ul.replaceChildren();
@@ -60,7 +65,7 @@ function render(s) {
 }
 
 // ---------------------------------------------------------------------------
-// ABC
+// いまの気持ち
 // ---------------------------------------------------------------------------
 function renderAbc(s) {
   $("abcOff").hidden = s.abc_enabled;
@@ -68,46 +73,38 @@ function renderAbc(s) {
   const box = $("channels");
   box.replaceChildren();
   if (!a || !a.channels) {
-    box.appendChild(el("p", "muted small", "まだ観測がありません。会話すると内面が動き始めます。"));
+    box.appendChild(el("p", "muted small", "まだ会話がありません。話すと気持ちが動き始めます。"));
     $("rLevel").textContent = "-";
-    $("rCont").textContent = "";
     $("efList").replaceChildren();
-    $("abcMeta").textContent = "";
   } else {
     a.channels.forEach((c, i) => {
       const row = el("div", "channel");
       const head = el("div", "ch-head");
-      head.append(el("span", `swatch ${SERIES[i].cls}`), el("strong", "", c.label));
-      const badge = el("span", `state ${c.state.toLowerCase()}`, `${STATE_ICON[c.state]} ${c.state_ja}`);
+      head.append(el("span", `swatch ${SERIES[i].cls}`), el("strong", "", SERIES[i].label));
+      const badge = el("span", `state ${c.state.toLowerCase()}`, `${STATE_ICON[c.state]} ${stateText(c.state)}`);
       head.append(badge);
       const bar = el("div", "meter");
       const fill = el("div", `fill ${SERIES[i].cls}`);
       fill.style.width = (c.v / 2 * 100) + "%";
       bar.append(fill, el("span", "tick t1"), el("span", "tick t2"));
-      const meta = el("div", "muted small", `v ${c.v.toFixed(2)}(${c.band}) ・ 変動 Δ ${c.d.toFixed(2)}(${c.dband})`);
+      const meta = el("div", "muted small", `${LEVEL_TEXT[c.band] || c.band} ・ ${SWING_TEXT[c.dband] || c.dband}`);
       row.append(head, bar, meta);
       box.appendChild(row);
     });
-    $("rLevel").textContent = `${a.r_level} ${R_TEXT[a.r_level] || ""}`;
-    $("rCont").textContent = `r_cont ${a.r_cont.toFixed(2)} / 主因 ${a.top_source}`;
+    $("rLevel").textContent = R_TEXT[a.r_level] || "-";
     const ef = $("efList");
     ef.replaceChildren();
     for (const [k, e] of Object.entries(a.ef)) {
-      if (e.v < 0.05 && e.state === "Normal") continue;
-      ef.appendChild(el("span", "chip", `${EF_LABEL[k]} ${e.v.toFixed(1)}${e.state !== "Normal" ? " " + e.state : ""}`));
+      if (e.v < 0.5 && e.state === "Normal") continue;
+      ef.appendChild(el("span", "chip", `${EF_LABEL[k] || k}の影響${e.v >= 1.5 || e.state !== "Normal" ? "(大)" : ""}`));
     }
-    if (!ef.childElementCount) ef.appendChild(el("span", "muted small", "外的要因なし"));
-    const bits = [`フレーム ${a.t}`];
-    if (a.fired_TR.length) bits.push("発火した遷移ルール: " + a.fired_TR.join(", "));
-    if (a.forced.length) bits.push("強制境界: " + a.forced.join(", "));
-    if (a.zero_lock) bits.push(`Zero-Lock ${a.zero_lock}`);
-    $("abcMeta").textContent = bits.join(" ・ ");
+    if (!ef.childElementCount) ef.appendChild(el("span", "muted small", "外からの影響は特になし"));
   }
   fillList($("evidence"), s.abc_evidence, (q) => "「" + q + "」");
   renderChart(s.abc_hist || []);
 }
 
-/** A/B/C の v の推移。1 軸・2px の線・端に直接ラベル・ホバーで値。 */
+/** 気持ち 3 系列の推移。1 軸・2px の線・端に直接ラベル・ホバーで値。 */
 function renderChart(hist) {
   const chart = $("chart");
   const legend = $("legend");
@@ -131,7 +128,7 @@ function renderChart(hist) {
   const svg = document.createElementNS(NS, "svg");
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
   svg.setAttribute("role", "img");
-  svg.setAttribute("aria-label", "A・B・C の推移");
+  svg.setAttribute("aria-label", "ノリ・こだわり・冷静さの推移");
   const mk = (tag, attrs, text) => {
     const n = document.createElementNS(NS, tag);
     for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
@@ -139,12 +136,12 @@ function renderChart(hist) {
     svg.appendChild(n);
     return n;
   };
-  for (const [v, lab] of [[0, "0"], [0.5, "0.5"], [1.5, "1.5"], [2, "2"]]) {
+  for (const [v, lab] of [[0, ""], [0.5, "低"], [1.5, "高"], [2, ""]]) {
     mk("line", { x1: L, x2: L + iw, y1: ys(v), y2: ys(v), class: v === 0 ? "axis" : "grid" });
-    mk("text", { x: L - 6, y: ys(v) + 4, class: "tick-label", "text-anchor": "end" }, lab);
+    if (lab) mk("text", { x: L - 6, y: ys(v) + 4, class: "tick-label", "text-anchor": "end" }, lab);
   }
-  mk("text", { x: L, y: H - 6, class: "tick-label" }, `#${hist[0].t}`);
-  mk("text", { x: L + iw, y: H - 6, class: "tick-label", "text-anchor": "end" }, `#${hist[hist.length - 1].t}`);
+  mk("text", { x: L, y: H - 6, class: "tick-label" }, `会話 ${hist[0].turn}`);
+  mk("text", { x: L + iw, y: H - 6, class: "tick-label", "text-anchor": "end" }, `会話 ${hist[hist.length - 1].turn}`);
   const ends = [];
   for (const sr of SERIES) {
     const d = hist.map((h, i) => `${i ? "L" : "M"}${xs(i).toFixed(1)},${ys(h.v[sr.key]).toFixed(1)}`).join(" ");
@@ -155,7 +152,7 @@ function renderChart(hist) {
   // 直接ラベル(重ならないようにずらす)
   ends.sort((a, b) => a.y - b.y);
   for (let i = 1; i < ends.length; i++) if (ends[i].y - ends[i - 1].y < 13) ends[i].y = ends[i - 1].y + 13;
-  for (const e of ends) mk("text", { x: L + iw + 8, y: e.y + 4, class: "end-label" }, `${e.sr.key} ${e.v.toFixed(2)}`);
+  for (const e of ends) mk("text", { x: L + iw + 8, y: e.y + 4, class: "end-label" }, `${e.sr.label} ${pct(e.v)}`);
   const cross = mk("line", { x1: 0, x2: 0, y1: T, y2: T + ih, class: "crosshair", visibility: "hidden" });
   const dots = SERIES.map((sr) => mk("circle", { r: 4, class: `dot ${sr.cls}`, visibility: "hidden" }));
   const hit = mk("rect", { x: L, y: T, width: iw, height: ih, fill: "transparent" });
@@ -171,13 +168,13 @@ function renderChart(hist) {
       dots[k].setAttribute("cx", xs(i)); dots[k].setAttribute("cy", ys(h.v[sr.key]));
       dots[k].setAttribute("visibility", "visible");
     });
-    tip.replaceChildren(el("strong", "", `フレーム ${h.t}(会話 ${h.turn})`));
+    tip.replaceChildren(el("strong", "", `会話 ${h.turn}`));
     for (const sr of SERIES) {
       const line = el("div", "tip-row");
-      line.append(el("span", `swatch ${sr.cls}`), `${sr.label}: ${h.v[sr.key].toFixed(2)} ${h.state[sr.key] !== "Normal" ? h.state[sr.key] : ""}`);
+      line.append(el("span", `swatch ${sr.cls}`), `${sr.label}: ${pct(h.v[sr.key])}${h.state[sr.key] !== "Normal" ? " " + stateText(h.state[sr.key]) : ""}`);
       tip.appendChild(line);
     }
-    tip.appendChild(el("div", "tip-row muted", `安定度 ${h.r_level}(${h.r_cont.toFixed(2)})`));
+    tip.appendChild(el("div", "tip-row muted", `落ち着き: ${R_TEXT[h.r_level] || "-"}`));
     tip.hidden = false;
     const wrap = chart.getBoundingClientRect();
     const x = rect.left - wrap.left + xs(i) / W * rect.width;
@@ -197,12 +194,12 @@ function renderChart(hist) {
   // 表で見る
   const table = el("table", "data");
   const head = el("tr");
-  for (const h of ["フレーム", "A", "B", "C", "状態", "安定度"]) head.appendChild(el("th", "", h));
+  for (const h of ["会話", ...SERIES.map((sr) => sr.label), "状態", "落ち着き"]) head.appendChild(el("th", "", h));
   table.appendChild(head);
   for (const h of hist.slice().reverse()) {
     const tr = el("tr");
-    const st = SERIES.filter((sr) => h.state[sr.key] !== "Normal").map((sr) => `${sr.key}:${h.state[sr.key]}`).join(" ") || "Normal";
-    for (const c of [h.t, h.v.A.toFixed(2), h.v.B.toFixed(2), h.v.C.toFixed(2), st, `${h.r_level} (${h.r_cont.toFixed(2)})`]) tr.appendChild(el("td", "", String(c)));
+    const st = SERIES.filter((sr) => h.state[sr.key] !== "Normal").map((sr) => `${sr.label}: ${stateText(h.state[sr.key])}`).join(" ") || "ふつう";
+    for (const c of [h.turn, pct(h.v.A), pct(h.v.B), pct(h.v.C), st, R_TEXT[h.r_level] || "-"]) tr.appendChild(el("td", "", String(c)));
     table.appendChild(tr);
   }
   $("trendTable").replaceChildren(table);
@@ -227,8 +224,8 @@ $("sleepBtn").addEventListener("click", async () => {
 });
 
 $("resetAbc").addEventListener("click", async () => {
-  if (!confirm("ナビの内面の状態を、設定した性格の基準値に戻します。よろしいですか?")) return;
-  try { await sendJSON("POST", "/api/abc/reset"); await load(); toast("内面を基準値に戻しました"); } catch (e) { toast("失敗しました: " + e.message); }
+  if (!confirm("ナビの気持ちを、設定した性格どおりの状態に戻します。よろしいですか?")) return;
+  try { await sendJSON("POST", "/api/abc/reset"); await load(); toast("気持ちを性格どおりの状態に戻しました"); } catch (e) { toast("失敗しました: " + e.message); }
 });
 
 (async () => {
