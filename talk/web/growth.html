@@ -38,16 +38,15 @@
     </section>
 
     <section class="card">
-      <h2>内面の状態 <span class="muted small">ABC モデル Core v3.2.2</span></h2>
-      <p class="muted small" id="abcOff" hidden>ABC モデルは設定でオフになっています。</p>
+      <h2>いまの気持ち</h2>
+      <p class="muted small" id="abcOff" hidden>気持ちの揺れ動きは設定でオフになっています。</p>
       <div id="abcBody">
         <div class="channels" id="channels"></div>
         <div class="stability">
-          <div class="tile"><span class="k">安定度 (RuinScore)</span><span class="v" id="rLevel">-</span><span class="muted small" id="rCont"></span></div>
+          <div class="tile"><span class="k">落ち着き</span><span class="v" id="rLevel">-</span></div>
           <div class="ef-list" id="efList"></div>
         </div>
-        <p class="muted small" id="abcMeta"></p>
-        <h3>推移 <span class="muted small">(会話ごと・v の値 0〜2)</span></h3>
+        <h3>推移 <span class="muted small">(会話ごと)</span></h3>
         <div class="chart-wrap">
           <div class="legend" id="legend"></div>
           <div class="chart" id="chart"></div>
@@ -56,7 +55,7 @@
         <details class="table-view"><summary>表で見る</summary><div id="trendTable"></div></details>
         <h3>最後の会話がナビにどう響いたか</h3>
         <ul class="quotes" id="evidence"></ul>
-        <button class="wide-btn" id="resetAbc" type="button">内面を性格の基準値に戻す</button>
+        <button class="wide-btn" id="resetAbc" type="button">気持ちを性格どおりの状態に戻す</button>
       </div>
     </section>
 

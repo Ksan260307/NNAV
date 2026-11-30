@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -186,6 +187,8 @@ def test_server(tmp: str) -> None:
     check("画面が返る", r.status_code == 200 and "Navi English Talk" in r.text)
     check("静的ファイル", all(client.get(p).status_code == 200 for p in
           ("/assets/chat.js", "/assets/common.js", "/growth.html", "/settings.html")))
+    ui_text = "".join(client.get(p).text for p in ("/", "/growth.html", "/settings.html"))
+    check("画面にモデル名を出さない", not re.search(r"ABC|Core v|RuinScore|γ_social|§", ui_text))
     st = client.get("/api/state").json()
     check("状態 API(成長状況は含めない)", "messages" in st and "status" not in st and "name" in st)
     with client.stream("POST", "/api/chat", json={"text": "my name is Ann", "source": "voice"}) as resp:
