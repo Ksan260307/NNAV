@@ -12,6 +12,7 @@
     <div class="avatar" id="avatar" aria-hidden="true"><span class="eye"></span><span class="eye"></span></div>
     <div class="who"><strong id="naviName">Navi</strong></div>
     <nav class="nav">
+      <button class="icon-btn" id="remoteBtn" type="button" title="スマホをコントローラーにする(QR コード)">📱</button>
       <button class="icon-btn" id="ttsQuick" type="button" title="読み上げ ON/OFF">🔊</button>
       <a class="icon-btn" href="growth.html">成長</a>
       <a class="icon-btn" href="settings.html">設定</a>
@@ -35,6 +36,31 @@
     <div class="hint" id="hint">マイクを押すと会話モード。話し終えると自動で送信し、ナビの返事が終わるとまた聞き取ります。</div>
   </footer>
 </div>
+<dialog class="dlg" id="remoteDlg">
+  <div class="dlg-body">
+    <h2>スマホをコントローラーにする</h2>
+    <div id="remoteOn" hidden>
+      <div class="qr" id="qrBox"></div>
+      <ol>
+        <li>スマホをこの PC と同じ Wi-Fi につなぐ</li>
+        <li>スマホのカメラで QR コードを読み取る</li>
+        <li>スマホの大きなボタンでマイクを ON/OFF。ナビの声はスマホから出ます</li>
+      </ol>
+      <p class="muted small">聞き取りはこの PC のマイクで行います。この画面は開いたままにしてください。</p>
+      <div class="qr-url" id="qrUrl"></div>
+      <details class="muted small" id="qrMore" hidden><summary>つながらないときは別のアドレスを試す</summary><div id="qrOthers"></div></details>
+    </div>
+    <div id="remoteOff" hidden>
+      <p>スマホのコントローラーは、サーバを次のように起動すると使えます。</p>
+      <p><code>python talk_main.py --remote</code></p>
+      <p class="muted small">いつも使うなら <code>talk_data/config.json</code> の <code>remote_enabled</code> を <code>true</code> にします。初回は Windows のファイアウォールの確認が出るので、「プライベート ネットワーク」を許可してください。</p>
+    </div>
+    <div class="dlg-actions">
+      <button class="icon-btn" id="qrReissue" type="button" hidden>QR を作り直す</button>
+      <button class="primary" id="remoteClose" type="button">閉じる</button>
+    </div>
+  </div>
+</dialog>
 <div class="toast" id="toast" hidden></div>
 <script src="assets/common.js"></script>
 <script src="assets/voice.js"></script>

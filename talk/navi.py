@@ -330,6 +330,8 @@ class TalkNavi:
                 system = self.system_blocks()
                 messages = self.api_messages()
                 self.journal.record("heard", id=uid, text=text, source=source)
+            # スマホのコントローラーにも会話を流す
+            self.bus.publish({"type": "chat_user", "id": uid, "text": text, "source": source})
             yield {"type": "user", "id": uid, "text": text}
 
             aid = self._new_id()
@@ -337,12 +339,15 @@ class TalkNavi:
             try:
                 for delta in self.llm.stream_reply(system, messages):
                     parts.append(delta)
+                    self.bus.publish({"type": "chat_delta", "id": aid, "text": delta})
                     yield {"type": "delta", "id": aid, "text": delta}
             except Exception as exc:  # ネットワーク・認証など
                 with self._lock:
                     # 返事が出なかった発話は文脈から外す(次の要求で user が 2 連続になるのを防ぐ)
                     self.history = [m for m in self.history if m["id"] != uid]
-                yield {"type": "error", "id": aid, "message": _describe_error(exc)}
+                msg = _describe_error(exc)
+                self.bus.publish({"type": "chat_error", "id": aid, "reply_to": uid, "message": msg})
+                yield {"type": "error", "id": aid, "message": msg}
                 return
 
             reply = "".join(parts).strip()
@@ -353,6 +358,7 @@ class TalkNavi:
                 self.turns_since_sleep += 1
                 self.journal.record("said", id=aid, text=reply)
                 self.save()
+            self.bus.publish({"type": "chat_done", "id": aid, "text": reply, "reply_to": uid})
             yield {"type": "done", "id": aid, "text": reply, "reply_to": uid}
 
         threading.Thread(target=self._reflect_safe, args=(uid, text, reply),
