@@ -15,6 +15,11 @@ const state = {
   failRounds: 0,        // 聞き取りがエラーですぐ終わった回数
   lastError: "",        // 直近の聞き取りのエラー(スマホに理由を出す)
   aborting: false,      // こちらから止めた(エラー扱いしない)
+  discardRound: false,  // この聞き取りは捨てる(ナビの声が流れ始めた など)
+  resumeAfterTts: false,// ナビの声が終わったら聞き取りを再開する
+  ttsOverlap: false,    // 聞き取りの最中にナビの声が流れた(マイクが拾ったかもしれない)
+  starting: false,      // マイクを開いている途中
+  pendingVoice: null,   // 「確認してから送る」で入力欄に入れた聞き取り結果
   speechLang: "en-US",
   msgEls: new Map(),    // id -> element
 };
@@ -68,11 +73,42 @@ function addMessage(m) {
   }
   wrap.appendChild(actions);
 
+  if (!isNavi && m.source === "voice") addFixButton(wrap);
   if (m.ja) wrap.dataset.ja = m.ja;
   if (m.id) setMsgId(wrap, m.id);
   chatEl.appendChild(wrap);
   scrollDown();
   return wrap;
+}
+
+/** 声で送った発言に「🎧 直す」: 聞き間違いを直すと、直した言葉を聞き取りの辞書に覚える。 */
+function addFixButton(wrap) {
+  if (wrap.querySelector(".act.fix-hear")) return;
+  const b = el("button", "act fix-hear", "🎧 直す");
+  b.type = "button";
+  b.title = "聞き間違いを直す(直した言葉は聞き取りの辞書に覚えます)";
+  b.addEventListener("click", () => fixHearing(wrap));
+  wrap.querySelector(".actions").appendChild(b);
+}
+
+async function fixHearing(wrap) {
+  const id = wrap.dataset.id;
+  if (!id) { toast("返事が終わってから押してください"); return; }
+  const bubble = wrap.querySelector(".bubble");
+  const text = prompt("聞き取った文を、本当に言った文に直してください。\n直した言葉は聞き取りの辞書に覚え、次から自動で直します。", bubble.textContent);
+  if (text === null || !text.trim() || text.trim() === bubble.textContent.trim()) return;
+  try {
+    const j = await sendJSON("POST", "/api/hearing/fix", { id, text: text.trim() });
+    bubble.textContent = j.text;
+    const old = wrap.querySelector(".heard-fix");
+    if (old) old.remove();
+    const msg = j.learned.length ? "🎧 覚えました: " + j.learned.map(([h, m]) => `${h} → ${m}`).join("、")
+      : "🎧 直しました(辞書に覚える言葉はありませんでした)";
+    wrap.insertBefore(el("div", "heard-fix", msg), wrap.querySelector(".actions"));
+    if (confirm("直した文で、もう一度ナビに話しかけますか?")) send(j.text, "text");
+  } catch (e) {
+    toast("直せませんでした: " + e.message);
+  }
 }
 
 function setMsgId(wrap, id) {
@@ -151,7 +187,22 @@ function setAvatar(mode) {
   a.classList.toggle("thinking", mode === "thinking");
   a.classList.toggle("listening", mode === "listening");
 }
-tts.onState = (mode) => setAvatar(mode);
+tts.onState = (mode) => {
+  setAvatar(mode);
+  micRec.noteTts(mode === "speaking");
+  if (mode === "speaking" && state.listening && pcSpeaks()) {
+    // 聞き取りの最中にナビの声(自分から話しかけた・🔊 もう一度)が流れ始めた。
+    // マイクがナビの声を拾って送ってしまわないよう、この聞き取りは捨てて、声が終わってから聞き直す
+    state.ttsOverlap = true;
+    state.discardRound = true;
+    state.resumeAfterTts = true;
+    state.aborting = true;
+    try { rec.abort(); } catch { /* 停止済み */ }
+  } else if (mode === "" && state.resumeAfterTts) {
+    state.resumeAfterTts = false;
+    if (state.convMode && !state.busy) setTimeout(listen, 300);
+  }
+};
 
 function updateTtsQuick() {
   const b = $("ttsQuick");
@@ -190,6 +241,22 @@ function silenceLimit(text, interim) {
   return words.length && CONTINUES.has(words[words.length - 1]) ? SILENCE_MID_SENTENCE_MS : SILENCE_AFTER_FINAL_MS;
 }
 
+/** 話し終えたとみなすタイマー。時間が来ても、マイクにまだ声が聞こえていれば少しずつ待つ(最大 8 秒)。
+ * Chrome の認識サービスの返事が数秒止まることがあり、そのまま区切ると文の途中で送ってしまう
+ * (評価: 長い発話で途中で切れる割合 7% → 2%。tools/asr_eval/endpoint_eval.py)。 */
+function armSilence(limit) {
+  clearTimeout(silenceTimer);
+  const started = Date.now();
+  const check = () => {
+    if (micRec.voiceWithin(800) && Date.now() - started < limit + 8000) {
+      silenceTimer = setTimeout(check, 400);
+      return;
+    }
+    try { rec.stop(); } catch { /* 停止済み */ }
+  };
+  silenceTimer = setTimeout(check, limit);
+}
+
 function setupRecognition() {
   if (!SR) {
     $("micBtn").disabled = true;
@@ -205,7 +272,9 @@ function setupRecognition() {
   rec.onstart = () => {
     state.listening = true; finalText = ""; finalAlts = [];
     state.lastError = "";
+    state.ttsOverlap = !!tts.pending;
     updateMic(); setAvatar("listening");
+    showLevel(true);
   };
   rec.onresult = (e) => {
     let interim = "";
@@ -224,9 +293,7 @@ function setupRecognition() {
     box.textContent = (finalText + " " + interim).trim() || "…";
     reportInterim((finalText + " " + interim).trim());
     // 無音が続いたら話し終えたとみなす
-    clearTimeout(silenceTimer);
-    silenceTimer = setTimeout(() => { try { rec.stop(); } catch { /* 停止済み */ } },
-      silenceLimit(finalText, interim));
+    armSilence(silenceLimit(finalText, interim));
   };
   rec.onerror = (e) => {
     if (state.aborting && e.error === "aborted") return;     // こちらから止めた
@@ -242,6 +309,7 @@ function setupRecognition() {
     clearTimeout(silenceTimer);
     state.listening = false;
     $("interim").hidden = true;
+    showLevel(false);
     reportInterim("");
     setAvatar("");
     const text = finalText.trim();
@@ -253,14 +321,24 @@ function setupRecognition() {
     const err = state.lastError;
     const aborted = state.aborting;
     state.aborting = false;
-    const recording = whisper.on ? stopRecording() : Promise.resolve(null);
+    if (state.discardRound) {                // ナビの声が流れ始めたので、この聞き取りは使わない
+      state.discardRound = false;
+      micRec.cancel();
+      updateMic();
+      return;
+    }
     if (text && !aborted) {
-      state.emptyRounds = 0;
       state.failRounds = 0;
-      finishVoice(text, alts, segments, recording);
+      finishVoice(text, alts, segments, whisper.on ? stopRecording() : cancelRecording());
     } else if (text) {
-      send(text, "voice", alts, segments);   // 文字の送信などで止めた(録音は使わない)
+      cancelRecording();
+      send(text, "voice", alts, segments, { overlap: state.ttsOverlap, heard: { engine: "chrome" } });   // 文字の送信などで止めた
+    } else if (state.convMode && !state.busy && whisper.on && micRec.voicedSec() >= 0.4) {
+      // Chrome は何も返さなかったが、マイクには声があった(認識サービスの不調・強いなまり など)。
+      // 録音を Whisper で書き起こす(Whisper も聞き取れなければ、また聞き取りに戻る)
+      finishVoice("", [], [], stopRecording());
     } else if (state.convMode && !state.busy) {
+      cancelRecording();
       if (err && err !== "no-speech") {
         // 聞き取り自体がすぐ失敗した(画面が裏に隠れた・画面ロック・マイクが使えない など)。
         // 「声が聞こえなかった」と数えると数秒でマイクが切れてしまうので、間をあけて数回だけ試す
@@ -288,70 +366,77 @@ function setupRecognition() {
   };
 }
 
-function listen() {
-  if (!rec || state.listening || state.busy || !state.convMode) return;
+async function listen() {
+  if (!rec || state.listening || state.busy || !state.convMode || state.starting || state.pendingVoice) return;
+  if (tts.pending && pcSpeaks()) { state.resumeAfterTts = true; return; }   // ナビが話し終えてから
   rec.lang = state.speechLang;
-  if (whisper.on) startRecording();
-  try { rec.start(); } catch { /* すでに開始している */ }
+  state.ttsOverlap = false;
+  let track = null;
+  if (navigator.mediaDevices) {
+    // マイクを先に開く: Whisper の録音・音の大きさのメーター・「まだ話している」の判断に使う
+    // (選んだマイクがあれば、Chrome の聞き取りにも同じマイクを渡す)
+    state.starting = true;
+    try { track = await micRec.open(); } catch (e) { console.warn("マイクを開けません", e); }
+    state.starting = false;
+    if (!state.convMode || state.busy || state.listening) return;
+    if (whisper.on && track) micRec.begin();
+  }
+  try {
+    if (track && micRec.device) rec.start(track); else rec.start();
+  } catch { /* すでに開始している */ }
 }
 
 // ---------------------------------------------------------------------------
-// Whisper: Chrome の聞き取りと同時に声を録音し、話し終えたら PC の Whisper で書き起こす
-// (評価では誤り率 8.5% → 3.2%。名前・辞書の言葉も先に教えられる)。
+// Whisper: Chrome の聞き取りと同時に声を録音し(recorder.js)、話し終えたら PC の Whisper で書き起こす
+// (評価では誤り率 8.5% → 3.2%。名前・辞書の言葉・直前のナビの発言も先に教えられる)。
 // 準備中・失敗・時間切れのときは Chrome の結果をそのまま使う。
 // ---------------------------------------------------------------------------
-const whisper = { on: false, stream: null, recorder: null, chunks: [], done: null, stopReq: false };
-const WHISPER_TIMEOUT_MS = 20000;
+const whisper = { on: false };
+const advice = { code: "", at: 0 };
 
-async function micStream() {
-  if (whisper.stream && whisper.stream.getAudioTracks().some((t) => t.readyState === "live")) return whisper.stream;
-  whisper.stream = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
-  });
-  return whisper.stream;
+/** 録音を止めて { blob, maxDb, clipRatio, sec } を返す */
+function stopRecording() { return micRec.end().catch(() => null); }
+function cancelRecording() { micRec.cancel(); return Promise.resolve(null); }
+function releaseMic() { micRec.close(); showLevel(false); }
+
+/** 音の大きさのメーター(聞き取り中だけ出す) */
+function showLevel(on) {
+  const box = $("level");
+  if (box) box.hidden = !on || !micRec.live();
+}
+micRec.onLevel = (db, peak) => {
+  if (!state.listening) return;
+  const box = $("level");
+  if (!box) return;
+  box.hidden = false;
+  const pct = Math.max(0, Math.min(100, (db + 60) * (100 / 54)));     // -60dB〜-6dB を 0〜100%
+  box.firstElementChild.style.width = pct + "%";
+  box.classList.toggle("clip", peak > 0.985);
+  box.classList.toggle("low", db < -50);
+};
+
+/** 聞き取りやすくするための一言(同じものは 2 分に 1 回まで) */
+function showAdvice(a) {
+  if (!a) return;
+  const now = Date.now();
+  if (a.code === advice.code && now - advice.at < 120000) return;
+  advice.code = a.code;
+  advice.at = now;
+  toast("🎙 " + a.text, 6000);
 }
 
-function startRecording() {
-  if (whisper.recorder && whisper.recorder.state === "recording") return;
-  whisper.chunks = [];
-  whisper.stopReq = false;
-  whisper.done = micStream().then((stream) => new Promise((resolve) => {
-    const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "";
-    const r = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
-    whisper.recorder = r;
-    r.ondataavailable = (e) => { if (e.data.size) whisper.chunks.push(e.data); };
-    r.onstop = () => resolve(new Blob(whisper.chunks, { type: r.mimeType || "audio/webm" }));
-    r.start(250);
-    if (whisper.stopReq) r.stop();   // マイクの準備中に止められていた
-  })).catch(() => null);      // 録音できなくても Chrome の結果で続ける
-}
-
-/** 録音を止めて、録った音 (Blob) を返す。録っていなければ null。 */
-function stopRecording() {
-  const done = whisper.done;
-  whisper.done = null;
-  if (!done) return Promise.resolve(null);
-  whisper.stopReq = true;
-  if (whisper.recorder && whisper.recorder.state === "recording") whisper.recorder.stop();
-  return done;
-}
-
-function releaseMic() {
-  if (whisper.recorder && whisper.recorder.state === "recording") whisper.recorder.stop();
-  if (whisper.stream) whisper.stream.getTracks().forEach((t) => t.stop());
-  whisper.stream = null;
-}
-
-async function transcribe(blob) {
+async function transcribe(rec, chromeText) {
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), WHISPER_TIMEOUT_MS);
+  // 長い発話ほど時間がかかる(短い文で数秒。30 秒の発話でも待ちすぎない)
+  const timer = setTimeout(() => ctl.abort(), Math.max(20000, (rec.sec || 10) * 1500 + 10000));
   try {
     const r = await fetch(api("/api/stt"), {
-      method: "POST", headers: { "Content-Type": blob.type || "audio/webm" }, body: blob, signal: ctl.signal,
+      method: "POST",
+      headers: { "Content-Type": rec.blob.type || "audio/webm", "X-Chrome-Text": encodeURIComponent(chromeText || "") },
+      body: rec.blob, signal: ctl.signal,
     });
     if (!r.ok) return null;          // 準備中 (503) など → Chrome の結果を使う
-    const j = await r.json();
-    return (j.text || "").trim() || null;
+    return await r.json();
   } catch {
     return null;
   } finally {
@@ -361,9 +446,12 @@ async function transcribe(blob) {
 
 /** 話し終えたあと: Whisper で書き起こせたらそれを、だめなら Chrome の結果を送る。 */
 async function finishVoice(text, alts, segments, recording) {
-  const blob = await recording;
+  const rec = await recording;
   let final = text;
-  if (blob && blob.size > 2000) {
+  let heard = { engine: "chrome", chrome: text };
+  // 録音がほとんど無音なら Whisper に送らない(時間の節約。Chrome の結果を使う)
+  const silent = rec && rec.maxDb !== null && rec.maxDb < -62;
+  if (rec && rec.blob && rec.blob.size > 2000 && !silent) {
     state.busy = true;                // 書き起こしの間は次を聞き取らない
     const box = $("interim");
     box.hidden = false;
@@ -371,17 +459,66 @@ async function finishVoice(text, alts, segments, recording) {
     reportInterim(text, true);
     setAvatar("thinking");
     reportPc();
-    const w = await transcribe(blob);
+    const w = await transcribe(rec, text);
     box.hidden = true;
     reportInterim("");
     state.busy = false;
-    if (w) {
-      final = w;
-      alts = [text, ...alts].filter((a, i, all) => a && a !== w && all.indexOf(a) === i).slice(0, 3);
+    if (w && w.text) {
+      final = w.text;
+      heard = { engine: "whisper", model: w.model || "", chrome: text, lid: w.lid || "" };
+      if (w.maybe_japanese) {
+        heard.maybe_japanese = "1";
+        showAdvice({ code: "ja", text: "日本語で話しましたか? ナビがくみ取って、英語での言い方を教えます。" });
+      }
+      alts = [text, ...alts].filter((a, i, all) => a && a !== final && all.indexOf(a) === i).slice(0, 3);
       segments = [];                  // Chrome の候補は Whisper の文と合わないので使わない
+    } else if (w && text) {
+      // Whisper は「はっきりした英語は聞こえなかった」と判断した。Chrome の文を送るが、ナビには当てにならないと伝える
+      // (日本語で話すと Chrome は関係のない英語を書く。評価: 「今日はちょっと疲れました」→「kill yourself」)
+      heard.unsure = "1";
+      if (w.lid) heard.lid = w.lid;
     }
+    if (w && w.advice && w.advice.length) showAdvice(w.advice[0]);
+  } else if (rec && rec.maxDb !== null && rec.maxDb < -50) {
+    showAdvice({ code: "quiet", text: "声が小さいようです。マイクに近づくか、マイクの音量を上げてください。" });
   }
-  send(final, "voice", alts, segments);
+  if (!final) {                       // どちらも聞き取れなかった(テレビの声など)。続いたらマイクを止める
+    state.emptyRounds++;
+    if (state.emptyRounds >= 4) {
+      state.convMode = false;
+      state.emptyRounds = 0;
+      toast("しばらく聞き取れる声がなかったので、マイクを止めました。");
+      updateMic();
+    } else if (state.convMode && !state.busy) {
+      setTimeout(listen, 250);
+    }
+    return;
+  }
+  if (store.get("confirmVoice", false)) {
+    holdForConfirm(final, alts, segments, heard);
+    return;
+  }
+  state.emptyRounds = 0;
+  send(final, "voice", alts, segments, { overlap: state.ttsOverlap, heard });
+}
+
+/** 「確認してから送る」: 聞き取った文を入力欄に入れて待つ(直してから送ると、直した言葉を辞書に覚える) */
+function holdForConfirm(text, alts, segments, heard) {
+  state.pendingVoice = { original: text, alts, segments, heard };
+  const input = $("textInput");
+  input.value = text;
+  input.classList.add("voice-pending");
+  input.focus();
+  input.setSelectionRange(text.length, text.length);
+  $("hint").hidden = false;
+  $("hint").textContent = "🎙 聞き取った文です。直す所があれば直して Enter(送信)。Esc で取り消して聞き直します。";
+  reportPc();
+}
+
+function clearPendingVoice() {
+  state.pendingVoice = null;
+  $("textInput").classList.remove("voice-pending");
+  $("hint").textContent = "マイクを押すと会話モード。話し終えると自動で送信し、ナビの返事が終わるとまた聞き取ります。";
 }
 
 function updateMic() {
@@ -404,6 +541,7 @@ function setConvMode(on) {
     return;
   }
   if (state.convMode && (state.listening || state.busy)) { reportPc(true); return; }
+  if (state.pendingVoice) clearPendingVoice();      // 確認待ちの文は、ふつうの入力として残す
   state.convMode = true;
   state.emptyRounds = 0;
   state.failRounds = 0;
@@ -444,7 +582,7 @@ function afterReply(replyId, replyLen) {
   }
 }
 
-async function send(text, source, alts = [], segments = []) {
+async function send(text, source, alts = [], segments = [], extra = {}) {
   text = text.trim();
   if (!text || state.busy) return;
   state.busy = true;
@@ -452,7 +590,12 @@ async function send(text, source, alts = [], segments = []) {
   if (state.listening) { state.aborting = true; rec.abort(); }
   tts.cancel();
 
-  const userEl = addMessage({ role: "user", text });
+  const userEl = addMessage({ role: "user", text, source });
+  const h = extra.heard;
+  if (h && h.engine) {          // どちらの聞き取りを使ったか(吹き出しにマウスを乗せると見える)
+    userEl.querySelector(".bubble").title = `聞き取り: ${h.engine === "whisper" ? "Whisper " + (h.model || "") : "Chrome"}`
+      + (h.chrome && h.engine === "whisper" ? `\nChrome の聞き取り: ${h.chrome}` : "");
+  }
   let naviEl = null;
   let bubble = null;
   let replyId = null;
@@ -463,7 +606,7 @@ async function send(text, source, alts = [], segments = []) {
   try {
     const r = await fetch(api("/api/chat"), {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, source, alts, segments }),
+      body: JSON.stringify({ text, source, alts, segments, overlap: !!extra.overlap, heard: extra.heard || {} }),
     });
     if (!r.ok || !r.body) throw new Error(await errorText(r));
     const reader = r.body.getReader();
@@ -480,7 +623,11 @@ async function send(text, source, alts = [], segments = []) {
         for (const line of chunk.split("\n")) {
           if (!line.startsWith("data: ")) continue;
           const ev = JSON.parse(line.slice(6));
-          if (ev.type === "user") {
+          if (ev.type === "ignored") {
+            // ナビ自身の声をマイクが拾った(サーバが判断)。送らずに聞き直す
+            userEl.remove();
+            sysLine("🎙 ナビの声を拾ったようなので、送らずに聞き直します");
+          } else if (ev.type === "user") {
             setMsgId(userEl, ev.id);
             showHeardFix(userEl, ev.text, ev.fixed);
           } else if (ev.type === "delta") {
@@ -570,7 +717,21 @@ $("textForm").addEventListener("submit", (e) => {
   const text = input.value;
   if (!text.trim() || state.busy) return;
   input.value = "";
-  send(text, "text");
+  const pv = state.pendingVoice;
+  if (pv) {
+    clearPendingVoice();
+    send(text, "voice", pv.alts, pv.segments, { heard: { ...pv.heard, original: pv.original } });
+  } else {
+    send(text, "text");
+  }
+});
+$("textInput").addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && state.pendingVoice) {
+    e.preventDefault();
+    $("textInput").value = "";
+    clearPendingVoice();
+    if (state.convMode) listen();
+  }
 });
 
 function connectEvents() {
@@ -711,14 +872,14 @@ async function init() {
   remote.enabled = !!ok.remote;
   // Whisper が使えるサーバなら録音する(準備中でも録音し、届かなければ Chrome の結果を使う)
   whisper.on = !!(ok.stt && ok.stt.engine === "whisper" && !ok.stt.error
-    && navigator.mediaDevices && window.MediaRecorder);
+    && navigator.mediaDevices && (micRec.supported || window.MediaRecorder));
   if (remote.enabled) reportPc(true);
   try {
     const j = await getJSON("/api/state");
     $("naviName").textContent = j.name;
     document.title = `${j.name} — Navi English Talk`;
     tts.readings = j.readings || [];
-    state.speechLang = j.speech.lang || "en-US";
+    state.speechLang = store.get("speechLang", "") || j.speech.lang || "en-US";   // 設定画面で選べる
     if (store.get("rate", null) === null) tts.rate = j.speech.rate || 1;
     for (const m of j.messages) addMessage(m);
     if (!j.messages.length) sysLine("はじめまして。マイクを押して、英語で話しかけてみましょう。例: \"Hi! My name is ...\"");
