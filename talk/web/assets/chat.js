@@ -132,6 +132,9 @@ function showReflection(ev) {
   }
   for (const g of ev.good || []) parts.push(el("span", "learned", "👏 いい表現: " + g));
   for (const t of ev.taught || []) parts.push(el("span", "learned", "📘 覚えたい表現: " + t));
+  for (const [heard, meant] of ev.heard_fixes || []) {
+    parts.push(el("span", "learned", `🎧 聞き間違いを覚えました: ${heard} → ${meant}(次から自動で直します。設定画面の「聞き取りの辞書」で変えられます)`));
+  }
   if (!parts.length) return;
   const note = el("div", "note");
   note.append(...parts);
@@ -160,6 +163,12 @@ $("ttsQuick").addEventListener("click", () => { tts.setEnabled(!tts.enabled); up
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null;
 let finalText = "";
+let finalAlts = [];       // 確定した区間ごとの候補 [[1 番目, 2 番目, 3 番目], ...]
+let silenceTimer = null;
+
+// 話し終えたとみなすまでの無音の長さ。短すぎると文の途中で切れて聞き取りが崩れる
+const SILENCE_AFTER_FINAL_MS = 1400;
+const SILENCE_AFTER_INTERIM_MS = 2600;
 
 function setupRecognition() {
   if (!SR) {
@@ -169,20 +178,33 @@ function setupRecognition() {
   }
   rec = new SR();
   rec.interimResults = true;
-  rec.continuous = false;   // 話し終えて間が空いたら区切る
-  rec.maxAlternatives = 1;
+  // 1 文ごとに自動で切らず、こちらで無音を測って区切る(文の途中の息継ぎで切れないように)
+  rec.continuous = true;
+  rec.maxAlternatives = 3;
 
-  rec.onstart = () => { state.listening = true; finalText = ""; updateMic(); setAvatar("listening"); };
+  rec.onstart = () => {
+    state.listening = true; finalText = ""; finalAlts = [];
+    updateMic(); setAvatar("listening");
+  };
   rec.onresult = (e) => {
     let interim = "";
     for (let i = e.resultIndex; i < e.results.length; i++) {
       const r = e.results[i];
-      if (r.isFinal) finalText += r[0].transcript;
-      else interim += r[0].transcript;
+      if (r.isFinal) {
+        // 区間ごとの候補を取っておき、最後に「2 番目どうし」「3 番目どうし」をつないで別候補にする
+        finalAlts.push([0, 1, 2].map((k) => (r[k] || r[0]).transcript));
+        finalText += r[0].transcript;
+      } else {
+        interim += r[0].transcript;
+      }
     }
     const box = $("interim");
     box.hidden = false;
     box.textContent = (finalText + " " + interim).trim() || "…";
+    // 無音が続いたら話し終えたとみなす
+    clearTimeout(silenceTimer);
+    silenceTimer = setTimeout(() => { try { rec.stop(); } catch { /* 停止済み */ } },
+      interim ? SILENCE_AFTER_INTERIM_MS : SILENCE_AFTER_FINAL_MS);
   };
   rec.onerror = (e) => {
     if (e.error === "not-allowed" || e.error === "service-not-allowed") {
@@ -193,14 +215,18 @@ function setupRecognition() {
     }
   };
   rec.onend = () => {
+    clearTimeout(silenceTimer);
     state.listening = false;
     $("interim").hidden = true;
     setAvatar("");
     const text = finalText.trim();
+    const alts = [1, 2].map((k) => finalAlts.map((seg) => seg[k]).join("").trim())
+      .filter((a, i, all) => a && a !== text && all.indexOf(a) === i);
     finalText = "";
+    finalAlts = [];
     if (text) {
       state.emptyRounds = 0;
-      send(text, "voice");
+      send(text, "voice", alts);
     } else if (state.convMode && !state.busy) {
       // 何も聞こえなかった。しばらく続いたら一時停止する
       state.emptyRounds++;
@@ -260,7 +286,27 @@ function errorBubble(text) {
   e.querySelector(".actions").remove();
 }
 
-async function send(text, source) {
+/** サーバが聞き取りの辞書で直したとき、直した文に差し替えて小さく知らせる。 */
+function showHeardFix(wrap, text, fixed) {
+  if (!fixed || !fixed.length) return;
+  wrap.querySelector(".bubble").textContent = text;
+  const note = el("div", "heard-fix", "🎧 " + fixed.map(([h, w]) => `${h} → ${w}`).join("、") + " に直しました");
+  wrap.insertBefore(note, wrap.querySelector(".actions"));
+}
+
+/** 返事が終わったあと: 会話モードなら、ナビが話し終えてから次を聞き取る(自分の声を拾わないため)。 */
+function afterReply(replyId, replyLen) {
+  state.busy = false;
+  $("sendBtn").disabled = false;
+  if (!tts.pending) setAvatar("");
+  reportPc();
+  if (state.convMode) {
+    if (remote.phoneSpeaker && replyId) waitPhone(replyId, replyLen, () => setTimeout(listen, 300));
+    else tts.whenIdle(() => setTimeout(listen, 200));
+  }
+}
+
+async function send(text, source, alts = []) {
   text = text.trim();
   if (!text || state.busy) return;
   state.busy = true;
@@ -279,7 +325,7 @@ async function send(text, source) {
   try {
     const r = await fetch(api("/api/chat"), {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, source }),
+      body: JSON.stringify({ text, source, alts }),
     });
     if (!r.ok || !r.body) throw new Error(await errorText(r));
     const reader = r.body.getReader();
@@ -298,6 +344,7 @@ async function send(text, source) {
           const ev = JSON.parse(line.slice(6));
           if (ev.type === "user") {
             setMsgId(userEl, ev.id);
+            showHeardFix(userEl, ev.text, ev.fixed);
           } else if (ev.type === "delta") {
             if (!naviEl) {
               naviEl = addMessage({ role: "assistant", text: "" });
@@ -327,15 +374,55 @@ async function send(text, source) {
     checkServer();
   } finally {
     if (bubble) bubble.classList.remove("typing");
-    state.busy = false;
-    $("sendBtn").disabled = false;
-    if (!tts.pending) setAvatar("");
-    reportPc();
-    // 会話モードなら、ナビが話し終えてから次を聞き取る(自分の声を拾わないため)
-    if (state.convMode) {
-      if (remote.phoneSpeaker && replyId) waitPhone(replyId, replyLen, () => setTimeout(listen, 300));
-      else tts.whenIdle(() => setTimeout(listen, 200));
+    afterReply(replyId, replyLen);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// スマホの入力欄から送られた会話を、この画面にも出す(読み上げ・添削も同じ)
+// ---------------------------------------------------------------------------
+const phoneChat = { el: null, id: null };
+
+function onPhoneChat(ev) {
+  switch (ev.type) {
+    case "chat_user":
+      if (state.listening) rec.abort();
+      tts.cancel();
+      state.busy = true;
+      $("sendBtn").disabled = true;
+      setMsgId(addMessage({ role: "user", text: ev.text }), ev.id);
+      phoneChat.el = null;
+      setAvatar("thinking");
+      reportPc();
+      break;
+    case "chat_delta":
+      if (!phoneChat.el || phoneChat.id !== ev.id) {
+        phoneChat.el = addMessage({ role: "assistant", text: "" });
+        phoneChat.el.querySelector(".bubble").classList.add("typing");
+        phoneChat.id = ev.id;
+      }
+      phoneChat.el.querySelector(".bubble").textContent += ev.text;
+      if (pcSpeaks()) tts.feed(ev.text);
+      scrollDown();
+      break;
+    case "chat_done": {
+      const w = phoneChat.id === ev.id && phoneChat.el ? phoneChat.el : addMessage({ role: "assistant", text: ev.text });
+      w.querySelector(".bubble").classList.remove("typing");
+      w.querySelector(".bubble").textContent = ev.text;
+      setMsgId(w, ev.id);
+      phoneChat.el = null;
+      if (pcSpeaks()) tts.flush();
+      if (store.get("autoTr", false)) toggleTranslation(w);
+      afterReply(ev.id, ev.text.length);
+      break;
     }
+    case "chat_error":
+      if (phoneChat.el) phoneChat.el.remove();
+      phoneChat.el = null;
+      errorBubble(ev.message);
+      afterReply(null, 0);
+      break;
+    default: break;
   }
 }
 
@@ -354,6 +441,9 @@ function connectEvents() {
     const ev = JSON.parse(m.data);
     switch (ev.type) {
       case "reflection": showReflection(ev); break;
+      case "chat_user": case "chat_delta": case "chat_done": case "chat_error":
+        if (ev.origin === "phone") onPhoneChat(ev);   // この画面から送った会話は send() が表示する
+        break;
       case "proactive":
         addMessage({ id: ev.id, role: "assistant", text: ev.text, proactive: true });
         if (!state.busy && pcSpeaks()) tts.say(ev.text);

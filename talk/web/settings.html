@@ -18,7 +18,19 @@
   <main class="content">
     <form id="profileForm" autocomplete="off">
       <section class="card">
-        <h2>プロフィール</h2>
+        <h2>あなたについて・聞き取り</h2>
+        <label class="field">あなたの名前(英字)
+          <input type="text" id="user_name" maxlength="40" placeholder="例: Kyohei">
+          <span class="muted small">ナビはいつもこの名前で呼びます。声の聞き取りで別の名前になっても上書きされません。</span>
+        </label>
+        <label class="field">聞き取りの辞書
+          <textarea id="vocab_text" rows="4" spellcheck="false" placeholder="例:&#10;Kyohei = Kelly, Kyo hey&#10;Shibuya = She be you ya"></textarea>
+          <span class="muted small">1 行に 1 語。「正しい言葉 = 聞き間違い, 聞き間違い」と書くと、声で話したときに自動で直します。ナビが会話から気づいた聞き間違いも、ここに自動で追加されます。</span>
+        </label>
+      </section>
+
+      <section class="card">
+        <h2>ナビのプロフィール</h2>
         <label class="field">名前
           <input type="text" id="name" maxlength="40" placeholder="未設定なら会話で付けた名前を使います">
           <span class="muted small" id="nameHint"></span>

@@ -46,6 +46,12 @@ class Correction(BaseModel):
                                          "in the explanation language")
 
 
+class Misheard(BaseModel):
+    heard: str = Field(description="the word or short phrase exactly as it appears in the "
+                                   "operator's transcript (a speech-recognition error)")
+    meant: str = Field(description="what the operator actually said")
+
+
 class NaviStimulus(BaseModel):
     """ABC モデルの観測層: この往復がナビ自身にどう響いたか(アンカー方式で採点)。"""
     joy: float = Field(description="A (authenticity): how much this exchange naturally "
@@ -96,6 +102,11 @@ class Reflection(BaseModel):
                                               "to 1.0 (happy/excited)")
     new_topic: bool = Field(description="true if the operator brought up a new topic or "
                                         "shared something new about themselves")
+    misheard: List[Misheard] = Field(
+        description="speech-recognition errors in the operator's message that you are "
+                    "confident about from context, mainly names and proper nouns (e.g. the "
+                    "transcript says 'Kelly' but the operator's name is Kyohei). Only short "
+                    "words or phrases. Empty if none or if unsure.")
     navi_stimulus: NaviStimulus = Field(
         description="how this exchange affects the Navi's own feelings (ABC model "
                     "observation). Score it from the Navi's point of view, given its "

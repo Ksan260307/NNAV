@@ -3,7 +3,7 @@
 
 const SLIDERS = ["a", "b", "b_inner", "c", "volatility", "social"];
 const C_KEYS = ["c1", "c2", "c3", "c4"];
-const TEXTS = ["name", "profile", "catchphrases", "speaking_notes"];
+const TEXTS = ["name", "profile", "catchphrases", "speaking_notes", "user_name"];
 const SELECTS = ["formality", "talkative", "english_level"];
 
 const PRESETS = [
@@ -27,8 +27,14 @@ function showValues() {
   }
 }
 
+/** 聞き取りの辞書 [{word, heard}] ⇔ 「Kyohei = Kelly, Kyo hey」の行 */
+function vocabToText(vocab) {
+  return (vocab || []).map((e) => e.heard && e.heard.length ? `${e.word} = ${e.heard.join(", ")}` : e.word).join("\n");
+}
+
 function fill(p) {
   for (const k of TEXTS) $(k).value = p[k] || "";
+  $("vocab_text").value = vocabToText(p.vocab);
   for (const k of SELECTS) $(k).value = p[k];
   $("abc_enabled").checked = !!p.abc_enabled;
   const q = p.personality;
@@ -42,6 +48,7 @@ function fill(p) {
 function collect() {
   const out = {};
   for (const k of TEXTS) out[k] = $(k).value;
+  out.vocab_text = $("vocab_text").value;
   for (const k of SELECTS) out[k] = $(k).value;
   out.abc_enabled = $("abc_enabled").checked;
   const q = {};

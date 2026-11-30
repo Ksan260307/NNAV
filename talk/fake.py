@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterator, List, Optional
 
-from .llm import Correction, FactItem, NaviStimulus, Reflection, SleepResult
+from .llm import Correction, FactItem, Misheard, NaviStimulus, Reflection, SleepResult
 
 
 class FakeLLM:
@@ -60,10 +60,16 @@ class FakeLLM:
             noise=1.6 if "#" in user else 0.0,
             confidence=0.6, disengaged=low.strip(" .") in ("ok", "yes", "no", "hmm"),
             evidence=[user[:40]])
+        misheard = []
+        known = re.search(r"operator's name is (\w+)", system)
+        said = re.search(r"my name is (\w+)", user, re.I)
+        if known and said and said.group(1).lower() != known.group(1).lower():
+            misheard.append(Misheard(heard=said.group(1), meant=known.group(1)))
+            facts = [f for f in facts if f.key != "name"]
         return Reflection(facts=facts, corrections=corrections, good_expressions=[],
                           taught_expressions=[], navi_traits=["curious about people"],
                           estimated_level="A2", user_sentiment=0.4, new_topic=bool(facts),
-                          navi_stimulus=stim)
+                          misheard=misheard, navi_stimulus=stim)
 
     def sleep(self, system: str, material: str) -> Optional[SleepResult]:
         self.calls.append("sleep")

@@ -24,6 +24,8 @@ Pages から開いた場合は、画面がこの PC のサーバ (http://127.0.0
   POST /api/remote/pc        [PC のみ] 会話画面のマイク状態を知らせる
   GET  /api/remote/state     [スマホ] 名前・直近の会話・マイク状態
   POST /api/remote/mic       [スマホ] {"on"} PC のマイクを ON/OFF
+  POST /api/remote/chat      [スマホ] {"text"} 入力欄から送る(返事はイベントで流れる)
+  POST /api/remote/translate [スマホ] {"id"} → {"ja"} 日本語訳
   POST /api/remote/hello     [スマホ] {"speaker"} 心拍。スマホから声を出すか
   POST /api/remote/bye       [スマホ] 画面を閉じた(PC が読み上げを引き継ぐ)
   POST /api/remote/spoken    [スマホ] {"id"} 返事を読み終えた(PC が聞き取りを再開する)
@@ -40,6 +42,7 @@ import asyncio
 import json
 import os
 import queue
+import threading
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Request
@@ -63,6 +66,7 @@ WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 class ChatIn(BaseModel):
     text: str
     source: str = "text"
+    alts: List[str] = []        # 音声認識の別候補(声のときだけ)
 
 
 class IdIn(BaseModel):
@@ -162,9 +166,10 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None) -> Fas
         if not text:
             raise HTTPException(400, "empty message")
         source = body.source if body.source in ("voice", "text") else "text"
+        alts = [a for a in body.alts if isinstance(a, str)][:3]
 
         def gen():
-            for ev in navi.chat(text, source):
+            for ev in navi.chat(text, source, alts=alts):
                 yield _sse(ev)
 
         return StreamingResponse(gen(), media_type="text/event-stream",
@@ -291,7 +296,7 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None) -> Fas
 
     @app.get("/api/remote/state")
     def remote_state() -> Dict[str, Any]:
-        msgs = [{k: m.get(k) for k in ("id", "role", "text", "proactive")}
+        msgs = [{k: m.get(k) for k in ("id", "role", "text", "proactive", "ja")}
                 for m in navi.recent_messages(30)]
         return {"name": navi.name, "messages": msgs, "mic": remote.pc_state()}
 
@@ -299,6 +304,26 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None) -> Fas
     def remote_mic(body: MicIn) -> Dict[str, Any]:
         navi.bus.publish({"type": "remote_mic", "on": body.on})
         return {"ok": True, "mic": remote.pc_state()}
+
+    @app.post("/api/remote/chat")
+    def remote_chat(body: ChatIn) -> Dict[str, Any]:
+        """スマホの入力欄から送る。返事はイベント (chat_delta / chat_done) で全画面に流れる。"""
+        text = body.text.strip()
+        if not text:
+            raise HTTPException(400, "empty message")
+        if navi.busy():
+            raise HTTPException(409, "ナビが返事をしているところです。少し待ってから送ってください")
+
+        def run() -> None:
+            for _ in navi.chat(text, "text", origin="phone"):
+                pass
+
+        threading.Thread(target=run, name="navi-remote-chat", daemon=True).start()
+        return {"ok": True}
+
+    @app.post("/api/remote/translate")
+    def remote_translate(body: IdIn) -> Dict[str, Any]:
+        return translate(body)
 
     @app.post("/api/remote/hello")
     def remote_hello(body: HelloIn) -> Dict[str, Any]:
