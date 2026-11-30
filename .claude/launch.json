@@ -1,0 +1,46 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "talk-mock",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "talk_main.py",
+        "--mock",
+        "--no-browser",
+        "--data-dir",
+        "talk_data_mock",
+        "--port",
+        "8766"
+      ],
+      "port": 8766
+    },
+    {
+      "name": "talk-remote-mock",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "talk_main.py",
+        "--mock",
+        "--remote",
+        "--no-browser",
+        "--no-daemon",
+        "--data-dir",
+        "talk_data_mock",
+        "--port",
+        "8767"
+      ],
+      "port": 8767
+    },
+    {
+      "name": "talk",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "talk_main.py",
+        "--backend",
+        "cli",
+        "--no-browser"
+      ],
+      "port": 8765
+    }
+  ]
+}

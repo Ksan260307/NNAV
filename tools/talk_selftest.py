@@ -1,0 +1,462 @@
+"""英会話ナビの自己診断。Claude は呼ばない(FakeLLM を使う)ので API キー不要・無料。
+
+    python tools/talk_selftest.py
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from talk.config import Config  # noqa: E402
+from talk.fake import FakeLLM  # noqa: E402
+from talk.growth import STAGES, Growth  # noqa: E402
+from talk.llm import NaviStimulus, Reflection  # noqa: E402
+from talk.memory import Memory  # noqa: E402
+from talk.navi import TalkNavi  # noqa: E402
+
+PASS = FAIL = 0
+
+
+def check(name: str, cond: bool, detail: str = "") -> None:
+    global PASS, FAIL
+    if cond:
+        PASS += 1
+        print(f"  ok   {name}")
+    else:
+        FAIL += 1
+        print(f"  FAIL {name} {detail}")
+
+
+def wait_for(pred, timeout=3.0) -> bool:
+    end = time.time() + timeout
+    while time.time() < end:
+        if pred():
+            return True
+        time.sleep(0.02)
+    return pred()
+
+
+def test_memory() -> None:
+    print("[memory]")
+    m = Memory()
+    check("覚える", m.learn_fact("user", "name", "Kei", True, 1) is None and m.get("user", "name") == "Kei")
+    note = m.learn_fact("user", "name", "Ken", True, 2)
+    check("単一値の訂正が通る", m.get("user", "name") == "Ken" and note == "name: Kei → Ken", str(note))
+    check("古い値は残る", m.facts[("user", "name")][0].previous == ["Kei"])
+    m.learn_fact("user", "likes", "curry", False, 3)
+    m.learn_fact("user", "likes", "sushi", False, 3)
+    check("複数値は共存", len(m.facts[("user", "likes")]) == 2)
+    m.learn_fact("user", "likes", "Curry", False, 4)
+    check("同じ値は回数が増える", m.facts[("user", "likes")][0].count == 2.0)
+    m.add_mistake("third-person -s", "he go", "he goes", 1)
+    m.add_mistake("Third-person -s", "she like", "she likes", 2)
+    check("ミスは型ごとに数える", len(m.mistakes) == 1 and m.recurring_mistakes()[0].count == 2.0)
+    m.set_level("b1", 3)
+    check("レベル推定", m.level == "B1")
+    m2 = Memory()
+    m2.load(json.loads(json.dumps(m.to_dict())))
+    check("保存と復元", m2.get("user", "name") == "Ken" and m2.level == "B1"
+          and len(m2.mistakes) == 1)
+
+
+def test_growth() -> None:
+    print("[growth]")
+    g = Growth()
+    check("最初は EGG", g.stage(0, 0).code == "EGG")
+    g.turns = STAGES[2].need_turns
+    up = g.observe(STAGES[2].need_memory, STAGES[2].need_bond)
+    check("条件を満たすと昇格", up is not None and up.code == "BUDDY")
+    check("一度上がったら下がらない", g.stage(0, 0).code == "BUDDY")
+    cur, nxt, r = g.progress(0, 0)
+    check("次の段階と達成率", nxt is not None and nxt.code == "PARTNER" and 0 <= r <= 1)
+
+
+def test_navi(tmp: str) -> None:
+    print("[navi]")
+    cfg = Config.load(tmp)
+    fake = FakeLLM()
+    navi = TalkNavi(cfg, llm=fake)
+    q = navi.bus.subscribe()
+
+    evs = list(navi.chat("Hi, my name is Kei and I like soccer. She go to school.", "voice"))
+    types = [e["type"] for e in evs]
+    check("user → delta → done の順", types[0] == "user" and types[-1] == "done" and "delta" in types, str(types))
+    done = evs[-1]
+    check("返事が組み上がる", done["text"].startswith("Nice to meet you, Kei"), done["text"])
+    check("返事が履歴に残る", navi.history[-1]["role"] == "assistant" and navi.growth.turns == 1)
+    check("固定プロンプトはキャッシュ指定", fake.last_system[0].get("cache_control") == {"type": "ephemeral"})
+    check("初回は名前を知らない", "do not even know the operator's name" in fake.last_system[1]["text"])
+
+    check("振り返りが裏で走る", wait_for(lambda: navi.memory.get("user", "name") == "Kei"))
+    events = []
+    wait_for(lambda: (events.extend(_drain(q)) or any(e["type"] == "reflection" for e in events)))
+    refl = next((e for e in events if e["type"] == "reflection"), None)
+    check("振り返りの通知", refl is not None and refl["reply_to"] == evs[0]["id"])
+    check("添削が届く", refl is not None
+          and [c["corrected"] for c in refl["corrections"]] == ["She goes"], str(refl))
+    check("ミスが記憶される", "third-person_-s" in navi.memory.mistakes, str(list(navi.memory.mistakes)))
+    check("ナビの個性が育つ", "curious about people" in navi.memory.traits)
+
+    list(navi.chat("What do you remember about me?"))
+    sp = fake.last_system[1]["text"]
+    check("覚えたことが次のプロンプトに入る", "name: Kei" in sp and "likes: soccer" in sp, sp[:400])
+    check("レベル推定がプロンプトに入る", wait_for(lambda: navi.memory.level == "A2"))
+
+    ja = navi.translate(done["id"])
+    check("翻訳", ja.startswith("(和訳)"))
+    n_calls = fake.calls.count("translate")
+    navi.translate(done["id"])
+    check("翻訳はキャッシュされる", fake.calls.count("translate") == n_calls)
+
+    navi.feedback(done["id"], True)
+    check("評価で親密度が上がる", navi.mood.bond > 1.0)
+    try:
+        navi.feedback(evs[0]["id"], True)
+        check("ユーザー発話は評価できない", False)
+    except KeyError:
+        check("ユーザー発話は評価できない", True)
+
+    summary = navi.sleep()
+    check("睡眠で思い出ができる", summary is not None and navi.memory.episodes
+          and navi.memory.self_description.startswith("I am"))
+    check("睡眠後のカウンタ", navi.turns_since_sleep == 0)
+
+    check("NAVI 段階前は自発発話しない", navi.speak_up(600) is None)
+    navi.growth.best_level = len(STAGES) - 1
+    msg = navi.speak_up(600)
+    check("NAVI 段階で自発発話", msg is not None and msg.get("proactive"))
+    check("自発発話の指示は履歴に残らない",
+          all(not m["text"].startswith("[app note") for m in navi.history))
+
+    # 失敗した返事は文脈に残さない
+    class Boom(FakeLLM):
+        def stream_reply(self, system, messages):
+            raise RuntimeError("network down")
+            yield  # pragma: no cover
+
+    before = len(navi.history)
+    navi.llm = Boom()
+    evs = list(navi.chat("Are you there?"))
+    check("エラーは error イベント", evs[-1]["type"] == "error")
+    check("失敗した発話は履歴から外す", len(navi.history) == before)
+    navi.llm = fake
+
+    # 再起動しても覚えている
+    navi2 = TalkNavi(Config.load(tmp), llm=FakeLLM())
+    check("再起動後も記憶が残る", navi2.memory.get("user", "name") == "Kei"
+          and navi2.growth.turns == navi.growth.turns and navi2.translations.get(done["id"]))
+    check("日記に出来事が残る", any(r["op"] == "reflected" for r in navi2.journal.tail(50)))
+
+    # 無効な振り返りでも落ちない
+    r = Reflection(facts=[], corrections=[], good_expressions=[], taught_expressions=[],
+                   navi_traits=[], estimated_level="unknown", user_sentiment=5.0, new_topic=False,
+                   navi_stimulus=NaviStimulus(joy=0, evaluation=0, meta=0, social_pressure=0,
+                                              noise=0, confidence=0.5, disengaged=False,
+                                              evidence=[]))
+    navi2.apply_reflection("m1", r)
+    check("範囲外の感情値を丸める", -1.0 <= navi2.mood.valence <= 1.0)
+
+
+def _drain(q):
+    out = []
+    while not q.empty():
+        out.append(q.get_nowait())
+    return out
+
+
+def test_server(tmp: str) -> None:
+    print("[server]")
+    try:
+        from fastapi.testclient import TestClient
+    except Exception as exc:  # httpx 未導入など
+        print(f"  skip ({exc})")
+        return
+    from talk.server import create_app
+
+    navi = TalkNavi(Config.load(tmp), llm=FakeLLM())
+    client = TestClient(create_app(navi, trusted_hosts=["testserver"]))
+    r = client.get("/")
+    check("画面が返る", r.status_code == 200 and "Navi English Talk" in r.text)
+    check("静的ファイル", all(client.get(p).status_code == 200 for p in
+          ("/assets/chat.js", "/assets/common.js", "/growth.html", "/settings.html")))
+    ui_text = "".join(client.get(p).text for p in ("/", "/growth.html", "/settings.html"))
+    check("画面にモデル名を出さない", not re.search(r"ABC|Core v|RuinScore|γ_social|§", ui_text))
+    st = client.get("/api/state").json()
+    check("状態 API(成長状況は含めない)", "messages" in st and "status" not in st and "name" in st)
+    with client.stream("POST", "/api/chat", json={"text": "my name is Ann", "source": "voice"}) as resp:
+        body = "".join(resp.iter_text())
+    evs = [json.loads(line[6:]) for line in body.splitlines() if line.startswith("data: ")]
+    check("チャットは SSE", evs and evs[-1]["type"] == "done", body[:200])
+    aid = evs[-1]["id"]
+    r = client.post("/api/translate", json={"id": aid})
+    check("翻訳 API", r.status_code == 200 and r.json()["ja"].startswith("(和訳)"))
+    check("翻訳 API: 不明な ID は 404", client.post("/api/translate", json={"id": "nope"}).status_code == 404)
+    check("評価 API", client.post("/api/feedback", json={"id": aid, "positive": True}).status_code == 200)
+    check("空メッセージは 400", client.post("/api/chat", json={"text": "  "}).status_code == 400)
+    st = client.get("/api/state").json()
+    check("翻訳が状態に載る", any(m.get("ja") for m in st["messages"]))
+    check("日記 API", client.get("/api/diary").status_code == 200)
+
+
+def test_cli(tmp: str) -> None:
+    print("[cli]")
+    from talk.llm_cli import ClaudeCodeLLM, CLIError, render_conversation
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    log = os.path.join(tmp, "cli_log.jsonl")
+    os.makedirs(tmp, exist_ok=True)
+    os.environ["FAKE_CLAUDE_LOG"] = log
+    os.environ["FAKE_CLAUDE_MODE"] = "ok"
+    os.environ["ANTHROPIC_API_KEY"] = "sk-test-should-not-leak"
+    try:
+        cfg = Config.load(tmp)
+        llm = ClaudeCodeLLM(cfg, cli_cmd=[sys.executable, os.path.join(here, "fake_claude_cli.py")])
+        navi = TalkNavi(cfg, llm=llm)
+        evs = list(navi.chat("Hi, my name is Kei."))
+        deltas = [e["text"] for e in evs if e["type"] == "delta"]
+        check("CLI: 返事がストリーミングで届く", len(deltas) == 4 and evs[-1]["text"] == "Hello there! How are you?",
+              str(evs[-1]))
+        calls = [json.loads(line) for line in open(log, encoding="utf-8")]
+        a = calls[0]["args"]
+        check("CLI: ツールを無効化", a[a.index("--tools") + 1] == "")
+        check("CLI: 個人設定を読まない", "--safe-mode" in a and "--strict-mcp-config" in a)
+        check("CLI: モデルと effort", a[a.index("--model") + 1] == cfg.model and "--effort" in a)
+        check("CLI: API キーを子プロセスに渡さない", not calls[0]["has_key"])
+        check("CLI: 会話がプロンプトに入る", "Hi, my name is Kei." in calls[0]["prompt"])
+        check("CLI: 振り返り(構造化出力)", wait_for(lambda: navi.memory.get("user", "name") == "Kei"))
+        check("CLI: 翻訳", navi.translate(evs[-1]["id"]) == "こんにちは")
+        check("CLI: 睡眠", navi.sleep() == "We talked.")
+        check("CLI: 一時ファイルを残さない", wait_for(lambda: not os.listdir(llm.workdir)),
+              str(os.listdir(llm.workdir)))
+
+        os.environ["FAKE_CLAUDE_MODE"] = "not_logged_in"
+        evs = list(navi.chat("Are you there?"))
+        check("CLI: 未ログインはわかるエラー", evs[-1]["type"] == "error"
+              and "auth login" in evs[-1]["message"], str(evs[-1]))
+        try:
+            llm.translate("hi")
+            check("CLI: 未ログインの翻訳は例外", False)
+        except CLIError:
+            check("CLI: 未ログインの翻訳は例外", True)
+
+        p = render_conversation([{"role": "user", "content": "a"},
+                                 {"role": "assistant", "content": "b"},
+                                 {"role": "user", "content": "c"}])
+        check("CLI: 履歴の台本化", "operator: a" in p and "you: b" in p
+              and p.index("The operator now says:") < p.index("\nc\n"))
+    finally:
+        for k in ("FAKE_CLAUDE_LOG", "FAKE_CLAUDE_MODE", "ANTHROPIC_API_KEY"):
+            os.environ.pop(k, None)
+
+
+
+def test_abc() -> None:
+    print("[abc core]")
+    from talk.abc_core import ABCCore, Observation
+
+    c = ABCCore()
+    a = c.step(Observation(channels={"B": (1.0, None, 1.0)}))
+    check("t=0 は観測で初期化", a["v"]["B"] == 1.0 and a["state"]["B"] == "Normal")
+    a = c.step(Observation(channels={"B": (2.0, None, 1.0)}))
+    check("Runaway 即時発火 (v>=1.6 ∧ Δ>=1.0)", a["state"]["B"] == "Runaway", str(a["v"]))
+    check("RuinScore は R1 以上", a["r_explain"]["r_cont"] >= 4.0, str(a["r_explain"]))
+    c.step(Observation(channels={"B": (0.4, None, 1.0)}))
+    a = c.step(Observation(channels={"B": (0.4, None, 1.0)}))
+    check("解除は 2 フレーム連続の v<=1.3", a["state"]["B"] == "Normal", str(a["state"]))
+
+    c = ABCCore()
+    a = c.step(Observation(channels={"A": (1.0, None, 1.0)}, w_zero_int=3.0))
+    check("Zero 発火 (w_zero>=3.0)", a["state"]["A"] == "Zero")
+    check("Zero-Guard で R1 以上", a["ruin"]["A"] >= 3.0 and a["r_explain"]["r_level"] in ("R1", "R2", "R3"))
+    c.step(Observation(channels={"A": (1.6, None, 1.0)}))
+    c.step(Observation(channels={"A": (1.9, None, 1.0)}))
+    for _ in range(3):
+        a = c.step(Observation(channels={"A": (2.0, None, 1.0)}))
+    check("Zero 解除 (w<=1.5 が 2 フレーム ∧ EMA 上昇)", a["state"]["A"] != "Zero", str(a["state"]))
+
+    c = ABCCore()
+    a = c.step(Observation(channels={"A": (1.0, None, 0.2)}))
+    check("確信度 0.3 未満は欠測扱い", a["fusion"]["A"]["obs"] is None)
+
+    c = ABCCore()
+    c.step(Observation())
+    a = c.step(Observation(ef={"E2": (2.0, 2.0, 1.0, "Runaway")}))
+    check("E2 の社会圧は B と C を押し上げる", a["v"]["B"] > 1.0 and a["v"]["C"] > 1.0, str(a["v"]))
+    check("外的 RuinScore (Spike×Runaway で R2 以上)", a["ruin"]["E2"] >= 5.0)
+
+    c1, c2 = ABCCore(), ABCCore()
+    seq = [Observation(channels={"A": (x, None, 0.8), "B": (2 - x, None, 0.8)}) for x in (0.2, 1.9, 0.5, 1.7, 1.0)]
+    r1 = [c1.step(o)["r_explain"]["r_cont"] for o in seq]
+    c2.load(__import__("json").loads(__import__("json").dumps(ABCCore().to_dict())))
+    r2 = [c2.step(o)["r_explain"]["r_cont"] for o in seq]
+    check("決定的(同じ観測列 → 同じ結果)", r1 == r2)
+
+
+def test_profile(tmp: str) -> None:
+    print("[profile / persona]")
+    from talk.persona import Profile
+
+    p = Profile.from_dict({"name": "Rock", "formality": "nope", "personality":
+                           {"a": 9, "social": 0, "c_weights": [1, 1, 0, 0], "notes": "brave"}})
+    check("値域に丸める", p.personality.a == 2.0 and p.personality.social == 1.0)
+    check("不正な選択肢は既定値", p.formality == "friendly")
+    check("C の比率は正規化", p.personality.c_weights == [0.5, 0.5, 0.0, 0.0])
+    sp = p.style_prompt()
+    check("性格がプロンプトに入る", "spontaneous" in sp and "brave" in sp, sp)
+
+    navi = TalkNavi(Config.load(tmp), llm=FakeLLM())
+    navi.set_profile({"name": "Rock", "catchphrases": "Let's go!", "personality": {"b": 1.8, "b_inner": 0.9}})
+    sysb = navi.system_blocks()
+    check("名前と口癖が反映", "You are Rock" in sysb[0]["text"] and "Let's go!" in sysb[0]["text"])
+    check("性格の基準値が Core に渡る", navi.abc.p.v_neutral["B"] == 1.8)
+    list(navi.chat("That is wrong and stupid!"))
+    check("振り返りで内面が 1 フレーム進む", wait_for(lambda: navi.abc.t == 1))
+    check("内面状態がプロンプトに入る", wait_for(lambda: "# Your inner state" in navi.state_prompt()))
+    st = navi.status()
+    check("成長画面に ABC の要約", st["abc"] and len(st["abc"]["channels"]) == 3 and st["abc_hist"])
+    navi.set_profile({"abc_enabled": False})
+    check("ABC をオフにするとプロンプトから外れる", "# Your inner state" not in navi.state_prompt())
+    navi2 = TalkNavi(Config.load(tmp), llm=FakeLLM())
+    check("設定と内面は再起動後も残る", navi2.abc.t == 1 and navi2.profile.abc_enabled is False)
+    navi2.reset_inner_state()
+    check("内面のリセット", navi2.abc.t == 0 and not navi2.abc_hist)
+
+
+def test_security(tmp: str) -> None:
+    print("[server security / pages]")
+    try:
+        from fastapi.testclient import TestClient
+    except Exception as exc:
+        print(f"  skip ({exc})")
+        return
+    from talk.server import create_app
+
+    navi = TalkNavi(Config.load(tmp), llm=FakeLLM())
+    client = TestClient(create_app(navi), base_url="http://127.0.0.1:8765")
+    check("localhost は通る", client.get("/api/health").status_code == 200)
+    bad = TestClient(create_app(navi), base_url="http://evil.example")
+    check("知らない Host は拒否 (DNS リバインディング対策)", bad.get("/api/health").status_code == 400)
+    origin = "https://ksan260307.github.io"
+    r = client.options("/api/chat", headers={"Origin": origin, "Access-Control-Request-Method": "POST",
+                                             "Access-Control-Request-Headers": "content-type",
+                                             "Access-Control-Request-Private-Network": "true"})
+    check("Pages からの CORS を許可", r.headers.get("access-control-allow-origin") == origin, str(r.headers))
+    check("Private Network Access を許可", r.headers.get("access-control-allow-private-network") == "true")
+    r = client.options("/api/chat", headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "POST"})
+    check("他のオリジンは許可しない", r.headers.get("access-control-allow-origin") is None)
+    r = client.post("/api/chat", content="text=hi", headers={"Content-Type": "text/plain"})
+    check("JSON 以外の本文は拒否 (CSRF 対策)", r.status_code == 422)
+    r = client.put("/api/profile", json={"name": "Navi2"})
+    check("設定 API", r.status_code == 200 and r.json()["effective_name"] == "Navi2")
+    r = client.get("/api/growth").json()
+    check("成長 API", "stage" in r and "abc" in r)
+    check("リセット API", client.post("/api/abc/reset").status_code == 200)
+
+
+def test_remote(tmp: str) -> None:
+    print("[remote controller]")
+    try:
+        from fastapi.testclient import TestClient
+    except Exception as exc:
+        print(f"  skip ({exc})")
+        return
+    from talk.remote import COOKIE, qr_svg
+    from talk.server import create_app
+
+    # --remote なし: 情報だけ返し、QR は作らない
+    navi0 = TalkNavi(Config.load(os.path.join(tmp, "off")), llm=FakeLLM())
+    pc0 = TestClient(create_app(navi0), base_url="http://127.0.0.1:8765")
+    check("remote 無効: 案内だけ返す", pc0.get("/api/remote/info").json() == {"enabled": False})
+    check("remote 無効: health に remote=false", pc0.get("/api/health").json()["remote"] is False)
+
+    cfg = Config.load(os.path.join(tmp, "on"))
+    cfg.remote_enabled = True
+    navi = TalkNavi(cfg, llm=FakeLLM())
+    app = create_app(navi)
+    hub = app.state.remote
+    pc = TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50001))
+    phone = TestClient(app, base_url="http://192.168.1.20:8765", client=("192.168.1.30", 50002),
+                       follow_redirects=False)
+    info = pc.get("/api/remote/info").json()
+    check("PC: QR と接続先", info["enabled"] and "<svg" in qr_svg("x")
+          and (not info["urls"] or ("<svg" in info["qr"] and "/r/" in info["urls"][0])))
+    check("PC: 知らない Host は拒否", TestClient(app, base_url="http://evil.example",
+          client=("127.0.0.1", 50003)).get("/api/health").status_code == 400)
+    check("PC: 今までの API も使える", pc.get("/api/state").status_code == 200)
+
+    check("スマホ: 合言葉なしでは API を開けない", phone.get("/api/remote/state").status_code == 401)
+    check("スマホ: 会話 API は開けない", phone.get("/api/state").status_code == 403
+          and phone.post("/api/chat", json={"text": "hi"}).status_code == 403)
+    check("スマホ: PC 専用 API は開けない", phone.get("/api/remote/info").status_code == 403)
+    check("スマホ: 画面は開ける", phone.get("/remote.html").status_code == 200
+          and phone.get("/assets/remote.js").status_code == 200)
+    check("スマホ: / はコントローラーへ", phone.get("/").headers.get("location") == "/remote.html")
+    check("スマホ: 違う合言葉は拒否", phone.get("/r/wrong-token-123456").status_code == 403)
+    r = phone.get("/r/" + hub.token)
+    check("スマホ: QR で Cookie を受け取る", r.status_code == 303 and COOKIE in r.cookies)
+    phone.cookies.set(COOKIE, hub.token)
+    st = phone.get("/api/remote/state")
+    check("スマホ: 状態を読める", st.status_code == 200 and "messages" in st.json()
+          and st.json()["mic"]["pc_online"] is False)
+
+    q = navi.bus.subscribe()
+    hub.attach("pc", +1)              # 会話画面のイベント接続が開いた(SSE は無限に続くので直接呼ぶ)
+    hub.attach("phone", +1)
+    pc.post("/api/remote/pc", json={"conv": False, "listening": False})
+    check("会話画面が開いているとスマホに伝わる", phone.get("/api/remote/state").json()["mic"]["pc_online"])
+    phone.post("/api/remote/mic", json={"on": True})
+    phone.post("/api/remote/hello", json={"speaker": True})
+    r = pc.post("/api/remote/pc", json={"conv": True, "listening": True}).json()
+    check("PC にスマホが声を出すと伝わる", r["phone_speaker"] is True)
+    list(navi.chat("I like tennis", "voice"))
+    phone.post("/api/remote/spoken", json={"id": "x1"})
+    phone.post("/api/remote/bye")
+    types = [e["type"] for e in _drain(q)]
+    check("スマホのボタンが PC に届く", "remote_mic" in types, str(types))
+    check("会話がスマホに流れる", all(t in types for t in ("chat_user", "chat_delta", "chat_done")), str(types))
+    check("読み終わりが PC に届く", "phone_spoken" in types and "phone_state" in types, str(types))
+    check("画面を閉じたら PC が読み上げに戻る", hub.phone_state()["phone_speaker"] is False)
+    hub.attach("pc", -1)
+    check("会話画面を閉じたらマイクも止まった扱い", hub.pc_state() == {
+        "conv": False, "listening": False, "busy": False, "pc_online": False})
+    navi.bus.unsubscribe(q)
+
+    old = hub.token
+    pc.post("/api/remote/reissue")
+    check("QR を作り直すと古いスマホは使えない", hub.token != old
+          and phone.get("/api/remote/state").status_code == 401)
+
+
+def main() -> None:
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+    tmp =tempfile.mkdtemp(prefix="talk_selftest_")
+    try:
+        test_memory()
+        test_growth()
+        test_navi(os.path.join(tmp, "a"))
+        test_server(os.path.join(tmp, "b"))
+        test_cli(os.path.join(tmp, "c"))
+        test_abc()
+        test_profile(os.path.join(tmp, "d"))
+        test_security(os.path.join(tmp, "e"))
+        test_remote(os.path.join(tmp, "f"))
+    finally:
+        time.sleep(0.2)
+        shutil.rmtree(tmp, ignore_errors=True)
+    print(f"\n{PASS} passed, {FAIL} failed")
+    sys.exit(1 if FAIL else 0)
+
+
+if __name__ == "__main__":
+    main()
