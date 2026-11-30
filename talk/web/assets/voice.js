@@ -6,6 +6,7 @@
 const tts = {
   enabled: store.get("tts", true),
   rate: store.get("rate", 1.0),
+  volume: store.get("volume", 1.0),
   voiceURI: store.get("voice", null),
   voice: null,
   voices: [],
@@ -37,6 +38,7 @@ const tts = {
     store.set("voice", uri);
   },
   setRate(r) { this.rate = r; store.set("rate", r); },
+  setVolume(v) { this.volume = v; store.set("volume", v); },
   setEnabled(on) { this.enabled = on; store.set("tts", on); if (!on) this.cancel(); },
 
   /** 読み方の設定を当てる(Kyohei → Kyo-hey)。画面の文字は変えず、読み上げだけ。 */
@@ -48,13 +50,15 @@ const tts = {
     }
     return text;
   },
-  say(text) {
+  /** rate を指定すると、その速さで 1 回だけ読む(「ゆっくり聞く」) */
+  say(text, rate) {
     text = this.applyReadings((text || "").trim());
     if (!this.enabled || !text || !this.available()) return;
     const u = new SpeechSynthesisUtterance(text);
     u.lang = this.voice ? this.voice.lang : "en-US";
     if (this.voice) u.voice = this.voice;
-    u.rate = this.rate;
+    u.rate = rate || this.rate;
+    u.volume = this.volume;
     this.pending++;
     if (this.onState) this.onState("speaking");
     const end = () => {

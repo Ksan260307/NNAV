@@ -3,33 +3,125 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0f1420">
+<meta name="theme-color" content="#f4f6fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f1420" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Navi">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="manifest" href="remote.webmanifest">
+<link rel="icon" href="assets/remote-icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/remote-icon.svg">
 <title>Navi コントローラー</title>
 <link rel="stylesheet" href="assets/style.css">
 </head>
 <body class="remote-body">
-<div class="remote">
+<div class="remote" id="app">
   <header class="r-top">
     <div class="avatar" id="avatar" aria-hidden="true"><span class="eye"></span><span class="eye"></span></div>
-    <div class="who"><strong id="naviName">Navi</strong><span class="r-status" id="status">接続中…</span></div>
-    <button class="icon-btn" id="speakerBtn" type="button" aria-pressed="true">🔊 声</button>
+    <div class="who">
+      <strong id="naviName">Navi</strong>
+      <span class="r-status" id="status" role="status" aria-live="polite">接続中…</span>
+      <span class="r-meta" id="meta"></span>
+    </div>
+    <button class="icon-btn r-icon" id="speakerBtn" type="button" aria-pressed="true">🔊 声</button>
+    <button class="icon-btn r-icon" id="settingsBtn" type="button" aria-label="設定">⚙</button>
+    <button class="icon-btn r-icon" id="helpBtn" type="button" aria-label="使い方">?</button>
   </header>
 
-  <div class="r-banner" id="banner" hidden></div>
+  <button class="r-banner" id="banner" type="button" hidden></button>
+  <div class="r-banner warn" id="netBanner" hidden>
+    <span id="netText">PC のサーバに接続できません。</span>
+    <button type="button" class="chip-btn" id="netRetry">今すぐ再接続</button>
+  </div>
 
-  <main class="r-chat" id="chat" aria-live="polite"></main>
+  <div class="r-chat-wrap">
+    <main class="r-chat" id="chat" role="log" aria-live="polite" aria-label="会話">
+    </main>
+    <button type="button" class="r-newer" id="newerBtn" hidden>↓ 新しいメッセージ</button>
+  </div>
+
+  <div class="r-caption" id="caption" hidden aria-live="off"></div>
+
+  <div class="r-quick" id="quick" aria-label="よく使う一言"></div>
 
   <form class="r-form" id="textForm" autocomplete="off">
-    <input id="textInput" type="text" enterkeyhint="send" placeholder="ここに入力 (English / 日本語)" aria-label="メッセージ">
+    <div class="r-input">
+      <input id="textInput" type="text" enterkeyhint="send" maxlength="1000" autocapitalize="sentences" autocorrect="on" spellcheck="true"
+             placeholder="入力 (English / 日本語で書くと言い方も教えてくれます)" aria-label="メッセージ">
+      <span class="r-count" id="textCount" hidden></span>
+    </div>
     <button type="submit" id="sendBtn">送信</button>
   </form>
 
-  <button class="r-mic" id="micBtn" type="button" aria-pressed="false">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg>
-    <span class="r-label" id="micLabel">タップして話す</span>
-    <span class="r-sub" id="micSub">PC のマイクで聞き取ります</span>
-  </button>
+  <div class="r-controls">
+    <button class="r-mic" id="micBtn" type="button" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg>
+      <span class="r-label" id="micLabel">タップして話す</span>
+      <span class="r-sub" id="micSub">PC のマイクで聞き取ります</span>
+    </button>
+    <button class="r-stop" id="stopVoiceBtn" type="button" hidden>■ 声を止める</button>
+  </div>
 </div>
+
+<dialog class="dlg sheet" id="settingsDlg" aria-labelledby="settingsTitle">
+  <form method="dialog" class="dlg-body">
+    <h2 id="settingsTitle">コントローラーの設定 <span class="muted small">このスマホに保存</span></h2>
+    <h3>声</h3>
+    <label class="field">読み上げの声 <select id="voiceSelect"></select></label>
+    <p class="warn-text small" id="noVoice" hidden>このスマホに英語の声が見つかりません。スマホの設定で英語の音声(読み上げ)を追加してください。</p>
+    <label class="field">速さ <output id="rateOut"></output><input type="range" id="rateInput" min="0.6" max="1.4" step="0.05"></label>
+    <label class="field">音量 <output id="volOut"></output><input type="range" id="volInput" min="0.2" max="1" step="0.1"></label>
+    <button type="button" class="chip-btn" id="voiceTest">声を試す</button>
+    <h3>表示</h3>
+    <div class="grid3">
+      <label class="field">文字の大きさ
+        <select id="setFont"><option value="s">小</option><option value="m">中</option><option value="l">大</option></select>
+      </label>
+      <label class="field">マイクボタン
+        <select id="setMic"><option value="l">大</option><option value="m">中</option><option value="s">小</option></select>
+      </label>
+      <label class="field">テーマ
+        <select id="setTheme"><option value="auto">自動</option><option value="light">ライト</option><option value="dark">ダーク</option></select>
+      </label>
+    </div>
+    <label class="check"><input type="checkbox" id="setAutoTr"> ナビの返事を自動で日本語訳する</label>
+    <label class="check"><input type="checkbox" id="setNotes"> 添削(直し方・いい表現)を表示する</label>
+    <label class="check"><input type="checkbox" id="setQuick"> よく使う一言を表示する</label>
+    <label class="field">よく使う一言(1 行に 1 つ)
+      <textarea id="setQuickList" rows="4" spellcheck="false"></textarea>
+    </label>
+    <h3>合図</h3>
+    <label class="check"><input type="checkbox" id="setVibrate"> 振動で知らせる(ボタン・聞き取りの開始)</label>
+    <label class="check"><input type="checkbox" id="setSound"> 聞き取りが始まったら短い音を鳴らす</label>
+    <div class="dlg-actions">
+      <button type="button" class="chip-btn" id="settingsReset">初期値に戻す</button>
+      <button type="button" class="chip-btn" id="reloadBtn">画面を読み込み直す</button>
+      <button value="close" class="primary">閉じる</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="dlg sheet" id="helpDlg" aria-labelledby="helpTitle">
+  <form method="dialog" class="dlg-body">
+    <h2 id="helpTitle">コントローラーの使い方</h2>
+    <ol>
+      <li><strong>大きなボタン</strong>をタップすると、PC のマイクで聞き取りが始まります。話し終えると自動で送られます。</li>
+      <li>ナビの声は<strong>このスマホ</strong>から出ます(🔊 声 で切り替え)。声を OFF にすると PC が読み上げます。</li>
+      <li>文字でも送れます。日本語で書くと、英語での言い方も教えてくれます。下の一言ボタンは、タップするとそのまま送ります。</li>
+      <li>返事の下のボタン: 訳 = 日本語訳 / 🔊 = もう一度聞く / 🐢 = ゆっくり聞く / 👍👎 = ナビに気持ちを伝える。</li>
+    </ol>
+    <h3>うまくいかないとき</h3>
+    <ul class="small">
+      <li><strong>「PC を待っています」</strong>: PC のブラウザで会話画面を開き、前に出しておいてください(裏に隠れていると聞き取れません)。</li>
+      <li><strong>「接続できません」</strong>: PC の会話画面の 📱 ボタンから QR コードを読み取り直してください。スマホと PC が同じ Wi-Fi にあるかも確かめてください。</li>
+      <li><strong>声が出ない</strong>: 一度どこかのボタンをタップしてください。スマホのマナーモード・音量も確かめてください。</li>
+    </ul>
+    <p class="small muted">ホーム画面に追加すると、アプリのように開けます(ブラウザのメニュー →「ホーム画面に追加」)。</p>
+    <div class="dlg-actions"><button value="close" class="primary">わかった</button></div>
+  </form>
+</dialog>
+
 <div class="toast" id="toast" hidden></div>
 <script src="assets/common.js"></script>
 <script src="assets/voice.js"></script>

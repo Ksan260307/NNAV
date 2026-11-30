@@ -721,6 +721,75 @@ def test_profile_settings(tmp: str) -> None:
     check("会話画面の状態に読み方", c.get("/api/state").json()["readings"] == [["Rock", "Rokku"]])
 
 
+def test_remote_controller(tmp: str) -> None:
+    print("[remote controller screen]")
+    try:
+        from fastapi.testclient import TestClient
+    except Exception as exc:
+        print(f"  skip ({exc})")
+        return
+    from talk import server as srv
+    from talk.remote import COOKIE
+    from talk.server import create_app
+
+    cfg = Config.load(tmp)
+    cfg.remote_enabled = True
+    navi = TalkNavi(cfg, llm=FakeLLM())
+    app = create_app(navi)
+    hub = app.state.remote
+    pc = TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50011))
+    phone = TestClient(app, base_url="http://192.168.1.20:8765", client=("192.168.1.30", 50012),
+                       follow_redirects=False)
+    phone.cookies.set(COOKIE, hub.token)
+
+    for i in range(25):
+        list(navi.chat(f"Message number {i}", "text"))
+    st = phone.get("/api/remote/state").json()
+    check("状態に気分・成長段階・忙しさ", st["mood"] and st["stage"] and st["busy"] is False, str(st)[:200])
+    check("会話に時刻が付く", all(isinstance(m.get("ts"), float) for m in st["messages"]))
+    check("古い会話があることを知らせる", st["more"] is True and len(st["messages"]) == 40)
+    first = st["messages"][0]["id"]
+    h = phone.get(f"/api/remote/history?before={first}&n=5").json()
+    ids = [m["id"] for m in navi.history]
+    check("さかのぼって読める(直前の 5 件・古い順)", [m["id"] for m in h["messages"]] == ids[ids.index(first) - 5:ids.index(first)]
+          and h["more"] is True)
+    h2 = phone.get(f"/api/remote/history?before={ids[3]}&n=30").json()
+    check("いちばん古いところまで読むと more=false", len(h2["messages"]) == 3 and h2["more"] is False)
+    check("知らない id は 404", phone.get("/api/remote/history?before=nope").status_code == 404)
+
+    reply = st["messages"][-1]
+    r = phone.post("/api/remote/feedback", json={"id": reply["id"], "positive": True})
+    check("スマホから 👍", r.status_code == 200 and navi.history[-1].get("rating") == 1)
+    check("👍 は状態にも残る", phone.get("/api/remote/state").json()["messages"][-1].get("rating") == 1)
+    check("自分の発言には 👍 できない", phone.post("/api/remote/feedback", json={"id": st["messages"][-2]["id"],
+                                                                     "positive": True}).status_code == 404)
+
+    q = navi.bus.subscribe()
+    check("字幕は PC からだけ送れる", phone.post("/api/remote/interim", json={"text": "hi"}).status_code == 403)
+    r = pc.post("/api/remote/interim", json={"text": "  I went to " + "x" * 600, "whisper": True})
+    evs = [e for e in _drain(q) if e["type"] == "interim"]
+    check("PC の聞き取り中の文字がスマホに届く", r.status_code == 200 and evs and evs[0]["text"].startswith("I went to")
+          and len(evs[0]["text"]) == 500 and evs[0]["whisper"] is True, str(evs)[:120])
+    navi.bus.unsubscribe(q)
+    check("添削・成長・字幕もスマホに流す", {"reflection", "stage_up", "interim"} <= srv.REMOTE_EVENTS
+          and "status" not in srv.REMOTE_EVENTS)
+    s2 = phone.get("/api/remote/status").json()
+    check("気分・成長段階だけを取り直せる", set(s2) == {"mood", "stage", "level", "busy"})
+    check("長すぎる入力は 413", phone.post("/api/remote/chat", json={"text": "a" * 1001}).status_code == 413)
+
+    mf = phone.get("/remote.webmanifest")
+    check("ホーム画面に追加できる(manifest)", mf.status_code == 200
+          and mf.headers["content-type"].startswith("application/manifest+json")
+          and mf.json()["start_url"] == "/remote.html")
+    check("アイコン", phone.get("/assets/remote-icon.svg").status_code == 200)
+    check("スマホから設定画面は開けないまま", phone.get("/settings.html").status_code == 403
+          and phone.get("/api/profile").status_code == 403)
+    html = phone.get("/remote.html").text
+    for key in ("settingsDlg", "helpDlg", "quick", "caption", "stopVoiceBtn", "newerBtn", "netBanner",
+                'rel="manifest"'):
+        check(f"画面の部品: {key}", key in html)
+
+
 def main() -> None:
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -740,6 +809,7 @@ def main() -> None:
         test_hearing(os.path.join(tmp, "g"))
         test_stt(os.path.join(tmp, "h"))
         test_profile_settings(os.path.join(tmp, "i"))
+        test_remote_controller(os.path.join(tmp, "j"))
     finally:
         time.sleep(0.2)
         shutil.rmtree(tmp, ignore_errors=True)
