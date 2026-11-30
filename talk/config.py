@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
 
 @dataclass
@@ -50,6 +50,8 @@ class Config:
     # --- サーバ -----------------------------------------------------------
     host: str = "127.0.0.1"
     port: int = 8765
+    # GitHub Pages など別オリジンの画面から、このサーバへ接続を許可するオリジン
+    allowed_origins: list = field(default_factory=lambda: ["https://ksan260307.github.io"])
 
     # ------------------------------------------------------------------
     @property

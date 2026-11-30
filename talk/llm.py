@@ -46,6 +46,34 @@ class Correction(BaseModel):
                                          "in the explanation language")
 
 
+class NaviStimulus(BaseModel):
+    """ABC モデルの観測層: この往復がナビ自身にどう響いたか(アンカー方式で採点)。"""
+    joy: float = Field(description="A (authenticity): how much this exchange naturally "
+                                   "sparks fun, curiosity or delight for the Navi. -1 = dull, "
+                                   "draining or hollow; 0 = ordinary chat; 1 = genuinely fun, "
+                                   "playful, exciting. Use 0.1 steps.")
+    evaluation: float = Field(description="B (evaluation pressure on the Navi): 0 = no "
+                                          "judging; 1 = the operator asks for accuracy, "
+                                          "corrects or compares the Navi; 2 = harsh judging "
+                                          "of the Navi's worth or ability. 0.1 steps.")
+    meta: float = Field(description="C (meta): 0 = concrete everyday talk; 1 = the operator "
+                                    "invites reflection, abstract thinking, or asks about the "
+                                    "Navi itself; 2 = deep questions about the Navi's nature or "
+                                    "self. 0.1 steps.")
+    social_pressure: float = Field(description="E2: 0 = none; 1 = mild displeasure or "
+                                               "impatience toward the Navi; 2 = scolding, "
+                                               "insults or anger at the Navi. 0.1 steps.")
+    noise: float = Field(description="E3: 0 = clear input; 1 = partly garbled (likely "
+                                     "speech-recognition errors); 2 = unintelligible. 0.1 steps.")
+    confidence: float = Field(description="0..1 how sure you are about these scores (one "
+                                          "short exchange is usually about 0.4-0.6)")
+    disengaged: bool = Field(description="true if the operator gave a minimal answer, ignored "
+                                         "the Navi's question, or seems not into the "
+                                         "conversation")
+    evidence: List[str] = Field(description="up to 3 short quotes from the exchange that "
+                                            "support the scores")
+
+
 class Reflection(BaseModel):
     facts: List[FactItem] = Field(description="new or updated durable facts stated in this "
                                               "exchange. Empty if none.")
@@ -68,6 +96,10 @@ class Reflection(BaseModel):
                                               "to 1.0 (happy/excited)")
     new_topic: bool = Field(description="true if the operator brought up a new topic or "
                                         "shared something new about themselves")
+    navi_stimulus: NaviStimulus = Field(
+        description="how this exchange affects the Navi's own feelings (ABC model "
+                    "observation). Score it from the Navi's point of view, given its "
+                    "personality.")
 
 
 class SleepResult(BaseModel):

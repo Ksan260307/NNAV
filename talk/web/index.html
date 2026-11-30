@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Navi English Talk</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <div class="avatar" id="avatar" aria-hidden="true"><span class="eye"></span><span class="eye"></span></div>
+    <div class="who"><strong id="naviName">Navi</strong></div>
+    <nav class="nav">
+      <button class="icon-btn" id="ttsQuick" type="button" title="読み上げ ON/OFF">🔊</button>
+      <a class="icon-btn" href="growth.html">成長</a>
+      <a class="icon-btn" href="settings.html">設定</a>
+    </nav>
+  </header>
+  <div class="conn" id="conn" hidden></div>
+
+  <main class="chat" id="chat" aria-live="polite"></main>
+
+  <footer class="composer">
+    <div class="interim" id="interim" hidden></div>
+    <div class="row">
+      <button class="mic" id="micBtn" title="話しかける" aria-label="マイク">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg>
+      </button>
+      <form class="text-form" id="textForm" autocomplete="off">
+        <input id="textInput" type="text" placeholder="マイクで話すか、ここに入力 (English / 日本語)">
+        <button type="submit" id="sendBtn">送信</button>
+      </form>
+    </div>
+    <div class="hint" id="hint">マイクを押すと会話モード。話し終えると自動で送信し、ナビの返事が終わるとまた聞き取ります。</div>
+  </footer>
+</div>
+<div class="toast" id="toast" hidden></div>
+<script src="assets/common.js"></script>
+<script src="assets/voice.js"></script>
+<script src="assets/chat.js"></script>
+</body>
+</html>

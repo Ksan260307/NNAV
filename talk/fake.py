@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterator, List, Optional
 
-from .llm import Correction, FactItem, Reflection, SleepResult
+from .llm import Correction, FactItem, NaviStimulus, Reflection, SleepResult
 
 
 class FakeLLM:
@@ -51,9 +51,19 @@ class FakeLLM:
                                           corrected=f"{m.group(1)} {verb}",
                                           pattern="third-person -s",
                                           explanation="三人称単数の主語には動詞に -s を付けます。"))
+        low = user.lower()
+        stim = NaviStimulus(
+            joy=-0.8 if "boring" in low else 0.8 if ("fun" in low or "!" in user) else 0.1,
+            evaluation=1.6 if ("wrong" in low or "stupid" in low) else 0.2,
+            meta=1.2 if "yourself" in low else 0.1,
+            social_pressure=1.8 if "stupid" in low else 0.0,
+            noise=1.6 if "#" in user else 0.0,
+            confidence=0.6, disengaged=low.strip(" .") in ("ok", "yes", "no", "hmm"),
+            evidence=[user[:40]])
         return Reflection(facts=facts, corrections=corrections, good_expressions=[],
                           taught_expressions=[], navi_traits=["curious about people"],
-                          estimated_level="A2", user_sentiment=0.4, new_topic=bool(facts))
+                          estimated_level="A2", user_sentiment=0.4, new_topic=bool(facts),
+                          navi_stimulus=stim)
 
     def sleep(self, system: str, material: str) -> Optional[SleepResult]:
         self.calls.append("sleep")
