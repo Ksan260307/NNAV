@@ -96,3 +96,15 @@ whisper small+辞書: 処理時間は音声の長さの平均 0.42 倍(1 未満�
 - **saa_korean1** (korean 29 male) WER 32%: please call Stella let's go to bring these things with her from the store it's expensive or fresh she's no Peace by the thick slaps of blue cheese and maybe a s
 - **libri_5142-36377-0010** (native  -) WER 31%: just not well just come over the ocean for rest and change a scene
 - **libri_260-123286-0022** (native  -) WER 25%: 2 hours afterwards a terrible shock I woke me
+
+## 5. 会話 1 文あたりの書き起こし時間(採用時の追加測定)
+
+Whisper は内部で常に 30 秒ぶんを処理するため、短い発話では「音声の長さ × 倍率」より時間がかかります。
+会話文 4 本(3.6〜5 秒)を Intel N100 で測った値です(`chunk_length` を 8〜15 秒にしても変わりませんでした)。
+
+| モデル | 1 文あたり |
+|---|---:|
+| small.en(既定) | 約 3.5〜3.8 秒 |
+| base.en | 約 1.2 秒 |
+
+どちらも、名前・辞書の言葉を先に教えると「I'm Kyohei」「my friend Takumi」「Hokkaido」を正しく聞き取りました。

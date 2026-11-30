@@ -525,6 +525,46 @@ def test_hearing(tmp: str) -> None:
     navi.bus.unsubscribe(q)
 
 
+def test_stt(tmp: str) -> None:
+    print("[whisper stt]")
+    try:
+        from fastapi.testclient import TestClient
+    except Exception as exc:
+        print(f"  skip ({exc})")
+        return
+    from talk.server import create_app
+    from talk.stt import FakeSTT, make_prompt
+
+    check("名前と辞書を先に教える文", make_prompt(["Kyohei", "Takumi"]) == "My name is Kyohei. Words: Kyohei, Takumi."
+          and make_prompt([]) is None)
+    navi = TalkNavi(Config.load(tmp), llm=FakeLLM())
+    navi.set_profile({**navi.profile.to_dict(), "user_name": "Kyohei", "vocab_text": "Takumi = Tacoma"})
+    loading = FakeSTT(ready=False)
+    c = TestClient(create_app(navi, trusted_hosts=["testserver"], stt=loading))
+    st = c.get("/api/health").json()["stt"]
+    check("health に聞き取りの状態", st["engine"] == "whisper" and st["ready"] is False)
+    r = c.post("/api/stt", content=b"x" * 3000, headers={"Content-Type": "audio/webm"})
+    check("準備中は 503(画面は Chrome の結果を使う)", r.status_code == 503)
+
+    fake = FakeSTT()
+    c = TestClient(create_app(navi, trusted_hosts=["testserver"], stt=fake))
+    r = c.post("/api/stt", content=b"x" * 3000, headers={"Content-Type": "audio/webm;codecs=opus"})
+    check("録音を書き起こす", r.status_code == 200 and r.json()["text"] == "Hi, my name is Kyohei.", r.text)
+    check("名前と辞書の言葉を Whisper に渡す", fake.calls and fake.calls[-1]["hints"][:2] == ["Kyohei", "Takumi"],
+          str(fake.calls[-1:]))
+    check("音声以外は受け付けない (CSRF 対策)",
+          c.post("/api/stt", content=b"hello", headers={"Content-Type": "text/plain"}).status_code == 415)
+    check("空の録音は 400", c.post("/api/stt", content=b"", headers={"Content-Type": "audio/webm"}).status_code == 400)
+    check("長すぎる録音は 413", c.post("/api/stt", content=b"x" * 8_000_001,
+                                    headers={"Content-Type": "audio/webm"}).status_code == 413)
+    no = TestClient(create_app(navi, trusted_hosts=["testserver"]))
+    check("Whisper なしなら chrome と答える", no.get("/api/health").json()["stt"]["engine"] == "chrome"
+          and no.post("/api/stt", content=b"x", headers={"Content-Type": "audio/webm"}).status_code == 503)
+    # Whisper の文は聞き取りの辞書・名前の位置の直しを通って会話に入る
+    evs = list(navi.chat("Yesterday I met Tacoma.", "voice", alts=["yesterday I met Takumi"]))
+    check("Whisper の文にも辞書を当てる", evs[0]["text"] == "Yesterday I met Takumi.", evs[0]["text"])
+
+
 def main() -> None:
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -542,6 +582,7 @@ def main() -> None:
         test_security(os.path.join(tmp, "e"))
         test_remote(os.path.join(tmp, "f"))
         test_hearing(os.path.join(tmp, "g"))
+        test_stt(os.path.join(tmp, "h"))
     finally:
         time.sleep(0.2)
         shutil.rmtree(tmp, ignore_errors=True)
