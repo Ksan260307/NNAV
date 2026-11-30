@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>ASR harness</title></head>
+<body>
+<pre id="log"></pre>
+<script>
+/* chrome_asr.py が開くページ。音声ファイルを再生し、その音声トラックを Web Speech API に
+ * 直接渡して (recognition.start(track)) 認識させる。マイクは使わない。
+ * 会話画面 (chat.js) と同じ設定(en-US / continuous / interim / 候補 3 つ)で認識し、
+ * すべての result イベントを時刻つきで記録してサーバへ返す。区切りの長さは後から模擬する。 */
+"use strict";
+const q = new URLSearchParams(location.search);
+const lang = q.get("lang") || "en-US";
+const log = (s) => { document.getElementById("log").textContent += s + "\n"; };
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const ctx = new AudioContext();
+
+function recognizeClip(clip) {
+  return new Promise((resolve) => {
+    const events = [];
+    const audio = new Audio(`/audio/${encodeURIComponent(clip.id)}.wav`);
+    const dest = ctx.createMediaStreamDestination();
+    ctx.createMediaElementSource(audio).connect(dest);
+    const track = dest.stream.getAudioTracks()[0];
+    let t0 = 0, done = false, restarts = 0, audioEnded = false;
+    const now = () => Math.round(performance.now() - t0);
+    const finish = (reason) => {
+      if (done) return;
+      done = true;
+      try { audio.pause(); } catch {}
+      resolve({ id: clip.id, reason, events, dur_ms: clip.dur });
+    };
+    const start = () => {
+      const rec = new SR();
+      rec.lang = lang;
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.maxAlternatives = 3;
+      rec.onstart = () => events.push({ t: now(), type: "start" });
+      rec.onresult = (e) => {
+        for (let i = e.resultIndex; i < e.results.length; i++) {
+          const r = e.results[i];
+          const alts = [];
+          for (let k = 0; k < r.length; k++) alts.push({ text: r[k].transcript, conf: r[k].confidence });
+          events.push({ t: now(), type: r.isFinal ? "final" : "interim", index: i, alts });
+        }
+      };
+      rec.onerror = (e) => events.push({ t: now(), type: "error", error: e.error });
+      rec.onend = () => {
+        events.push({ t: now(), type: "end" });
+        if (!audioEnded && restarts < 6) { restarts++; start(); }
+        else setTimeout(() => finish("end"), 300);
+      };
+      rec.start(track);
+      // 音声が終わったら、最後の確定を待ってから止める
+      audio.onended = () => { audioEnded = true; events.push({ t: now(), type: "audio_end" }); setTimeout(() => { try { rec.stop(); } catch {} }, 2500); };
+    };
+    audio.oncanplaythrough = () => {
+      audio.oncanplaythrough = null;
+      t0 = performance.now();
+      start();
+      audio.play();
+    };
+    setTimeout(() => finish("timeout"), clip.dur + 15000);
+  });
+}
+
+(async () => {
+  if (!SR) { log("no SpeechRecognition"); return; }
+  await ctx.resume();
+  const clips = await (await fetch("/clips")).json();
+  for (const clip of clips) {
+    const res = await recognizeClip(clip);
+    await fetch("/result", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(res) });
+    log(`${clip.id}: ${res.reason} ${res.events.filter((e) => e.type === "final").map((e) => e.alts[0].text).join(" ").slice(0, 80)}`);
+  }
+  await fetch("/done", { method: "POST" });
+})();
+</script>
+</body>
+</html>

@@ -425,8 +425,19 @@ def test_remote(tmp: str) -> None:
     check("読み終わりが PC に届く", "phone_spoken" in types and "phone_state" in types, str(types))
     check("画面を閉じたら PC が読み上げに戻る", hub.phone_state()["phone_speaker"] is False)
     hub.attach("pc", -1)
-    check("会話画面を閉じたらマイクも止まった扱い", hub.pc_state() == {
-        "conv": False, "listening": False, "busy": False, "pc_online": False})
+    st = hub.pc_state()
+    check("会話画面を閉じたらマイクも止まった扱い",
+          (st["conv"], st["listening"], st["busy"], st["pc_online"]) == (False, False, False, False))
+
+    hub.attach("pc", +1)
+    seq0 = hub.pc_state()["seq"]
+    pc.post("/api/remote/pc", json={"conv": False, "listening": False, "error": "aborted", "hidden": True})
+    m = phone.get("/api/remote/state").json()["mic"]
+    check("PC の聞き取りの失敗理由がスマホに届く", m["error"] == "aborted" and m["hidden"] is True, str(m))
+    check("PC の状態に通し番号が付く(古い状態で上書きしないため)", m["seq"] > seq0)
+    pc.post("/api/remote/pc", json={"conv": True, "listening": True})
+    check("聞き取りが始まると失敗理由は消える", phone.get("/api/remote/state").json()["mic"]["error"] == "")
+    hub.attach("pc", -1)
 
     r = phone.post("/api/remote/chat", json={"text": "I like dogs"})
     check("スマホの入力欄から送れる", r.status_code == 200, r.text)
@@ -466,6 +477,20 @@ def test_hearing(tmp: str) -> None:
     check("覚える", hearing.learn(v, "Kenny", "Kyohei") and "Kenny" in v[0]["heard"])
     check("同じ聞き間違いは二重に覚えない", not hearing.learn(v, "kenny", "Kyohei"))
     check("文ごとは覚えない", not hearing.learn(v, "I want to go home now", "I want to go to Hokkaido"))
+
+    # 音声認識の候補の選び直し・名前の位置(tools/asr_eval で実際に出た聞き間違い)
+    words = ["Kyohei", "Takumi", "Hokkaido"]
+    t, sw = hearing.choose([["hi my name is Kim hey", "hi my name is kyun hay", "hi my name is kyohei"]], words)
+    check("候補から名前を含むものを選ぶ", t == "hi my name is kyohei" and sw == [("Kim hey", "kyohei")], str((t, sw)))
+    t, _ = hearing.choose([["my friend Tacoma", "my friend takumai", "my friend tacomae"]], words)
+    check("候補の食い違いが辞書の言葉に近い音なら使う", t == "my friend Takumi", t)
+    t, sw = hearing.choose([["I like to take a nap", "I like to take a map"]], words)
+    check("ふつうの文は選び直さない", t == "I like to take a nap" and not sw)
+    check("my name is の後の似た音を名前に直す",
+          hearing.fix_name("hi my name is Kim hey nice to meet you", "Kyohei")[0] == "hi my name is Kyohei nice to meet you")
+    check("似ていない名前は直さない", hearing.fix_name("I am happy. this is Kevin", "Kyohei")[1] == [])
+    t, fx = hearing.clean_voice("hi my name is Kim hey", [["hi my name is Kim hey", "hi my name is kyohei"]], [], "Kyohei")
+    check("声の入力をまとめて直す(表記もそろえる)", t == "hi my name is Kyohei" and fx == [("Kim hey", "Kyohei")], str((t, fx)))
 
     cfg = Config.load(tmp)
     fake = FakeLLM()

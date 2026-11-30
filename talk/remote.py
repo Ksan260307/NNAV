@@ -89,7 +89,9 @@ class RemoteHub:
         self._path = token_path
         self._lock = threading.Lock()
         self._token = self._load_or_create()
-        self.pc: Dict[str, Any] = {"conv": False, "listening": False, "busy": False}
+        self.pc: Dict[str, Any] = {"conv": False, "listening": False, "busy": False,
+                                   "error": "", "hidden": False}
+        self.seq = 0             # PC の状態が変わるたびに増える(スマホが古い状態で上書きしないため)
         self.phone: Dict[str, Any] = {"speaker": False, "ts": 0.0}
         # 開いている画面の数(イベントの接続で数える。タイマーと違って裏のタブでも正確)
         self.pc_streams = 0
@@ -136,9 +138,12 @@ class RemoteHub:
         return {"enabled": True, "urls": urls, "qr": qr_svg(urls[0]) if urls else ""}
 
     # --- PC 側のマイク状態 -----------------------------------------------
-    def set_pc(self, conv: bool, listening: bool, busy: bool) -> Dict[str, Any]:
+    def set_pc(self, conv: bool, listening: bool, busy: bool, error: str = "",
+               hidden: bool = False) -> Dict[str, Any]:
         with self._lock:
-            self.pc = {"conv": bool(conv), "listening": bool(listening), "busy": bool(busy)}
+            self.pc = {"conv": bool(conv), "listening": bool(listening), "busy": bool(busy),
+                       "error": str(error), "hidden": bool(hidden)}
+            self.seq += 1
             return self.pc_state()
 
     def attach(self, who: str, delta: int) -> None:
@@ -147,14 +152,18 @@ class RemoteHub:
             if who == "pc":
                 self.pc_streams = max(0, self.pc_streams + delta)
                 if self.pc_streams == 0:   # 会話画面が全部閉じた = マイクも止まっている
-                    self.pc = {"conv": False, "listening": False, "busy": False}
+                    self.pc = {"conv": False, "listening": False, "busy": False,
+                               "error": "", "hidden": False}
+                self.seq += 1
             else:
                 self.phone_streams = max(0, self.phone_streams + delta)
 
     def pc_state(self) -> Dict[str, Any]:
         online = self.pc_streams > 0
         return {"conv": online and self.pc["conv"], "listening": online and self.pc["listening"],
-                "busy": online and self.pc["busy"], "pc_online": online}
+                "busy": online and self.pc["busy"], "pc_online": online,
+                "error": self.pc["error"] if online else "", "hidden": online and self.pc["hidden"],
+                "seq": self.seq}
 
     # --- スマホ側(声を出すか) ---------------------------------------------
     def set_phone(self, speaker: bool, online: bool = True) -> bool:

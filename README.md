@@ -249,6 +249,23 @@ python talk_main.py --no-daemon       # 睡眠・自分から話しかける機�
 python tools/talk_selftest.py         # 自己診断(Claude は呼ばない・無料)
 ```
 
+### 聞き取りの評価(tools/asr_eval)
+
+老若男女・母語の違う英語の音声を Chrome の音声認識(会話画面と同じ設定)と Whisper に聞かせ、
+誤り率と「話し終えた」の区切り方を比べる道具です。結果は [docs/asr_eval.md](docs/asr_eval.md)。
+
+```powershell
+python -I tools/asr_eval/fetch_saa.py <データ>\saa        # Speech Accent Archive(約 25MB)
+python -I tools/asr_eval/fetch_libri.py <データ>\libri    # LibriSpeech から 12 文
+powershell -File tools/asr_eval/make_tts.ps1 -Out <データ>\tts   # Windows の声で会話文
+python tools/asr_eval/chrome_asr.py <データ>\saa\wav <データ>\results\chrome.jsonl   # Chrome が開きます
+python tools/asr_eval/whisper_asr.py <データ>\results\whisper_small.jsonl <データ>\saa\wav --model small.en
+python tools/asr_eval/analyze.py <データ> --whisper "whisper small=<データ>\results\whisper_small.jsonl"
+```
+
+Chrome の音声認識はマイクしか聞かないため、`chrome_asr.py` は音声ファイルを再生してその音を
+`recognition.start(track)` で直接渡しています。測定中に出る小さな Chrome の窓は閉じないでください。
+
 ### ファイル構成
 
 ```

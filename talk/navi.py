@@ -318,11 +318,13 @@ class TalkNavi:
     # 会話
     # ------------------------------------------------------------------
     def chat(self, text: str, source: str = "text", alts: Optional[List[str]] = None,
-             origin: str = "pc") -> Iterator[Dict[str, Any]]:
+             origin: str = "pc",
+             segments: Optional[List[List[str]]] = None) -> Iterator[Dict[str, Any]]:
         """1 ターン。{"type": "user"|"delta"|"done"|"error", ...} を順に返す。
 
-        source = "voice" のときは聞き取りの辞書で聞き間違いを直し、alts(音声認識の別候補)を
-        Claude に参考として渡す。origin は送ってきた画面 ("pc" / "phone")。
+        source = "voice" のときは聞き間違いを直す(hearing.clean_voice: 区間ごとの候補 segments
+        から名前・辞書の言葉を含むものを選び、辞書で直し、「my name is ○○」を名前に直す)。
+        alts(文全体の別候補)は Claude に参考として渡す。origin は送ってきた画面 ("pc" / "phone")。
         """
         text = " ".join(text.strip().split())
         if not text:
@@ -332,7 +334,10 @@ class TalkNavi:
                 raw, fixes = text, []
                 alt_texts: List[str] = []
                 if source == "voice":
-                    text, fixes = hearing.apply(text, self.profile.vocab)
+                    segs = [[str(c)[:500] for c in seg[:3]] for seg in (segments or [])[:40]
+                            if isinstance(seg, list)]
+                    text, fixes = hearing.clean_voice(text, segs, self.profile.vocab,
+                                                      self.profile.user_name)
                     for a in (alts or [])[:3]:
                         a = hearing.apply(" ".join(str(a).split())[:500], self.profile.vocab)[0]
                         if a and a.lower() != text.lower() and a not in alt_texts:
