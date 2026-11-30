@@ -11,7 +11,10 @@ const state = {
   busy: false,          // 返事待ち
   convMode: false,      // 会話モード(マイク ON)
   listening: false,
-  emptyRounds: 0,
+  emptyRounds: 0,       // 何も聞こえないまま終わった回数(続いたらマイクを止める)
+  failRounds: 0,        // 聞き取りがエラーですぐ終わった回数
+  lastError: "",        // 直近の聞き取りのエラー(スマホに理由を出す)
+  aborting: false,      // こちらから止めた(エラー扱いしない)
   speechLang: "en-US",
   msgEls: new Map(),    // id -> element
 };
@@ -167,8 +170,25 @@ let finalAlts = [];       // 確定した区間ごとの候補 [[1 番目, 2 番
 let silenceTimer = null;
 
 // 話し終えたとみなすまでの無音の長さ。短すぎると文の途中で切れて聞き取りが崩れる
+// 値は tools/asr_eval の評価(老若男女・母語の違う 77 本)で決めた:
+//   * 確定のあとの無音 1.4 秒: 会話文の途中切れ 0%。長い朗読では 7% が途中で切れるが、
+//     ほとんどは文の切れ目(…for the kids. の後など)。旧設定(最初の確定で止める)は 33% / 64%
+//   * 認識途中の無音は 2.6 秒を超えることがなかった
+//   * 文の途中で考え込んだとき(最後の語が to / the / and / can など)は 3 秒まで待つ
 const SILENCE_AFTER_FINAL_MS = 1400;
+const SILENCE_MID_SENTENCE_MS = 3000;
 const SILENCE_AFTER_INTERIM_MS = 2600;
+// 英文の最後に来ない語(ここで止まったら、まだ続きを考えている)
+const CONTINUES = new Set(("a an the to of in on at for with from about into by as and or but so because " +
+  "if when that which who than then my your his her our their its this these those some any very really " +
+  "i you he she we they it is am are was were be been can could will would should must have has had do " +
+  "does did not don't can't i'm i'd i'll i've it's there's want like going um uh er hmm").split(" "));
+
+function silenceLimit(text, interim) {
+  if (interim) return SILENCE_AFTER_INTERIM_MS;
+  const words = text.trim().toLowerCase().replace(/[^a-z' ]/g, " ").split(/\s+/).filter(Boolean);
+  return words.length && CONTINUES.has(words[words.length - 1]) ? SILENCE_MID_SENTENCE_MS : SILENCE_AFTER_FINAL_MS;
+}
 
 function setupRecognition() {
   if (!SR) {
@@ -184,6 +204,7 @@ function setupRecognition() {
 
   rec.onstart = () => {
     state.listening = true; finalText = ""; finalAlts = [];
+    state.lastError = "";
     updateMic(); setAvatar("listening");
   };
   rec.onresult = (e) => {
@@ -204,9 +225,11 @@ function setupRecognition() {
     // 無音が続いたら話し終えたとみなす
     clearTimeout(silenceTimer);
     silenceTimer = setTimeout(() => { try { rec.stop(); } catch { /* 停止済み */ } },
-      interim ? SILENCE_AFTER_INTERIM_MS : SILENCE_AFTER_FINAL_MS);
+      silenceLimit(finalText, interim));
   };
   rec.onerror = (e) => {
+    if (state.aborting && e.error === "aborted") return;     // こちらから止めた
+    state.lastError = e.error;
     if (e.error === "not-allowed" || e.error === "service-not-allowed") {
       state.convMode = false;
       toast("マイクの使用が許可されていません。ブラウザのアドレスバーから許可してください。", 6000);
@@ -222,20 +245,37 @@ function setupRecognition() {
     const text = finalText.trim();
     const alts = [1, 2].map((k) => finalAlts.map((seg) => seg[k]).join("").trim())
       .filter((a, i, all) => a && a !== text && all.indexOf(a) === i);
+    const segments = finalAlts.map((seg) => seg.map((s) => s.trim()));
     finalText = "";
     finalAlts = [];
+    const err = state.lastError;
+    state.aborting = false;
     if (text) {
       state.emptyRounds = 0;
-      send(text, "voice", alts);
+      state.failRounds = 0;
+      send(text, "voice", alts, segments);
     } else if (state.convMode && !state.busy) {
-      // 何も聞こえなかった。しばらく続いたら一時停止する
-      state.emptyRounds++;
-      if (state.emptyRounds >= 4) {
-        state.convMode = false;
-        state.emptyRounds = 0;
-        toast("しばらく声が聞こえなかったので、マイクを止めました。");
+      if (err && err !== "no-speech") {
+        // 聞き取り自体がすぐ失敗した(画面が裏に隠れた・画面ロック・マイクが使えない など)。
+        // 「声が聞こえなかった」と数えると数秒でマイクが切れてしまうので、間をあけて数回だけ試す
+        state.failRounds++;
+        if (state.failRounds >= 3) {
+          state.convMode = false;
+          state.failRounds = 0;
+          toast("聞き取りを始められませんでした(" + err + ")。この画面を前に出してから、もう一度マイクを押してください。", 7000);
+        } else {
+          setTimeout(listen, 1200 * state.failRounds);
+        }
       } else {
-        setTimeout(listen, 250);
+        // 何も聞こえなかった。しばらく続いたら一時停止する
+        state.emptyRounds++;
+        if (state.emptyRounds >= 4) {
+          state.convMode = false;
+          state.emptyRounds = 0;
+          toast("しばらく声が聞こえなかったので、マイクを止めました。");
+        } else {
+          setTimeout(listen, 250);
+        }
       }
     }
     updateMic();
@@ -258,17 +298,18 @@ function updateMic() {
 
 /** 会話モード(マイク)の ON/OFF。PC のボタンとスマホのボタンの両方から呼ぶ。 */
 function setConvMode(on) {
-  if (!rec) { reportPc(); return; }
+  if (!rec) { reportPc(true); return; }
   if (!on) {
     state.convMode = false;
     cancelWait();
-    if (state.listening) rec.abort();
+    if (state.listening) { state.aborting = true; rec.abort(); }
     updateMic();
     return;
   }
-  if (state.convMode && (state.listening || state.busy)) { reportPc(); return; }
+  if (state.convMode && (state.listening || state.busy)) { reportPc(true); return; }
   state.convMode = true;
   state.emptyRounds = 0;
+  state.failRounds = 0;
   cancelWait();
   tts.cancel();               // ナビが話している途中でも割り込める
   updateMic();
@@ -306,12 +347,12 @@ function afterReply(replyId, replyLen) {
   }
 }
 
-async function send(text, source, alts = []) {
+async function send(text, source, alts = [], segments = []) {
   text = text.trim();
   if (!text || state.busy) return;
   state.busy = true;
   $("sendBtn").disabled = true;
-  if (state.listening) rec.abort();
+  if (state.listening) { state.aborting = true; rec.abort(); }
   tts.cancel();
 
   const userEl = addMessage({ role: "user", text });
@@ -325,7 +366,7 @@ async function send(text, source, alts = []) {
   try {
     const r = await fetch(api("/api/chat"), {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, source, alts }),
+      body: JSON.stringify({ text, source, alts, segments }),
     });
     if (!r.ok || !r.body) throw new Error(await errorText(r));
     const reader = r.body.getReader();
@@ -386,7 +427,7 @@ const phoneChat = { el: null, id: null };
 function onPhoneChat(ev) {
   switch (ev.type) {
     case "chat_user":
-      if (state.listening) rec.abort();
+      if (state.listening) { state.aborting = true; rec.abort(); }
       tts.cancel();
       state.busy = true;
       $("sendBtn").disabled = true;
@@ -464,7 +505,8 @@ function connectEvents() {
 /** この画面のマイク状態をサーバへ(スマホのボタン表示に使う)。変化したときだけ。 */
 function reportPc(force = false) {
   if (!remote.enabled) return;
-  const body = { conv: state.convMode, listening: state.listening, busy: state.busy };
+  const body = { conv: state.convMode, listening: state.listening, busy: state.busy,
+                 error: state.lastError === "no-speech" ? "" : state.lastError, hidden: document.hidden };
   const key = JSON.stringify(body);
   if (!force && key === remote.lastReport) return;
   remote.lastReport = key;
@@ -531,6 +573,11 @@ function showRemoteInfo(info) {
 }
 
 $("remoteBtn").addEventListener("click", openRemoteDialog);
+// 画面が裏に隠れると聞き取れないことがある。スマホに知らせ、前に戻ったら聞き取りを再開する
+document.addEventListener("visibilitychange", () => {
+  reportPc();
+  if (!document.hidden && state.convMode && !state.listening && !state.busy && !remote.wait) listen();
+});
 $("remoteClose").addEventListener("click", () => $("remoteDlg").close());
 $("qrReissue").addEventListener("click", async () => {
   if (!confirm("QR コードを作り直すと、いま接続しているスマホは使えなくなります。作り直しますか?")) return;

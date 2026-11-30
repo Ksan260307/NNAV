@@ -67,6 +67,7 @@ class ChatIn(BaseModel):
     text: str
     source: str = "text"
     alts: List[str] = []        # 音声認識の別候補(声のときだけ)
+    segments: List[List[str]] = []   # 区間ごとの候補 [[1 番目, 2 番目, 3 番目], ...]
 
 
 class IdIn(BaseModel):
@@ -90,6 +91,8 @@ class PcStateIn(BaseModel):
     conv: bool
     listening: bool = False
     busy: bool = False
+    error: str = ""          # 直近の聞き取りのエラー (not-allowed / aborted / audio-capture ...)
+    hidden: bool = False     # 会話画面が裏に隠れている
 
 
 def _sse(event: Dict[str, Any]) -> str:
@@ -167,9 +170,10 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None) -> Fas
             raise HTTPException(400, "empty message")
         source = body.source if body.source in ("voice", "text") else "text"
         alts = [a for a in body.alts if isinstance(a, str)][:3]
+        segments = body.segments[:40]
 
         def gen():
-            for ev in navi.chat(text, source, alts=alts):
+            for ev in navi.chat(text, source, alts=alts, segments=segments):
                 yield _sse(ev)
 
         return StreamingResponse(gen(), media_type="text/event-stream",
@@ -290,7 +294,7 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None) -> Fas
 
     @app.post("/api/remote/pc")
     def remote_pc(body: PcStateIn) -> Dict[str, Any]:
-        st = remote.set_pc(body.conv, body.listening, body.busy)
+        st = remote.set_pc(body.conv, body.listening, body.busy, body.error[:40], body.hidden)
         navi.bus.publish({"type": "mic_state", **st})
         return {**st, **remote.phone_state()}
 
