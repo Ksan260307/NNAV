@@ -790,6 +790,270 @@ def test_remote_controller(tmp: str) -> None:
         check(f"画面の部品: {key}", key in html)
 
 
+def test_hearing_accuracy(tmp: str) -> None:
+    print("[hearing accuracy]")
+    import io as _io
+    import wave as _wave
+
+    from talk import hearing, stt
+    from talk.hearlog import HearingLog
+
+    # --- prompt ---
+    p = stt.build_prompt("Kyohei", "Navi", ["Takumi", "Navi", "kyohei", "Shibuya"], "What did you do yesterday?")
+    check("prompt: 名前・辞書・直前のナビの発言(最後)", p == "Kyohei is talking with Navi. We often talk about Takumi "
+          "and Shibuya. What did you do yesterday?", str(p))
+    check("prompt: 以前の形も作れる", stt.build_prompt("Kyohei", "", ["Takumi"], style="legacy")
+          == "My name is Kyohei. Words: Kyohei, Takumi.")
+    check("prompt: none / 何もなければ None", stt.build_prompt("a", style="none") is None and stt.build_prompt() is None)
+    check("prompt: 長すぎる発言は後ろを残す", len(stt.build_prompt("A", "B", [], "x " * 2000)) <= 800)
+
+    # --- 後処理 ---
+    seg = lambda t, nsp=0.05, lp=-0.2: {"text": t, "no_speech_prob": nsp, "avg_logprob": lp}  # noqa: E731
+    good = {"snr_db": 30, "speech_db": -20}
+    t, d = stt.clean_segments([seg(" (music) "), seg("♪♪"), seg(" Hello there.")], None, good)
+    check("注記・記号だけの区間は捨てる", t == "Hello there." and [x["why"] for x in d] == ["tag", "tag"], str((t, d)))
+    t, d = stt.clean_segments([seg("Thank you for watching!", nsp=0.5)], None, good)
+    check("雑音から生まれた決まり文句は捨てる", t == "" and d[0]["why"] == "hallucination")
+    t, _ = stt.clean_segments([seg("Thank you.")], None, good)
+    check("自信のある「Thank you.」は残す", t == "Thank you.")
+    t, _ = stt.clean_segments([seg("Thank you.", lp=-0.8)], None, good, chrome="thank you")
+    check("Chrome も同じ言葉を聞いていれば、自信がなくても残す", t == "Thank you.")
+    t, _ = stt.clean_segments([seg("How long does it take to get to your office?")],
+                              stt.build_prompt("", "", [], "How long does it take to get to your office?"), good,
+                              chrome="how long does it take to get to your office")
+    check("ナビの文を本当にまねしたとき(Chrome も同じ)は残す", t.startswith("How long"))
+    check("Chrome の証拠: 6 割以上の言葉が同じ", stt.heard_by_chrome(["thank", "you"], "Thank you!")
+          and not stt.heard_by_chrome(["thank", "you"], "") and not stt.heard_by_chrome(["a", "b", "c"], "a x y"))
+    t, d = stt.clean_segments([seg("Hi.", nsp=0.9, lp=-1.5)], None, good)
+    check("話していない区間は捨てる (no_speech)", t == "" and d[0]["why"] == "no_speech")
+    t, d = stt.clean_segments([seg("We often talk about Takumi and Shibuya.")],
+                              "Kyohei is talking with Navi. We often talk about Takumi and Shibuya.", good)
+    check("prompt の写しは捨てる", t == "" and d[0]["why"] == "prompt")
+    ctx = "Well, I was thinking we could talk about your plans for the summer holidays."
+    pr = stt.build_prompt("Kyohei", "Navi", ["Takumi"], ctx)
+    t, d = stt.clean_segments([seg("Kyohei is talking about your plans for the summer holidays.", lp=-0.6)], pr, good, ctx)
+    check("prompt を切り貼りした自信のない文は捨てる", t == "" and d[0]["why"] == "prompt")
+    t, d = stt.clean_segments([seg("How long does it take to get to your office?")],
+                              stt.build_prompt("Kyohei", "Navi", [], "How long does it take to get to your office?"), good)
+    check("直前のナビの質問をそのまま書いたら捨てる(会話画面は Chrome の聞き取りを使う)", t == "" and d[0]["why"] == "prompt")
+    t, _ = stt.clean_segments([seg("My plans for the summer holidays are to visit Kyoto.", lp=-0.6)], pr, good, ctx)
+    check("直前の発言の言葉を使った答えは残す", t.startswith("My plans"))
+    check("prompt の切り貼りの割合", stt.prompt_coverage("a b c d".split(), "x a b c d y".split()) == 1.0
+          and stt.prompt_coverage("a b x d".split(), "a b c d".split()) == 0.0)
+    check("同じ言葉の繰り返しを 1 回に", stt.collapse_repeats("I love you. I love you. I love you. Bye") == "I love you. Bye"
+          and stt.collapse_repeats("no no no no") == "no" and stt.collapse_repeats("I said no, no.") == "I said no, no.")
+
+    # --- 音の前処理(numpy) ---
+    try:
+        import numpy as np
+    except ImportError:
+        np = None
+    if np is not None:
+        tt = np.arange(16000 * 2) / 16000
+        quiet = (0.01 * np.sin(2 * np.pi * 300 * tt) + 0.05).astype(np.float32)      # 小さい声 + 直流
+        st = stt.analyze(quiet)
+        check("音を調べる: 長さ・大きさ", st["dur"] == 2.0 and -40 < st["speech_db"] < -20, str(st))
+        hp = stt.highpass(quiet)
+        check("80Hz 以下(直流)を除く", abs(float(hp.mean())) < 1e-3 and abs(float(quiet.mean())) > 0.04)
+        n = stt.normalize(hp, stt.analyze(hp))
+        check("声の大きさを -23 dBFS 付近にそろえる", abs(stt.analyze(n)["speech_db"] + 23) < 1.5, str(stt.analyze(n)))
+        short = np.zeros(16000 * 3, dtype=np.float32)
+        short[16000:16000 + 4800] = 0.1 * np.sin(2 * np.pi * 220 * np.arange(4800) / 16000)
+        check("短い発話(無音が多い)でも声の大きさを正しく測る", abs(stt.analyze(short)["speech_db"] + 23) < 1.0,
+              str(stt.analyze(short)))
+        loud = np.clip(np.sin(2 * np.pi * 300 * tt) * 3, -1, 1).astype(np.float32)
+        check("音割れを数える・上げすぎない", stt.analyze(loud)["clip"] > 0.3
+              and float(np.max(np.abs(stt.normalize(loud, stt.analyze(loud))))) <= 0.951)
+        buf = _io.BytesIO()
+        with _wave.open(buf, "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(48000)
+            w.writeframes((np.stack([np.sin(2 * np.pi * 440 * np.arange(48000) / 48000)] * 2, axis=1) * 8000)
+                          .astype(np.int16).tobytes())
+        x = stt.decode(buf.getvalue())
+        check("WAV(48kHz ステレオ)を 16kHz モノラルで読む", abs(len(x) - 16000) <= 1 and 0.2 < float(np.max(np.abs(x))) < 0.3)
+
+        class Seg:
+            def __init__(self, text, nsp=0.02, lp=-0.2):
+                self.text, self.no_speech_prob, self.avg_logprob, self.compression_ratio = text, nsp, lp, 1.2
+
+        class Info:
+            duration_after_vad = 1.5
+
+        class FakeModel:
+            def __init__(self):
+                self.kw = None
+
+            def transcribe(self, audio, **kw):
+                self.kw = kw
+                return iter([Seg(" Hi, I'm Kyohei."), Seg(" Thanks for watching!", nsp=0.4)]), Info()
+
+        w = stt.WhisperSTT("base.en")
+        w._model = FakeModel()
+        voice = (0.1 * np.sin(2 * np.pi * 220 * tt)).astype(np.float32)
+        r = w.transcribe_array(voice, user_name="Kyohei", navi_name="Navi", words=["Takumi"], context="Who are you?")
+        kw = w._model.kw
+        check("Whisper に名前・直前の発言・VAD・やり直しの段階を渡す", "Who are you?" in kw["initial_prompt"]
+              and kw["vad_parameters"]["threshold"] == 0.5 and kw["temperature"][0] == 0.0 and kw["language"] == "en")
+        check("書き起こしの後処理が効く", r["text"] == "Hi, I'm Kyohei." and r["dropped"][0]["why"] == "hallucination", str(r))
+        r = w.transcribe_array(np.zeros(16000, dtype=np.float32))
+        check("無音は書き起こさない", r["text"] == "" and r.get("skipped") == "silent")
+        r = w.transcribe_array(voice, options=stt.with_changes(stt.HearOptions(), max_tokens_per_sec=6.0, context=False),
+                               user_name="Kyohei", context="Who are you?")
+        check("言葉の上限・直前の発言を使わない設定", w._model.kw["max_new_tokens"] == 28
+              and "Who are you?" not in (w._model.kw["initial_prompt"] or ""))
+        check("状態に回数と平均時間", w.status()["count"] == 3 and w.status()["models"] == ["small.en", "base.en"])
+
+    # --- 聞き取りの補助 ---
+    check("アクセント記号を外す(日本語はそのまま)", hearing.unaccent("Kyuhé がんばった") == "Kyuhe がんばった")
+    check("ナビの声を拾った文を見分ける", hearing.is_echo("That sounds interesting, can you tell me more",
+                                                "That sounds interesting! Can you tell me more about it?")
+          and not hearing.is_echo("What does awkward mean?", "That was a bit awkward, wasn't it?")
+          and not hearing.is_echo("Yes", "Yes"))
+    v = []
+    check("直した文から聞き間違いを覚える", hearing.learn_from_fix(v, "I live in Saya Tama near Tokyo.",
+                                                    "I live in Saitama near Tokyo.") == [("Saya Tama", "Saitama")]
+          and v[0]["word"] == "Saitama" and v[0]["learned"])
+    check("記憶した事実から固有名詞", hearing.proper_nouns(["Takumi", "tennis", "Saitama, Japan", "I like it"])
+          == ["Takumi", "Saitama", "Japan"])
+    check("ローマ字になった日本語を見分ける", hearing.looks_like_japanese("Kyuwachottotskarimasta.", -1.2)
+          and hearing.looks_like_japanese("Eigo de nante ieba ii ka wakaranai", -1.0)
+          and not hearing.looks_like_japanese("I have been to Hawaii two years ago.", -1.0)
+          and not hearing.looks_like_japanese("Kyuwachottotskarimasta.", -0.2)
+          and not hearing.looks_like_japanese("My friend Takumi", -1.0, ["Takumi"]))
+    check("WER: 数字の書き方の違いは誤りにしない", hearing.word_errors("I was born in nineteen ninety two.", "I was born in 1992")
+          == (0, 7) and hearing.word_errors("about thirty minutes", "About 30 minutes.") == (0, 3)
+          and hearing.word_errors("six thirty", "6:30") == (0, 2) and hearing.word_errors("a b c", "a x c") == (1, 3))
+
+    # --- 聞き取りの記録 ---
+    log = HearingLog(os.path.join(tmp, "log"), max_items=3)
+    ids = [log.add(b"RIFF0000WAVE" + bytes(100), "audio/wav", {"text": f"hello {i}", "sec": 1.0, "dur": 2.0},
+                   chrome="hello", context="hi") for i in range(5)]
+    check("記録は上限を超えたら古いものから消す", log.ids() == ids[-3:] and log.audio_path(ids[0]) is None
+          and log.audio_path(ids[-1]).endswith(".wav"))
+    log.update(ids[-1], ref="hello 4", final="hello 4")
+    sm = log.summary()
+    check("正しい文が付いた記録で正確さを出す", sm["with_ref"] == 1 and sm["wer_whisper"] == 0.0 and sm["wer_chrome"] == 0.5)
+    check("知らない id は読まない", log.get("../x") is None and not log.update("h123", ref="x"))
+    check("記録を消す", log.clear() == 3 and log.ids() == [])
+
+    # --- 会話: 直前の発言・ナビの声・直す・日本語 ---
+    cfg = Config.load(os.path.join(tmp, "navi"))
+    fake = FakeLLM()
+    navi = TalkNavi(cfg, llm=fake)
+    navi.set_profile({"user_name": "Kyohei", "user_nickname": "Kyo", "vocab_text": "Takumi = Tacoma"})
+    navi.memory.learn_fact("user", "best_friend", "Yui", True, 0)
+    list(navi.chat("Hello", "text"))
+    hints = navi.hearing_hints()
+    check("Whisper へのヒント: 名前・呼び方・辞書・記憶の固有名詞・直前の発言", hints["user_name"] == "Kyohei"
+          and hints["navi_name"] == navi.name and hints["words"][:3] == ["Kyo", "Takumi", "Yui"]
+          and hints["context"] == navi.last_reply() and hints["context"])
+    n0 = len(navi.history)
+    evs = list(navi.chat(navi.last_reply(), "voice", overlap=True))
+    check("ナビの声を拾った文は送らない", evs == [{"type": "ignored", "reason": "echo", "text": navi.history[-1]["text"]}]
+          and len(navi.history) == n0, str(evs)[:200])
+    evs = list(navi.chat(navi.last_reply(), "voice"))
+    check("ナビの声が流れていなければ、まねした文も送る(練習)", evs[0]["type"] == "user")
+    evs = list(navi.chat("I live in Saya Tama", "voice", heard={"engine": "whisper", "lid": "h1", "chrome": "I live in"}))
+    uid = evs[0]["id"]
+    msg = next(m for m in navi.history if m["id"] == uid)
+    check("声の発言に聞き取りの情報を残す", msg["hearing"] == {"engine": "whisper", "lid": "h1", "chrome": "I live in"})
+    res = navi.fix_hearing(uid, "I live in Saitama")
+    check("「🎧 直す」で辞書に覚え、履歴の文も直す", res["learned"] == [["Saya Tama", "Saitama"]] and res["lid"] == "h1"
+          and msg["text"] == "I live in Saitama" and msg["heard"] == "I live in Saya Tama"
+          and any(e["word"] == "Saitama" for e in navi.profile.vocab))
+    try:
+        navi.fix_hearing("nope", "x")
+        check("知らない発言は直せない", False)
+    except KeyError:
+        check("知らない発言は直せない", True)
+    list(navi.chat("I went to Kyoto with Takumi", "voice", heard={"original": "I went to Kyo toe with Takumi"}))
+    check("確かめてから直して送ると、直した語句を覚える", any(e["word"] == "Kyoto" for e in navi.profile.vocab))
+    list(navi.chat("Kyuwachottotskarimasta", "voice", heard={"maybe_japanese": "1"}))
+    check("日本語かもしれないことを Claude に伝える", "romanized Japanese" in fake.last_system[-1]["text"])
+    list(navi.chat("kill yourself", "voice", heard={"engine": "chrome", "unsure": "1"}))
+    check("Whisper が聞き取れなかった文は、当てにならないと Claude に伝える",
+          "do not react to its literal content" in fake.last_system[-1]["text"])
+
+    # --- API ---
+    try:
+        from fastapi.testclient import TestClient
+    except Exception as exc:
+        print(f"  skip api ({exc})")
+        return
+    from talk.server import create_app
+
+    fs = stt.FakeSTT(audio={"dur": 2.0, "peak": 0.02, "clip": 0.0, "speech_db": -48.0, "floor_db": -70.0,
+                            "snr_db": 22.0})
+    app = create_app(navi, trusted_hosts=["testserver"], stt=fs)
+    c = TestClient(app)
+    q = navi.bus.subscribe()
+    r = c.post("/api/stt", content=b"x" * 3000, headers={"Content-Type": "audio/wav",
+                                                         "X-Chrome-Text": "Hi%20my%20name%20is%20Kelly"})
+    j = r.json()
+    check("書き起こしに直前のナビの発言を渡す", fs.calls[-1]["context"] == navi.last_reply()[-400:])
+    check("声が小さいと一言を返し、スマホにも流す", [a["code"] for a in j["advice"]] == ["quiet"]
+          and any(e["type"] == "hearing_advice" for e in _drain(q)))
+    navi.bus.unsubscribe(q)
+    check("記録は OFF なら残さない", j["lid"] == "" and c.get("/api/hearing").json()["log"]["count"] == 0)
+    st = c.post("/api/hearing/settings", json={"log": True}).json()
+    check("記録を ON にすると config.json にも残る", st["log"]["enabled"]
+          and json.load(open(cfg.path, encoding="utf-8"))["hearing_log"] is True)
+    j = c.post("/api/stt", content=b"RIFF" + bytes(3000), headers={"Content-Type": "audio/wav",
+                                                                  "X-Chrome-Text": "Hi%20Kelly"}).json()
+    lid = j["lid"]
+    check("記録を残す(録音・Whisper・Chrome)", lid and c.get("/api/hearing/log").json()["items"][0]["chrome"] == "Hi Kelly"
+          and c.get(f"/api/hearing/log/{lid}/audio").status_code == 200)
+    check("テストの録音は記録しない", c.post("/api/stt", content=b"x" * 3000,
+                                         headers={"Content-Type": "audio/wav", "X-No-Log": "1"}).json()["lid"] == "")
+    body = c.post("/api/chat", json={"text": "Hi, my name is Kyohei.", "source": "voice",
+                                    "heard": {"engine": "whisper", "lid": lid, "bogus": 1}}).text
+    uid = json.loads(body.split("\n\n")[0][6:])["id"]
+    check("送った文を記録に付ける", app.state.hearlog.get(lid)["final"] == "Hi, my name is Kyohei.")
+    r = c.post("/api/hearing/fix", json={"id": uid, "text": "Hi, my name is Kyohei Sato."})
+    check("「🎧 直す」の文を記録の正解に", r.status_code == 200 and app.state.hearlog.get(lid)["ref"] == "Hi, my name is Kyohei Sato.")
+    check("直す: 知らない発言は 404・空は 400", c.post("/api/hearing/fix", json={"id": "x", "text": "a"}).status_code == 404
+          and c.post("/api/hearing/fix", json={"id": uid, "text": " "}).status_code == 400)
+    r = c.post(f"/api/hearing/log/{lid}", json={"ref": "Hi, my name is Kyohei."})
+    check("一覧から正解を付ける・正確さを返す", r.status_code == 200 and r.json()["with_ref"] == 1
+          and c.post("/api/hearing/log/h0000000000000", json={"ref": "x"}).status_code == 404)
+    body = c.post("/api/chat", json={"text": navi.last_reply(), "source": "voice", "overlap": True}).text
+    check("ナビの声を拾った文は送らない(API)", '"ignored"' in body and '"delta"' not in body)
+    r = c.post("/api/stt/model", json={"model": "base.en"})
+    check("モデルを切り替える・config.json に残す", r.status_code == 200 and fs.model_name == "base.en"
+          and json.load(open(cfg.path, encoding="utf-8"))["whisper_model"] == "base.en")
+    check("知らないモデルは 400", c.post("/api/stt/model", json={"model": "large"}).status_code == 400)
+    check("記録を消す", c.post("/api/hearing/log/clear").json()["removed"] == 1
+          and c.get("/api/hearing").json()["log"]["count"] == 0)
+    c0 = TestClient(create_app(navi, trusted_hosts=["testserver"]))
+    check("Whisper なしならモデルは切り替えられない", c0.post("/api/stt/model", json={"model": "base.en"}).status_code == 409)
+
+    cfg2 = Config.load(os.path.join(tmp, "cfg2"))
+    cfg2.remote_enabled = True                 # 起動オプションで変えた値
+    cfg2.update_file(hearing_log=True)
+    raw = json.load(open(cfg2.path, encoding="utf-8"))
+    check("設定の一部だけを保存する(起動オプションの値は保存しない)", raw == {"hearing_log": True})
+
+    cfg3 = Config.load(os.path.join(tmp, "remote"))
+    cfg3.remote_enabled = True
+    app3 = create_app(TalkNavi(cfg3, llm=FakeLLM()), stt=fs)
+    phone = TestClient(app3, base_url="http://192.168.1.20:8765", client=("192.168.1.30", 50040))
+    from talk.remote import COOKIE
+    phone.cookies.set(COOKIE, app3.state.remote.token)
+    check("スマホからは聞き取りの設定・記録を開けない", phone.get("/api/hearing").status_code == 403
+          and phone.post("/api/stt", content=b"x" * 3000, headers={"Content-Type": "audio/wav"}).status_code == 403)
+    st3 = phone.get("/api/remote/state").json()
+    pc3 = TestClient(app3, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50041))
+    body = pc3.post("/api/chat", json={"text": "I went to Kyo toe", "source": "voice"}).text
+    vid = json.loads(body.split("\n\n")[0][6:])["id"]
+    msgs = phone.get("/api/remote/state").json()["messages"]
+    check("スマホにも発言が声かどうかを渡す", next(m for m in msgs if m["id"] == vid).get("source") == "voice"
+          and st3["messages"] == [])
+    r = phone.post("/api/remote/fix", json={"id": vid, "text": "I went to Kyoto"})
+    check("スマホの「🎧 直す」で辞書に覚える", r.status_code == 200 and r.json()["learned"] == [["Kyo toe", "Kyoto"]])
+
+
 def main() -> None:
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -810,6 +1074,7 @@ def main() -> None:
         test_stt(os.path.join(tmp, "h"))
         test_profile_settings(os.path.join(tmp, "i"))
         test_remote_controller(os.path.join(tmp, "j"))
+        test_hearing_accuracy(os.path.join(tmp, "k"))
     finally:
         time.sleep(0.2)
         shutil.rmtree(tmp, ignore_errors=True)

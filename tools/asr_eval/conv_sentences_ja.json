@@ -1,0 +1,8 @@
+[
+ {"id": "j01", "tags": ["japanese"], "context": "How was your day?", "text": "今日はちょっと疲れました。"},
+ {"id": "j02", "tags": ["japanese"], "context": "What do you want to talk about?", "text": "英語でなんて言えばいいかわからない。"},
+ {"id": "j03", "tags": ["japanese"], "context": "Did you have lunch?", "text": "はい、ラーメンを食べました。"},
+ {"id": "j04", "tags": ["japanese"], "context": "Can you say that again?", "text": "ちょっと待ってください。"},
+ {"id": "j05", "tags": ["japanese"], "context": "Where did you go last weekend?", "text": "週末は家族と京都に行きました。"},
+ {"id": "j06", "tags": ["japanese"], "context": "What does that word mean?", "text": "もう一回ゆっくり言って。"}
+]

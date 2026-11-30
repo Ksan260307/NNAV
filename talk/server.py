@@ -25,7 +25,16 @@ Pages から開いた場合は、画面がこの PC のサーバ (http://127.0.0
   POST /api/sleep            いま記憶を整理させる
   GET  /api/events           裏で起きたこと(添削・成長・自発発話)を SSE で受け取る
   GET  /api/diary            日記(journal.jsonl)の末尾
-  POST /api/stt              録音(audio/webm など)→ {"text"} Whisper で書き起こす(stt.py)
+  POST /api/stt              録音(audio/wav・webm など)→ {"text", "advice", ...} Whisper で書き起こす(stt.py)
+                             X-Chrome-Text ヘッダ = 同じ声の Chrome の聞き取り(記録用)
+  POST /api/stt/model        {"model": "small.en" | "base.en"} Whisper のモデルを切り替える
+  GET  /api/hearing          聞き取りの状態(モデル・平均の時間・記録の件数とあなたの声での正確さ)
+  POST /api/hearing/settings {"log": bool} 聞き取りの記録の ON/OFF
+  GET  /api/hearing/log      聞き取りの記録(新しい順)
+  POST /api/hearing/log/clear              記録をすべて消す
+  POST /api/hearing/log/{id}               {"ref"} 記録に正しい文を付ける
+  GET  /api/hearing/log/{id}/audio         記録の録音
+  POST /api/hearing/fix      {"id", "text"} 声で送った発言の聞き間違いを直す(辞書に覚える)
 
   スマホのコントローラー(remote.py。--remote で起動したときだけ LAN に公開)
   GET  /r/{token}            QR の行き先。合言葉を Cookie に移して /remote.html へ
@@ -37,6 +46,7 @@ Pages から開いた場合は、画面がこの PC のサーバ (http://127.0.0
   GET  /api/remote/status    [スマホ] 気分・成長段階・返事の途中か
   GET  /api/remote/history   [スマホ] ?before=<id> それより前の会話(さかのぼって読む)
   POST /api/remote/feedback  [スマホ] {"id", "positive"} 👍 / 👎
+  POST /api/remote/fix       [スマホ] {"id", "text"} 声で送った発言の聞き間違いを直す(辞書に覚える)
   POST /api/remote/mic       [スマホ] {"on"} PC のマイクを ON/OFF
   POST /api/remote/chat      [スマホ] {"text"} 入力欄から送る(返事はイベントで流れる)
   POST /api/remote/translate [スマホ] {"id"} → {"ja"} 日本語訳
@@ -59,27 +69,30 @@ import os
 import queue
 import threading
 import time
+from urllib.parse import unquote
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import hearing
 from . import persona
+from .hearlog import HearingLog
+from .stt import MODELS as STT_MODELS
 from .navi import ProfileConflict, TalkNavi, _describe_error
 from .remote import COOKIE, COOKIE_MAX_AGE, RemoteHub, is_loopback
 
 LOOPBACK_NAMES = {"127.0.0.1", "localhost", "::1"}
 REMOTE_PC_ONLY = {"/api/remote/info", "/api/remote/reissue", "/api/remote/pc", "/api/remote/interim"}
 REMOTE_EVENTS = {"chat_user", "chat_delta", "chat_done", "chat_error", "proactive", "mic_state",
-                 "profile", "reflection", "stage_up", "interim"}
+                 "profile", "reflection", "stage_up", "interim", "hearing_advice"}
 REMOTE_PAGES = {"/remote.html", "/remote.webmanifest"}   # LAN (スマホ) から開ける画面
 REMOTE_TEXT_MAX = 1000          # スマホの入力欄から送れる長さ
-REMOTE_MSG_KEYS = ("id", "role", "text", "proactive", "ja", "ts", "rating")
+REMOTE_MSG_KEYS = ("id", "role", "text", "proactive", "ja", "ts", "rating", "source")
 
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
@@ -90,6 +103,25 @@ class ChatIn(BaseModel):
     source: str = "text"
     alts: List[str] = []        # 音声認識の別候補(声のときだけ)
     segments: List[List[str]] = []   # 区間ごとの候補 [[1 番目, 2 番目, 3 番目], ...]
+    overlap: bool = False       # 聞き取りの最中にナビの声が流れていた
+    heard: Dict[str, Any] = {}  # 聞き取りの情報 {"engine", "model", "chrome", "lid", "original"}
+
+
+class FixIn(BaseModel):
+    id: str
+    text: str
+
+
+class RefIn(BaseModel):
+    ref: str
+
+
+class ModelIn(BaseModel):
+    model: str
+
+
+class HearingSettingsIn(BaseModel):
+    log: bool
 
 
 class IdIn(BaseModel):
@@ -126,7 +158,23 @@ def _sse(event: Dict[str, Any]) -> str:
     return "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
 
 
-MAX_AUDIO_BYTES = 8_000_000      # 録音 1 回の上限(webm/opus なら数分ぶん)
+MAX_AUDIO_BYTES = 8_000_000      # 録音 1 回の上限(webm/opus なら数分ぶん、16kHz の WAV なら約 4 分)
+
+
+def hearing_advice(audio: Dict[str, Any]) -> List[Dict[str, str]]:
+    """録音の様子から、聞き取りやすくするための一言(画面に出す)。値は tools/asr_eval の条件で決めた。"""
+    out = []
+    if not audio or audio.get("dur", 0) <= 0:
+        return out
+    # 評価の条件での値(stt.analyze): ふつうの声 -31〜-17 dB / 小さい声 (-28 dB) -50〜-43 dB /
+    # ファンの雑音 SN 比 10 dB → 測ると 15〜17 dB / 周りの話し声 SN 比 10 dB → 16〜24 dB / 静かな部屋 → 20 dB 以上
+    if audio.get("clip", 0) > 0.003:
+        out.append({"code": "clip", "text": "音が割れています。マイクから少し離れるか、マイクの音量を下げてください。"})
+    elif audio.get("speech_db", 0) < -40:
+        out.append({"code": "quiet", "text": "声が小さいようです。マイクに近づくか、マイクの音量を上げてください。"})
+    if audio.get("snr_db", 99) < 18 and audio.get("speech_db", 0) >= -40:
+        out.append({"code": "noisy", "text": "周りの音が大きいようです。静かな場所だと聞き取りやすくなります。"})
+    return out
 
 
 def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: Any = None) -> FastAPI:
@@ -186,24 +234,102 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
                 "remote": remote.enabled,
                 "stt": stt.status() if stt is not None else {"engine": "chrome", "ready": False}}
 
+    hearlog = HearingLog(os.path.join(cfg.data_dir, "hearing_log"), cfg.hearing_log_max)
+    app.state.hearlog = hearlog
+
     @app.post("/api/stt")
     async def speech_to_text(request: Request) -> Dict[str, Any]:
-        """会話画面の録音を Whisper で書き起こす。準備中なら 503(画面は Chrome の結果を使う)。"""
+        """会話画面の録音を Whisper で書き起こす。準備中なら 503(画面は Chrome の結果を使う)。
+
+        Whisper には、あなたの名前・ナビの名前・辞書の言葉・記憶した固有名詞と、
+        直前のナビの発言(あなたが何に答えているか)を先に教える。"""
         if stt is None or not stt.ready:
             raise HTTPException(503, "whisper is not ready")
         # audio/* 以外は受け付けない(text/plain などの「単純な」別サイトからの送信を防ぐ)
-        if not request.headers.get("content-type", "").startswith("audio/"):
+        ctype = request.headers.get("content-type", "")
+        if not ctype.startswith("audio/"):
             raise HTTPException(415, "audio only")
         data = await request.body()
         if not data:
             raise HTTPException(400, "empty audio")
         if len(data) > MAX_AUDIO_BYTES:
             raise HTTPException(413, "audio too long")
-        hints = navi.hint_words()
+        chrome = unquote(request.headers.get("x-chrome-text", ""))[:1000]
+        hints = navi.hearing_hints()
+        if request.headers.get("x-no-context") == "1":       # マイクのテストなど、会話の外の録音
+            hints["context"] = ""
         try:
-            return await asyncio.to_thread(stt.transcribe, data, hints)
+            res = await asyncio.to_thread(stt.transcribe, data, chrome=chrome, **hints)
         except Exception as exc:
             raise HTTPException(500, f"transcription failed: {type(exc).__name__}")
+        lid = ""
+        if cfg.hearing_log and request.headers.get("x-no-log") != "1":
+            lid = await asyncio.to_thread(hearlog.add, data, ctype, res, chrome, hints["context"])
+        advice = hearing_advice(res.get("audio", {}))
+        if advice and request.headers.get("x-no-context") != "1":
+            navi.bus.publish({"type": "hearing_advice", "advice": advice})   # スマホにも出す
+        return {"text": res.get("text", ""), "sec": res.get("sec"), "dur": res.get("dur"),
+                "model": res.get("model", getattr(stt, "model_name", "")), "audio": res.get("audio", {}),
+                "advice": advice, "skipped": res.get("skipped", ""),
+                "dropped": [d.get("why", "") for d in res.get("dropped", [])],
+                "avg_logprob": res.get("avg_logprob"), "lid": lid,
+                "maybe_japanese": hearing.looks_like_japanese(
+                    res.get("text", ""), res.get("avg_logprob") or 0.0,
+                    [hints["user_name"], hints["navi_name"]] + list(hints["words"]))}
+
+    @app.post("/api/stt/model")
+    def stt_model(body: ModelIn) -> Dict[str, Any]:
+        if stt is None:
+            raise HTTPException(409, "Whisper を使っていません(--stt chrome で起動しています)")
+        if body.model not in STT_MODELS:
+            raise HTTPException(400, "unknown model")
+        if body.model != stt.model_name or not stt.ready:
+            stt.start_loading(model=body.model)
+        cfg.update_file(whisper_model=body.model)
+        return stt.status()
+
+    @app.get("/api/hearing")
+    def hearing_state() -> Dict[str, Any]:
+        return {"stt": stt.status() if stt is not None else {"engine": "chrome", "ready": False},
+                "log": {"enabled": bool(cfg.hearing_log), "max": cfg.hearing_log_max, **hearlog.summary()}}
+
+    @app.post("/api/hearing/settings")
+    def hearing_settings(body: HearingSettingsIn) -> Dict[str, Any]:
+        cfg.update_file(hearing_log=bool(body.log))
+        return hearing_state()
+
+    @app.get("/api/hearing/log")
+    def hearing_log(n: int = 50) -> Dict[str, Any]:
+        return {"items": hearlog.items(max(1, min(n, 200))), **hearlog.summary()}
+
+    @app.post("/api/hearing/log/clear")
+    def hearing_log_clear() -> Dict[str, Any]:
+        return {"removed": hearlog.clear()}
+
+    @app.post("/api/hearing/log/{lid}")
+    def hearing_log_ref(lid: str, body: RefIn) -> Dict[str, Any]:
+        if not hearlog.update(lid, ref=" ".join(body.ref.split())):
+            raise HTTPException(404, "not found")
+        return {"item": hearlog.get(lid), **hearlog.summary()}
+
+    @app.get("/api/hearing/log/{lid}/audio")
+    def hearing_log_audio(lid: str):
+        path = hearlog.audio_path(lid)
+        if not path:
+            raise HTTPException(404, "not found")
+        return FileResponse(path)
+
+    @app.post("/api/hearing/fix")
+    def hearing_fix(body: FixIn) -> Dict[str, Any]:
+        try:
+            res = navi.fix_hearing(body.id, body.text)
+        except KeyError:
+            raise HTTPException(404, "message not found")
+        except ValueError:
+            raise HTTPException(400, "empty text")
+        if res.get("lid"):
+            hearlog.update(res["lid"], ref=res["text"])
+        return res
 
     @app.get("/api/state")
     def state() -> Dict[str, Any]:
@@ -222,9 +348,15 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
         source = body.source if body.source in ("voice", "text") else "text"
         alts = [a for a in body.alts if isinstance(a, str)][:3]
         segments = body.segments[:40]
+        heard = {k: v for k, v in (body.heard or {}).items()
+                 if k in ("engine", "model", "chrome", "lid", "original", "maybe_japanese", "unsure")
+                 and isinstance(v, str)}
 
         def gen():
-            for ev in navi.chat(text, source, alts=alts, segments=segments):
+            for ev in navi.chat(text, source, alts=alts, segments=segments, overlap=body.overlap,
+                                heard=heard):
+                if ev["type"] == "user" and heard.get("lid"):
+                    hearlog.update(heard["lid"], final=ev["text"])
                 yield _sse(ev)
 
         return StreamingResponse(gen(), media_type="text/event-stream",
@@ -469,6 +601,10 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
     @app.post("/api/remote/feedback")
     def remote_feedback(body: FeedbackIn) -> Dict[str, Any]:
         return feedback(body)
+
+    @app.post("/api/remote/fix")
+    def remote_fix(body: FixIn) -> Dict[str, Any]:
+        return hearing_fix(body)
 
     @app.post("/api/remote/interim")
     def remote_interim(body: InterimIn) -> Dict[str, Any]:

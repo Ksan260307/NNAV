@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import difflib
 import re
+import unicodedata
 from typing import Any, Dict, Iterable, List, Tuple
 
 MAX_ENTRIES = 80
@@ -223,6 +224,8 @@ def canon(text: str, words: Iterable[str]) -> str:
 def clean_voice(text: str, segments: List[List[str]], entries: List[Dict[str, Any]],
                 user_name: str) -> Tuple[str, List[Tuple[str, str]]]:
     """声の入力を直す: 候補の選び直し → 辞書 → 名前の位置 → 表記をそろえる。"""
+    text = unaccent(text)
+    segments = [[unaccent(c) for c in seg] for seg in segments]
     words = hint_words(entries, user_name)
     fixes: List[Tuple[str, str]] = []
     if segments:
@@ -237,3 +240,157 @@ def hint_words(entries: Iterable[Dict[str, Any]], user_name: str = "") -> List[s
     words = [user_name] if user_name else []
     words += [e["word"] for e in entries if e["word"] not in words]
     return words[:40]
+
+
+# ---------------------------------------------------------------------------
+# 聞き取りの改善(2026-12): アクセント記号・ナビ自身の声・直した文から覚える・記憶の固有名詞
+# ---------------------------------------------------------------------------
+def unaccent(text: str) -> str:
+    """ローマ字の上のアクセント記号を外す(Whisper が名前を Kyuhé と書くことがある)。
+    日本語の濁点などはそのまま残す。"""
+    out: List[str] = []
+    latin = False
+    for ch in unicodedata.normalize("NFD", text):
+        if unicodedata.combining(ch):
+            if latin:
+                continue
+        else:
+            latin = ch.isascii() and ch.isalpha()
+        out.append(ch)
+    return unicodedata.normalize("NFC", "".join(out))
+
+
+def _plain_words(text: str) -> List[str]:
+    return re.sub(r"[^a-z0-9' ]+", " ", unaccent(text).lower().replace("’", "'")).split()
+
+
+def is_echo(text: str, reply: str, min_words: int = 3, ratio: float = 0.8) -> bool:
+    """聞き取った文が、直前のナビの発言をマイクが拾ったものか(言葉の 8 割以上が同じ順で含まれる)。
+    ナビが話している最中に聞き取っていたときだけ使う(言われた表現をまねて練習することもあるため)。"""
+    a, b = _plain_words(text), _plain_words(reply)
+    if len(a) < min_words or not b:
+        return False
+    sm = difflib.SequenceMatcher(a=a, b=b, autojunk=False)
+    same = sum(m.size for m in sm.get_matching_blocks())
+    return same / len(a) >= ratio
+
+
+# 日本語をローマ字で書いた語らしいか: l・v・x・q・th などがなく、母音か n で終わり、母音が多く、
+# 子音が 4 つ以上続かない(話し言葉では「tskarimasta」のように母音が落ちるので 3 つまでは許す)。
+# 英語の単語にもこう読めるものはあるので、長い語(6 文字以上)が多いことと、
+# Whisper の自信のなさ(avg_logprob)を合わせて判断する
+_NOT_ROMAJI = re.compile(r"[lvxq]|c(?!h)|th|ph|wh|ck|gh|[^aiueo]{4,}")
+_ENGLISH_OK = {"banana", "tomato", "potato", "karaoke", "tsunami", "kimono", "origami", "sushi", "ramen",
+               "anime", "manga", "hawaii", "tokyo", "osaka", "kyoto", "nagoya", "yokohama", "sapporo",
+               "hokkaido", "okinawa", "japanese", "piano", "radio", "video", "studio", "ninety"}
+
+
+def _romaji_like(w: str) -> bool:
+    if _NOT_ROMAJI.search(w) or not re.search(r"[aiueon]$", w):
+        return False
+    return sum(ch in "aiueo" for ch in w) / len(w) >= 0.35
+
+
+def looks_like_japanese(text: str, avg_logprob: float = 0.0, known: Iterable[str] = ()) -> bool:
+    """英語のモデルが日本語の声を書き起こすと、「Kyuwachottotskarimasta」のようなローマ字になる。
+    その文らしいか(ナビに「日本語かもしれない」と伝えるため。送るのはやめない)。"""
+    skip = _ENGLISH_OK | {k.lower() for k in known if k}      # 名前・辞書の言葉は日本語の語でもよい
+    words = [w for w in _plain_words(text) if len(w) >= 6 and w not in skip]
+    if not words or avg_logprob > -0.6:
+        return False
+    romaji = [w for w in words if _romaji_like(w)]
+    return len(romaji) * 2 > len(words)
+
+
+def learn_from_fix(entries: List[Dict[str, Any]], heard: str, meant: str) -> List[Tuple[str, str]]:
+    """聞き取った文と、あなたが直した文を比べて、置き換わった語句(4 語まで)を辞書に覚える。"""
+    a, b = heard.split(), meant.split()
+    learned: List[Tuple[str, str]] = []
+    sm = difflib.SequenceMatcher(a=[_plain_words(x)[0] if _plain_words(x) else x for x in a],
+                                 b=[_plain_words(x)[0] if _plain_words(x) else x for x in b], autojunk=False)
+    for op, i1, i2, j1, j2 in sm.get_opcodes():
+        if op != "replace":
+            continue
+        h = " ".join(a[i1:i2]).strip(".,!?;:")
+        m = " ".join(b[j1:j2]).strip(".,!?;:")
+        if 0 < len(h.split()) <= 4 and 0 < len(m.split()) <= 4 and learn(entries, h, m):
+            learned.append((h, m))
+    return learned
+
+
+_COMMON_CAPS = {"I", "I'm", "I've", "I'd", "I'll", "OK", "Okay", "Yes", "No", "The", "A", "An", "My", "It",
+                "This", "That", "We", "You", "He", "She", "They", "Mr", "Mrs", "Ms", "Dr"}
+
+
+def proper_nouns(texts: Iterable[str], limit: int = 15) -> List[str]:
+    """記憶した事実(「friend: Takumi」「hometown: Saitama」など)から、名前らしい言葉を取り出す。"""
+    out: List[str] = []
+    for t in texts:
+        for w in re.findall(r"(?<![A-Za-z])[A-Z][a-zA-Z'\-]{1,30}(?![A-Za-z])", str(t)):
+            if w not in _COMMON_CAPS and w.lower() not in (x.lower() for x in out):
+                out.append(w)
+                if len(out) >= limit:
+                    return out
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 単語誤り率 (WER): 聞き取りの記録と評価 (tools/asr_eval) で同じ数え方をする
+# ---------------------------------------------------------------------------
+_ONES = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
+         "sixteen seventeen eighteen nineteen").split()
+_TENS = "_ _ twenty thirty forty fifty sixty seventy eighty ninety".split()
+_SAME = {"ok": "okay", "mr": "mister", "mrs": "missus", "&": "and", "uh": "", "um": "", "hmm": "",
+         "alright": "all right", "gonna": "going to", "wanna": "want to"}
+
+
+def number_words(n: int) -> str:
+    """数字を英語の読み方に(1992 → nineteen ninety two, 15000 → fifteen thousand)。"""
+    if n < 20:
+        return _ONES[n]
+    if n < 100:
+        return _TENS[n // 10] + ("" if n % 10 == 0 else " " + _ONES[n % 10])
+    if n < 1000:
+        return _ONES[n // 100] + " hundred" + ("" if n % 100 == 0 else " " + number_words(n % 100))
+    if 1100 <= n <= 1999 or 2010 <= n <= 2099:
+        hi, lo = divmod(n, 100)
+        return number_words(hi) + " " + ("hundred" if lo == 0 else
+                                         ("oh " + _ONES[lo] if lo < 10 else number_words(lo)))
+    if n < 1_000_000:
+        return number_words(n // 1000) + " thousand" + ("" if n % 1000 == 0 else " " + number_words(n % 1000))
+    return str(n)
+
+
+def _number_token(m: "re.Match[str]") -> str:
+    s = m.group(0)
+    t = re.match(r"^(\d{1,2})[:.](\d{2})$", s)        # 6:30 / 6.30 → six thirty
+    if t:
+        h, mi = int(t.group(1)), int(t.group(2))
+        return number_words(h) + ("" if mi == 0 else " " + ("oh " + _ONES[mi] if mi < 10 else number_words(mi)))
+    s = s.replace(",", "")
+    return number_words(int(s)) if s.isdigit() else s
+
+
+def wer_words(s: str) -> List[str]:
+    """比べるための単語列: 小文字・句読点なし・数字は読み方に・表記の揺れをそろえる。"""
+    s = unaccent(str(s)).lower().replace("’", "'").replace("-", " ")
+    s = re.sub(r"\d[\d,]*(?:[:.]\d{2})?", _number_token, s)
+    s = re.sub(r"[^a-z0-9' ]+", " ", s)
+    out: List[str] = []
+    for w in s.split():
+        w = _SAME.get(w.strip("'"), w.strip("'"))
+        out.extend(w.split())
+    return out
+
+
+def word_errors(ref: str, hyp: str) -> Tuple[int, int]:
+    """(誤りの数, 正解の単語数)。誤り = 置き換わった・抜けた・増えた単語。"""
+    r, h = wer_words(ref), wer_words(hyp)
+    d = list(range(len(h) + 1))
+    for i in range(1, len(r) + 1):
+        prev, d[0] = d[0], i
+        for j in range(1, len(h) + 1):
+            cur = d[j]
+            d[j] = min(d[j] + 1, d[j - 1] + 1, prev + (r[i - 1] != h[j - 1]))
+            prev = cur
+    return d[len(h)], len(r)

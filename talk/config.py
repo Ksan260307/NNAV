@@ -61,6 +61,10 @@ class Config:
     stt: str = "whisper"
     whisper_model: str = "small.en"    # base.en にすると速いが、子どもの声などに弱い
     whisper_threads: int = 0           # 0 = CPU のコア数
+    # 聞き取りの記録(設定画面で ON)。録音と書き起こしを talk_data/hearing_log に残し、
+    # 「聞き取りを直す」で直した文と比べて、あなたの声での正確さを測る。古いものから消す
+    hearing_log: bool = False
+    hearing_log_max: int = 200
 
     # ------------------------------------------------------------------
     @property
@@ -87,6 +91,23 @@ class Config:
         os.makedirs(self.data_dir, exist_ok=True)
         with open(self.path, "w", encoding="utf-8") as f:
             json.dump(asdict(self), f, ensure_ascii=False, indent=2)
+
+    def update_file(self, **values) -> None:
+        """config.json の一部だけを書き換える(起動オプションで変えた値まで保存しないように)。"""
+        raw = {}
+        if os.path.exists(self.path):
+            try:
+                with open(self.path, "r", encoding="utf-8") as f:
+                    raw = json.load(f)
+            except Exception:
+                raw = {}
+        for k, v in values.items():
+            if k in self.__dataclass_fields__ and k != "data_dir":
+                setattr(self, k, v)
+                raw[k] = v
+        os.makedirs(self.data_dir, exist_ok=True)
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(raw, f, ensure_ascii=False, indent=2)
 
     def file(self, name: str) -> str:
         os.makedirs(self.data_dir, exist_ok=True)

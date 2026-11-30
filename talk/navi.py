@@ -451,18 +451,37 @@ class TalkNavi:
     # ------------------------------------------------------------------
     def chat(self, text: str, source: str = "text", alts: Optional[List[str]] = None,
              origin: str = "pc",
-             segments: Optional[List[List[str]]] = None) -> Iterator[Dict[str, Any]]:
-        """1 ターン。{"type": "user"|"delta"|"done"|"error", ...} を順に返す。
+             segments: Optional[List[List[str]]] = None, overlap: bool = False,
+             heard: Optional[Dict[str, Any]] = None) -> Iterator[Dict[str, Any]]:
+        """1 ターン。{"type": "user"|"delta"|"done"|"error"|"ignored", ...} を順に返す。
 
         source = "voice" のときは聞き間違いを直す(hearing.clean_voice: 区間ごとの候補 segments
         から名前・辞書の言葉を含むものを選び、辞書で直し、「my name is ○○」を名前に直す)。
         alts(文全体の別候補)は Claude に参考として渡す。origin は送ってきた画面 ("pc" / "phone")。
+        overlap = 聞き取りの最中にナビの声が流れていた。そのときナビの発言とほぼ同じ文なら、
+        マイクがナビの声を拾ったものとして無視する ({"type": "ignored", "reason": "echo"})。
+        heard = 聞き取りの情報 {"engine", "model", "chrome", "lid", "original"}。
+        original(確認してから送る設定で、あなたが直す前の文)があれば、直した語句を辞書に覚える。
         """
         text = " ".join(text.strip().split())
         if not text:
             return
+        heard = heard if isinstance(heard, dict) else {}
+        if source == "voice" and overlap and hearing.is_echo(text, self.last_reply()):
+            self.journal.record("echo_ignored", text=text)
+            yield {"type": "ignored", "reason": "echo", "text": text}
+            return
         with self._talk_lock:
             with self._lock:
+                learned_fix: List[List[str]] = []
+                original = " ".join(str(heard.get("original") or "").split())[:500]
+                if source == "voice" and original and original != text:
+                    pairs = hearing.learn_from_fix(self.profile.vocab, original, text)
+                    if pairs:
+                        learned_fix = [list(x) for x in pairs]
+                        self.profile.rev += 1
+                        atomic_write_json(self.profile.to_dict(), self.profile_path)
+                        self.journal.record("learned_hearing", fixes=learned_fix, by="edit")
                 raw, fixes = text, []
                 alt_texts: List[str] = []
                 if source == "voice":
@@ -479,6 +498,11 @@ class TalkNavi:
                         "source": source}
                 if fixes:
                     umsg["heard"] = raw
+                if source == "voice":
+                    meta = {k: str(heard[k])[:300] for k in ("engine", "model", "chrome", "lid")
+                            if heard.get(k)}
+                    if meta:
+                        umsg["hearing"] = meta
                 self.history.append(umsg)
                 self.mood.on_input(len(text.split()))
                 self.proactive_streak = 0
@@ -488,10 +512,23 @@ class TalkNavi:
                         "\n\n# Speech recognition for the operator's last message\n"
                         "Other possible hearings of it (use them if the main one looks wrong): "
                         + " | ".join(alt_texts))
+                if source == "voice" and heard.get("unsure") == "1":
+                    system[-1]["text"] += (
+                        "\n\nSpeech recognition was unsure about the operator's last message: it may have "
+                        "been Japanese, background noise or unclear audio. If it does not make sense in this "
+                        "conversation, do not react to its literal content; kindly ask them to say it again.")
+                if source == "voice" and heard.get("maybe_japanese") == "1":
+                    system[-1]["text"] += (
+                        "\n\nThe operator's last message may be Japanese speech that the English-only "
+                        "speech recognizer wrote as romanized Japanese. If so, work out what they meant, "
+                        "answer kindly, and show how to say it in English.")
                 messages = self.api_messages()
                 self.journal.record("heard", id=uid, text=text, source=source,
                                     raw=raw if fixes else None, alts=alt_texts or None)
             fixed = [list(f) for f in fixes]
+            if learned_fix:
+                self._publish_profile("learned", "聞き取りの辞書に " + "、".join(m for _, m in learned_fix)
+                                      + " を追加")
             # スマホのコントローラー(と、ほかの画面)にも会話を流す
             self.bus.publish({"type": "chat_user", "id": uid, "text": text, "source": source,
                               "origin": origin, "fixed": fixed})
@@ -802,6 +839,51 @@ class TalkNavi:
 
     def hint_words(self) -> List[str]:
         return self.profile.hint_words(self.name)
+
+    def last_reply(self) -> str:
+        """直前のナビの発言(あなたはそれに答えて話すことが多い)。"""
+        with self._lock:
+            for m in reversed(self.history):
+                if m["role"] == "assistant":
+                    return m["text"]
+        return ""
+
+    def hearing_hints(self) -> Dict[str, Any]:
+        """Whisper に先に教える言葉: あなたの名前・ナビの名前・辞書と呼び方・記憶した固有名詞・直前の発言。"""
+        p = self.profile
+        with self._lock:
+            facts = [f.value for f in self.memory.top_facts(self.growth.turns, 40)]
+        words: List[str] = []
+        for w in ([p.user_nickname] + [e["word"] for e in p.vocab] + hearing.proper_nouns(facts, 15)):
+            if w and w.lower() not in {x.lower() for x in words} | {p.user_name.lower(), self.name.lower()}:
+                words.append(w)
+        return {"user_name": p.user_name, "navi_name": self.name, "words": words[:40],
+                "context": self.last_reply()[-400:]}
+
+    def fix_hearing(self, msg_id: str, text: str) -> Dict[str, Any]:
+        """声で送った発言の聞き間違いを、あなたが直す。置き換わった語句を辞書に覚え、履歴の文も直す。"""
+        text = " ".join(str(text).split())[:1000]
+        if not text:
+            raise ValueError("empty")
+        with self._lock:
+            msg = next((m for m in self.history if m["id"] == msg_id), None)
+            if msg is None or msg["role"] != "user":
+                raise KeyError(msg_id)
+            before = msg["text"]
+            pairs = hearing.learn_from_fix(self.profile.vocab, before, text)
+            msg.setdefault("heard", before)
+            msg["text"] = text
+            msg["edited"] = True
+            if pairs:
+                self.profile.rev += 1
+                atomic_write_json(self.profile.to_dict(), self.profile_path)
+            self.journal.record("hearing_fixed", id=msg_id, before=before, after=text,
+                                learned=[list(x) for x in pairs])
+            self.save()
+            lid = (msg.get("hearing") or {}).get("lid", "")
+        if pairs:
+            self._publish_profile("learned", "聞き取りの辞書に " + "、".join(m for _, m in pairs) + " を追加")
+        return {"id": msg_id, "text": text, "before": before, "learned": [list(x) for x in pairs], "lid": lid}
 
     def readings(self) -> List[List[str]]:
         return self.profile.readings(self.name)
