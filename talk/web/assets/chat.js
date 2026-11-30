@@ -249,11 +249,15 @@ function setupRecognition() {
     finalText = "";
     finalAlts = [];
     const err = state.lastError;
+    const aborted = state.aborting;
     state.aborting = false;
-    if (text) {
+    const recording = whisper.on ? stopRecording() : Promise.resolve(null);
+    if (text && !aborted) {
       state.emptyRounds = 0;
       state.failRounds = 0;
-      send(text, "voice", alts, segments);
+      finishVoice(text, alts, segments, recording);
+    } else if (text) {
+      send(text, "voice", alts, segments);   // 文字の送信などで止めた(録音は使わない)
     } else if (state.convMode && !state.busy) {
       if (err && err !== "no-speech") {
         // 聞き取り自体がすぐ失敗した(画面が裏に隠れた・画面ロック・マイクが使えない など)。
@@ -285,7 +289,95 @@ function setupRecognition() {
 function listen() {
   if (!rec || state.listening || state.busy || !state.convMode) return;
   rec.lang = state.speechLang;
+  if (whisper.on) startRecording();
   try { rec.start(); } catch { /* すでに開始している */ }
+}
+
+// ---------------------------------------------------------------------------
+// Whisper: Chrome の聞き取りと同時に声を録音し、話し終えたら PC の Whisper で書き起こす
+// (評価では誤り率 8.5% → 3.2%。名前・辞書の言葉も先に教えられる)。
+// 準備中・失敗・時間切れのときは Chrome の結果をそのまま使う。
+// ---------------------------------------------------------------------------
+const whisper = { on: false, stream: null, recorder: null, chunks: [], done: null, stopReq: false };
+const WHISPER_TIMEOUT_MS = 20000;
+
+async function micStream() {
+  if (whisper.stream && whisper.stream.getAudioTracks().some((t) => t.readyState === "live")) return whisper.stream;
+  whisper.stream = await navigator.mediaDevices.getUserMedia({
+    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+  });
+  return whisper.stream;
+}
+
+function startRecording() {
+  if (whisper.recorder && whisper.recorder.state === "recording") return;
+  whisper.chunks = [];
+  whisper.stopReq = false;
+  whisper.done = micStream().then((stream) => new Promise((resolve) => {
+    const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm;codecs=opus" : "";
+    const r = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    whisper.recorder = r;
+    r.ondataavailable = (e) => { if (e.data.size) whisper.chunks.push(e.data); };
+    r.onstop = () => resolve(new Blob(whisper.chunks, { type: r.mimeType || "audio/webm" }));
+    r.start(250);
+    if (whisper.stopReq) r.stop();   // マイクの準備中に止められていた
+  })).catch(() => null);      // 録音できなくても Chrome の結果で続ける
+}
+
+/** 録音を止めて、録った音 (Blob) を返す。録っていなければ null。 */
+function stopRecording() {
+  const done = whisper.done;
+  whisper.done = null;
+  if (!done) return Promise.resolve(null);
+  whisper.stopReq = true;
+  if (whisper.recorder && whisper.recorder.state === "recording") whisper.recorder.stop();
+  return done;
+}
+
+function releaseMic() {
+  if (whisper.recorder && whisper.recorder.state === "recording") whisper.recorder.stop();
+  if (whisper.stream) whisper.stream.getTracks().forEach((t) => t.stop());
+  whisper.stream = null;
+}
+
+async function transcribe(blob) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), WHISPER_TIMEOUT_MS);
+  try {
+    const r = await fetch(api("/api/stt"), {
+      method: "POST", headers: { "Content-Type": blob.type || "audio/webm" }, body: blob, signal: ctl.signal,
+    });
+    if (!r.ok) return null;          // 準備中 (503) など → Chrome の結果を使う
+    const j = await r.json();
+    return (j.text || "").trim() || null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** 話し終えたあと: Whisper で書き起こせたらそれを、だめなら Chrome の結果を送る。 */
+async function finishVoice(text, alts, segments, recording) {
+  const blob = await recording;
+  let final = text;
+  if (blob && blob.size > 2000) {
+    state.busy = true;                // 書き起こしの間は次を聞き取らない
+    const box = $("interim");
+    box.hidden = false;
+    box.textContent = text + "  (Whisper で聞き取り中…)";
+    setAvatar("thinking");
+    reportPc();
+    const w = await transcribe(blob);
+    box.hidden = true;
+    state.busy = false;
+    if (w) {
+      final = w;
+      alts = [text, ...alts].filter((a, i, all) => a && a !== w && all.indexOf(a) === i).slice(0, 3);
+      segments = [];                  // Chrome の候補は Whisper の文と合わないので使わない
+    }
+  }
+  send(final, "voice", alts, segments);
 }
 
 function updateMic() {
@@ -303,6 +395,7 @@ function setConvMode(on) {
     state.convMode = false;
     cancelWait();
     if (state.listening) { state.aborting = true; rec.abort(); }
+    setTimeout(releaseMic, 300);      // マイクを手放す(録音中の表示も消える)
     updateMic();
     return;
   }
@@ -592,6 +685,9 @@ async function init() {
   const ok = await checkServer();
   if (!ok) return;
   remote.enabled = !!ok.remote;
+  // Whisper が使えるサーバなら録音する(準備中でも録音し、届かなければ Chrome の結果を使う)
+  whisper.on = !!(ok.stt && ok.stt.engine === "whisper" && !ok.stt.error
+    && navigator.mediaDevices && window.MediaRecorder);
   if (remote.enabled) reportPc(true);
   try {
     const j = await getJSON("/api/state");

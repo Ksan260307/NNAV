@@ -16,6 +16,7 @@ Pages から開いた場合は、画面がこの PC のサーバ (http://127.0.0
   POST /api/sleep            いま記憶を整理させる
   GET  /api/events           裏で起きたこと(添削・成長・自発発話)を SSE で受け取る
   GET  /api/diary            日記(journal.jsonl)の末尾
+  POST /api/stt              録音(audio/webm など)→ {"text"} Whisper で書き起こす(stt.py)
 
   スマホのコントローラー(remote.py。--remote で起動したときだけ LAN に公開)
   GET  /r/{token}            QR の行き先。合言葉を Cookie に移して /remote.html へ
@@ -52,6 +53,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from . import hearing
 from .navi import TalkNavi, _describe_error
 from .remote import COOKIE, COOKIE_MAX_AGE, RemoteHub, is_loopback
 
@@ -99,7 +101,10 @@ def _sse(event: Dict[str, Any]) -> str:
     return "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
 
 
-def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None) -> FastAPI:
+MAX_AUDIO_BYTES = 8_000_000      # 録音 1 回の上限(webm/opus なら数分ぶん)
+
+
+def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: Any = None) -> FastAPI:
     cfg = navi.cfg
     app = FastAPI(title="Navi English Talk")
 
@@ -153,7 +158,27 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None) -> Fas
     @app.get("/api/health")
     def health() -> Dict[str, Any]:
         return {"ok": True, "name": navi.name, "app": "navi-english-talk",
-                "remote": remote.enabled}
+                "remote": remote.enabled,
+                "stt": stt.status() if stt is not None else {"engine": "chrome", "ready": False}}
+
+    @app.post("/api/stt")
+    async def speech_to_text(request: Request) -> Dict[str, Any]:
+        """会話画面の録音を Whisper で書き起こす。準備中なら 503(画面は Chrome の結果を使う)。"""
+        if stt is None or not stt.ready:
+            raise HTTPException(503, "whisper is not ready")
+        # audio/* 以外は受け付けない(text/plain などの「単純な」別サイトからの送信を防ぐ)
+        if not request.headers.get("content-type", "").startswith("audio/"):
+            raise HTTPException(415, "audio only")
+        data = await request.body()
+        if not data:
+            raise HTTPException(400, "empty audio")
+        if len(data) > MAX_AUDIO_BYTES:
+            raise HTTPException(413, "audio too long")
+        hints = hearing.hint_words(navi.profile.vocab, navi.profile.user_name)
+        try:
+            return await asyncio.to_thread(stt.transcribe, data, hints)
+        except Exception as exc:
+            raise HTTPException(500, f"transcription failed: {type(exc).__name__}")
 
     @app.get("/api/state")
     def state() -> Dict[str, Any]:
