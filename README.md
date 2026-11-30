@@ -76,6 +76,10 @@ python talk_main.py --backend cli
 (Firefox は音声認識に対応していないため、文字入力だけになります)。
 初回はマイクの使用許可を求められるので、許可してください。
 
+> [!NOTE]
+> 声の聞き取りには、PC 上で動く **Whisper** を使います。初回の起動時だけ、モデル(small.en・約 480MB)を
+> ダウンロードするので数分かかります。準備ができるまでは Chrome の聞き取りで会話できます。
+
 > [!TIP]
 > Claude に接続せずに画面だけ試したいときは `python talk_main.py --mock` で起動します(無料)。
 
@@ -86,7 +90,7 @@ python talk_main.py --backend cli
 ### 会話画面
 
 - **マイクボタン** を押すと会話モードになります。赤く光っている間は聞き取り中です
-  - 話し終えて少し間が空くと送信されます
+  - 話し終えて 1〜2 秒ほど間が空くと送信されます(文の途中の息継ぎでは切れません)
   - ナビが話し終えると、自動でまた聞き取ります
   - ナビが話している途中でもマイクを押せば割り込めます。もう一度押すと会話モードを終えます
 - マイクを使わず、入力欄に **英語でも日本語でも** 書けます。日本語で書くと、英語での言い方を教えてくれます
@@ -100,6 +104,30 @@ python talk_main.py --backend cli
 
 - 右上のボタン: 📱 スマホのコントローラー / 🔊 読み上げ ON・OFF / 成長 / 設定
 
+### 聞き取りを良くする
+
+話している間は Chrome の音声認識で文字を表示し、話し終えたら同じ声を **PC の Whisper** で書き起こし直して送ります。
+老若男女・母語の違う 77 本の音声で比べると、聞き間違える単語の割合は Chrome 8.5% → Whisper 3.2% でした
+([評価の結果](docs/asr_eval.md))。Whisper にはあなたの名前と聞き取りの辞書の言葉を先に教えるので、
+日本語の名前や地名にも強くなります(例: 「I'm Kyohei」を Chrome は「thank you hey」と聞きますが、Whisper は正しく聞けます)。
+
+- 書き起こしの間は、入力中の文の横に「Whisper で聞き取り中…」と出ます。
+  **この PC(Intel N100)で 1 文あたり約 3.5 秒** かかります。待ち時間を短くしたいときは
+  `talk_data/config.json` の `whisper_model` を `base.en` にすると約 1.2 秒になります(子どもの声などには弱くなります)
+- Whisper の準備中・失敗したときは、Chrome の聞き取りをそのまま使います。`--stt chrome` で起動すると Chrome だけを使います
+
+さらに、次の仕組みで聞き間違いを直します。
+
+- **あなたの名前** を設定画面に書いておくと、ナビはいつもその名前で呼びます。
+  聞き取りで別の名前になっても、覚えている名前は上書きされません
+- **聞き取りの辞書** に `Kyohei = Kelly, Kyo hey` のように書くと、声で話した文の聞き間違いを自動で直します。
+  直したときは、発言の下に「🎧 Kelly → Kyohei に直しました」と出ます
+- ナビが会話の流れから聞き間違いに気づくと、辞書に自動で追加します(「🎧 聞き間違いを覚えました」と出ます)。
+  間違って覚えたものは、設定画面の辞書から消せます
+- Chrome の聞き取りを使うときは、2・3 番目の候補から名前や辞書の言葉を含むものを選び直し
+  (Kim hey → Kyohei、Hawkeye → Hokkaido)、「my name is ○○」の○○があなたの名前に似た音なら名前に直します
+- 聞き取りの別の候補もナビに渡しているので、多少崩れても意味を汲んで返事をします
+
 ### 成長画面
 
 ナビの成長段階と次の段階までの進み具合、いまの気持ち(ノリ・こだわり・冷静さ)とその推移、
@@ -110,7 +138,8 @@ python talk_main.py --backend cli
 
 | 項目 | 内容 |
 |---|---|
-| プロフィール | 名前・自己紹介 |
+| あなたについて・聞き取り | あなたの名前、聞き取りの辞書 |
+| ナビのプロフィール | 名前・自己紹介 |
 | しゃべり方 | 口調(くだけた / フレンドリー / ていねい)、話す量、英語の難しさ、口癖、メモ |
 | 性格 | ノリ・こだわり・冷静さ・揺れやすさ・人の反応への敏感さ。プリセット(元気な相棒・まじめな先生など)もあります |
 | 声 | 読み上げの声と速さ、返事を自動で日本語訳するか(このブラウザに保存) |
@@ -132,7 +161,8 @@ Pages の画面は **あなたの PC で動くサーバ** に接続して会話�
 PC の前に座らなくても、スマホを手に持って会話できます。スマホの画面はこうなります。
 
 - 画面の大部分を占める **大きなマイクボタン**(タップで ON / OFF)
-- 上半分に **チャット欄**(会話がそのまま流れます)
+- 上半分に **チャット欄**(会話がそのまま流れます。各メッセージの「日本語訳」で訳を表示)
+- **入力欄** から文字でも送れます(入力中はマイクボタンが小さくなり、チャット欄が広がります)
 - **ナビの声はスマホから出ます**
 
 ### 準備
@@ -212,6 +242,10 @@ PC の前に座らなくても、スマホを手に持って会話できます�
 | 困っていること | 確かめること |
 |---|---|
 | マイクが反応しない | Chrome か Edge で開いているか。アドレスバーのマイクのアイコンから使用を許可しているか |
+| 名前などを何度も聞き間違える | 設定画面の「あなたの名前」と「聞き取りの辞書」に書く([聞き取りを良くする](#聞き取りを良くする)) |
+| 話してから返事までが遅い | `talk_data/config.json` の `whisper_model` を `base.en` にする(書き起こしが約 3.5 秒 → 1.2 秒) |
+| 起動時に「Whisper を使えません」と出る | `pip install -r requirements.txt` を実行したか。ネットにつながっているか(初回はモデルをダウンロードします) |
+| 起動すると「Errno 10048」で止まる | 前に起動したサーバが動いたまま。そのターミナルで Ctrl+C を押してから起動し直す |
 | 「サーバに接続できません」と出る | PC で `python talk_main.py` が動いているか。Pages から開いた場合は、ローカル ネットワークへのアクセスを許可したか |
 | 返事が来ない(サブスクリプション) | 起動時の表示にログインのコマンドが出ていないか。使用量の上限に達していないか(画面にエラーが出ます) |
 | スマホで QR を読んでも開けない | PC とスマホが同じ Wi-Fi か。`--remote` で起動したか。ファイアウォールでプライベート ネットワークを許可したか。📱 の画面の「別のアドレスを試す」 |
@@ -233,6 +267,23 @@ python talk_main.py --no-daemon       # 睡眠・自分から話しかける機�
 python tools/talk_selftest.py         # 自己診断(Claude は呼ばない・無料)
 ```
 
+### 聞き取りの評価(tools/asr_eval)
+
+老若男女・母語の違う英語の音声を Chrome の音声認識(会話画面と同じ設定)と Whisper に聞かせ、
+誤り率と「話し終えた」の区切り方を比べる道具です。結果は [docs/asr_eval.md](docs/asr_eval.md)。
+
+```powershell
+python -I tools/asr_eval/fetch_saa.py <データ>\saa        # Speech Accent Archive(約 25MB)
+python -I tools/asr_eval/fetch_libri.py <データ>\libri    # LibriSpeech から 12 文
+powershell -File tools/asr_eval/make_tts.ps1 -Out <データ>\tts   # Windows の声で会話文
+python tools/asr_eval/chrome_asr.py <データ>\saa\wav <データ>\results\chrome.jsonl   # Chrome が開きます
+python tools/asr_eval/whisper_asr.py <データ>\results\whisper_small.jsonl <データ>\saa\wav --model small.en
+python tools/asr_eval/analyze.py <データ> --whisper "whisper small=<データ>\results\whisper_small.jsonl"
+```
+
+Chrome の音声認識はマイクしか聞かないため、`chrome_asr.py` は音声ファイルを再生してその音を
+`recognition.start(track)` で直接渡しています。測定中に出る小さな Chrome の窓は閉じないでください。
+
 ### ファイル構成
 
 ```
@@ -250,6 +301,8 @@ talk/
   journal.py              出来事の日記と状態のスナップショット
   daemon.py               常駐スレッド(睡眠・自分から話しかける)
   remote.py               スマホのコントローラー(合言葉・QR コード・接続状態)
+  hearing.py              聞き取りの辞書(聞き間違いを直す・覚える)
+  stt.py                  Whisper で録音を書き起こす(faster-whisper, CPU)
   server.py               ローカル Web サーバ(FastAPI)
   fake.py                 Claude を呼ばないフェイク(自己診断・--mock 用)
   web/                    画面: index(会話)/ growth(成長)/ settings(設定)/ remote(スマホ)
@@ -317,7 +370,7 @@ Core(abc_core.py): 融合 → Runaway/Zero 判定 → EF 投影 → 相互作用
 | ファイル | 中身 |
 |---|---|
 | `talk_data/state.json` | 成長・気分・記憶・直近の会話・翻訳・気持ちの状態 |
-| `talk_data/profile.json` | プロフィール・しゃべり方・性格 |
+| `talk_data/profile.json` | プロフィール・しゃべり方・性格・あなたの名前・聞き取りの辞書 |
 | `talk_data/journal.jsonl` | 出来事の日記(聞いた / 話した / 覚えた / 育った / 眠った) |
 | `talk_data/config.json` | 設定 |
 | `talk_data/remote_token` | スマホのコントローラーの合言葉 |
@@ -339,6 +392,8 @@ Core(abc_core.py): 融合 → Runaway/Zero 判定 → EF 投影 → 相互作用
 | `proactive_idle_sec` | `180` | NAVI 段階で自分から話しかけるまでの秒数 |
 | `allowed_origins` | `["https://ksan260307.github.io"]` | 別のオリジンの画面(Pages)から接続を許可するオリジン |
 | `remote_enabled` | `false` | スマホのコントローラーを常に有効にする |
+| `stt` | `whisper` | 聞き取り: `whisper`(PC 上の Whisper で書き起こす)/ `chrome`(Chrome の結果をそのまま使う) |
+| `whisper_model` | `small.en` | Whisper のモデル。`base.en` は速い(約 1.2 秒)が子どもの声などに弱い |
 
 ### セキュリティ
 

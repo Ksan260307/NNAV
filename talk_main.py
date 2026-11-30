@@ -63,6 +63,8 @@ def main() -> None:
                     help="cli = サブスクリプション(Claude Code CLI) / api = API キー")
     ap.add_argument("--no-daemon", action="store_true", help="睡眠・自発発話を無効化")
     ap.add_argument("--no-browser", action="store_true", help="ブラウザを自動で開かない")
+    ap.add_argument("--stt", choices=["whisper", "chrome"], default=None,
+                    help="聞き取り: whisper = PC 上の Whisper(正確) / chrome = Chrome の音声認識")
     ap.add_argument("--remote", action="store_true",
                     help="スマホをコントローラーにする(同じ Wi-Fi の端末から QR コードで接続)")
     args = ap.parse_args()
@@ -82,6 +84,8 @@ def main() -> None:
         cfg.daemon_enabled = False
     if args.backend:
         cfg.backend = args.backend
+    if args.stt:
+        cfg.stt = args.stt
     cfg.save()
     if args.remote:                 # その回だけ有効(常に使うなら config.json の remote_enabled)
         cfg.remote_enabled = True
@@ -106,6 +110,18 @@ def main() -> None:
     if cfg.daemon_enabled:
         NaviDaemon(navi).start()
 
+    stt = None
+    if cfg.stt == "whisper" and not args.mock:
+        from talk.stt import WhisperSTT
+
+        stt = WhisperSTT(cfg.whisper_model, cfg.whisper_threads)
+        print(f"[System] 聞き取り: Whisper ({cfg.whisper_model}) を読み込んでいます。"
+              "初回はモデル(small.en で約 480MB)をダウンロードするので数分かかります。"
+              "準備ができるまでは Chrome の聞き取りを使います。")
+        stt.start_loading()
+    else:
+        print("[System] 聞き取り: Chrome の音声認識")
+
     url = f"http://{cfg.host}:{cfg.port}/"
     st = navi.status()
     print(f"[System] {st['name']} / 段階 {st['stage']['code']} / {st['turns']} ターン / {url}")
@@ -119,7 +135,7 @@ def main() -> None:
     if not args.no_browser:
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
     try:
-        uvicorn.run(create_app(navi), host=bind_host, port=cfg.port, log_level="warning")
+        uvicorn.run(create_app(navi, stt=stt), host=bind_host, port=cfg.port, log_level="warning")
     finally:
         navi.save()
 

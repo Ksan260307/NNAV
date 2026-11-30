@@ -1,13 +1,15 @@
 /* スマホのコントローラー (remote.html)
  *   大きなボタン = PC のマイク(会話モード)の ON/OFF。聞き取りは PC の会話画面が行う。
  *   ナビの声はこのスマホから出す。読み終えたら PC に知らせ、PC が次の聞き取りを始める。
+ *   入力欄から文字でも送れる。各メッセージの「日本語訳」で訳を表示する。
  *   この画面は QR コード経由で開く(合言葉は Cookie に入っている)。
  */
 "use strict";
 
 const chatEl = $("chat");
 const S = {
-  mic: { conv: false, listening: false, busy: false, pc_online: false },
+  mic: { conv: false, listening: false, busy: false, pc_online: false, seq: 0 },
+  want: null,          // タップした直後の希望 { on, seq, until }。PC から新しい状態が届くまで表示に使う
   authed: true,
   speaking: false,
   streamEl: null,      // 返事を受け取り中の吹き出し
@@ -23,20 +25,83 @@ function addMessage(m) {
   const wrap = el("div", "msg " + (m.role === "assistant" ? "navi" : "user") + (m.proactive ? " proactive" : ""));
   wrap.appendChild(el("div", "bubble", m.text || ""));
   if (m.id) wrap.dataset.id = m.id;
+  if (m.ja) wrap.dataset.ja = m.ja;
+  if (m.id && m.text) addTranslateButton(wrap);
   chatEl.appendChild(wrap);
   while (chatEl.childElementCount > 60) chatEl.firstElementChild.remove();
   scrollDown();
   return wrap;
 }
 
+// ---------------------------------------------------------------------------
+// 日本語訳(PC の会話画面と同じ訳を使う。一度訳したものはサーバに残る)
+// ---------------------------------------------------------------------------
+function addTranslateButton(wrap) {
+  if (wrap.querySelector(".act.tr")) return;
+  const actions = el("div", "actions");
+  const btn = el("button", "act tr", "日本語訳");
+  btn.type = "button";
+  btn.addEventListener("click", () => toggleTranslation(wrap));
+  actions.appendChild(btn);
+  wrap.appendChild(actions);
+}
+
+async function toggleTranslation(wrap) {
+  const btn = wrap.querySelector(".act.tr");
+  const box = wrap.querySelector(".ja");
+  if (box) {
+    box.hidden = !box.hidden;
+    btn.classList.toggle("on", !box.hidden);
+    return;
+  }
+  if (!wrap.dataset.ja) {
+    btn.disabled = true;
+    btn.textContent = "翻訳中…";
+    try {
+      const j = await post("/api/remote/translate", { id: wrap.dataset.id });
+      wrap.dataset.ja = j.ja;
+    } catch (e) {
+      if (S.authed) toast("翻訳できませんでした: " + e.message);
+      return;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "日本語訳";
+    }
+  }
+  wrap.appendChild(el("div", "ja", wrap.dataset.ja));
+  btn.classList.add("on");
+  if (wrap === chatEl.lastElementChild) scrollDown();
+}
+
+/** PC の状態を受け取る。前に受け取ったものより古い状態(seq が小さい)は使わない。 */
+function setMic(m) {
+  if (!m) return;
+  if ((m.seq || 0) < (S.mic.seq || 0)) return;
+  if (S.want && (m.seq || 0) > S.want.seq) S.want = null;   // タップのあとに PC が動いた
+  S.mic = m;
+}
+
+const PC_ERRORS = {
+  "not-allowed": "PC のマイクが許可されていません。PC のブラウザでマイクを許可してください",
+  "service-not-allowed": "PC のマイクが許可されていません。PC のブラウザでマイクを許可してください",
+  "audio-capture": "PC のマイクが見つかりません。PC にマイクがつながっているか確かめてください",
+  "network": "PC が音声認識サービスにつながりません",
+  "aborted": "PC の会話画面が裏に隠れていると聞き取れません。PC の会話画面を前に出してください",
+};
+
 function render() {
   const b = $("micBtn");
-  const { conv, listening, busy, pc_online: online } = S.mic;
+  const want = S.want && Date.now() < S.want.until ? S.want : null;
+  if (!want) S.want = null;
+  const { listening, busy, pc_online: online } = S.mic;
+  const conv = want ? want.on : S.mic.conv;
   let mode = "off", label = "タップして話す", sub = "PC のマイクで聞き取ります";
   if (!S.authed) {
     mode = "dead"; label = "接続できません"; sub = "PC の画面に出ている QR コードを読み取り直してください";
   } else if (!online) {
     mode = "dead"; label = "PC を待っています"; sub = "PC で会話画面を開いたままにしてください";
+  } else if (!conv && S.mic.error) {
+    label = "タップして話す"; sub = PC_ERRORS[S.mic.error] || `PC で聞き取りを始められませんでした(${S.mic.error})`;
   } else if (conv && listening) {
     mode = "listening"; label = "聞いています"; sub = "話し終えると自動で送ります ・ タップで止める";
   } else if (conv && S.speaking) {
@@ -44,7 +109,9 @@ function render() {
   } else if (conv && busy) {
     mode = "waiting"; label = "ナビが考えています"; sub = "タップで止める";
   } else if (conv) {
-    mode = "waiting"; label = "会話モード"; sub = "まもなく聞き取ります ・ タップで止める";
+    mode = "waiting"; label = "会話モード"; sub = S.mic.hidden
+      ? "PC の会話画面が裏に隠れています。前に出すと聞き取れます"
+      : "まもなく聞き取ります ・ タップで止める";
   }
   b.dataset.mode = mode;
   b.setAttribute("aria-pressed", String(conv));
@@ -87,7 +154,7 @@ async function post(path, body) {
 async function hello() {
   try {
     const j = await post("/api/remote/hello", { speaker: tts.enabled && tts.available() && !!tts.unlocked });
-    S.mic = j.mic;
+    setMic(j.mic);
     render();
   } catch { /* 次の心拍で再試行 */ }
 }
@@ -102,7 +169,7 @@ async function loadState() {
   chatEl.replaceChildren();
   for (const m of j.messages) addMessage(m);
   if (!j.messages.length) chatEl.appendChild(el("div", "sys", "大きなボタンを押して、英語で話しかけてみましょう。"));
-  S.mic = j.mic;
+  setMic(j.mic);
   render();
   return true;
 }
@@ -135,6 +202,8 @@ function onEvent(ev) {
       const bub = w.querySelector(".bubble");
       bub.classList.remove("typing");
       bub.textContent = ev.text;
+      w.dataset.id = ev.id;
+      addTranslateButton(w);
       S.streamEl = null;
       if (tts.enabled && tts.unlocked) {
         tts.flush();
@@ -154,7 +223,7 @@ function onEvent(ev) {
       if (tts.enabled && tts.unlocked && !S.mic.busy) { S.speaking = true; tts.say(ev.text); tts.whenIdle(() => spoken(null)); }
       break;
     case "mic_state":
-      S.mic = ev;
+      setMic(ev);
       break;
     case "profile":
       $("naviName").textContent = ev.name;
@@ -182,13 +251,16 @@ $("micBtn").addEventListener("click", async () => {
   if (navigator.vibrate) navigator.vibrate(25);
   if (!S.authed) { location.reload(); return; }
   if (firstTap) hello();
-  const on = !S.mic.conv;
+  const shown = S.want && Date.now() < S.want.until ? S.want.on : S.mic.conv;
+  const on = !shown;
   if (on && S.speaking) {           // ナビの声を止めて話し始める
     tts.cancel();
     spoken(S.streamId);
   }
-  S.mic = { ...S.mic, conv: on };
+  // PC から新しい状態が届くまで(最大 5 秒)、押した結果を先に表示する
+  S.want = { on, seq: S.mic.seq || 0, until: Date.now() + 5000 };
   render();
+  setTimeout(render, 5100);
   try {
     const j = await post("/api/remote/mic", { on });
     if (!j.mic.pc_online) toast("PC の会話画面が開いていません");
@@ -196,6 +268,31 @@ $("micBtn").addEventListener("click", async () => {
     if (S.authed) toast("送れませんでした: " + e.message);
   }
 });
+
+// 入力欄から送る(返事は PC とこのスマホの両方に流れる)
+$("textForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const input = $("textInput");
+  const text = input.value.trim();
+  if (!text) return;
+  const firstTap = !tts.unlocked;
+  tts.unlock();                 // 送信ボタンのタップでも、スマホから声が出せるようになる
+  if (firstTap) hello();
+  if (S.speaking) { tts.cancel(); spoken(S.streamId); }
+  $("sendBtn").disabled = true;
+  try {
+    await post("/api/remote/chat", { text });
+    input.value = "";
+    input.blur();               // キーボードを閉じて、返事とボタンを見えるようにする
+  } catch (err) {
+    if (S.authed) toast(err.message);
+  } finally {
+    $("sendBtn").disabled = false;
+  }
+});
+// 入力中はマイクボタンを小さくして、チャット欄を広く見せる
+$("textInput").addEventListener("focus", () => { document.querySelector(".remote").classList.add("typing"); setTimeout(scrollDown, 300); });
+$("textInput").addEventListener("blur", () => document.querySelector(".remote").classList.remove("typing"));
 
 $("speakerBtn").addEventListener("click", () => {
   tts.unlock();

@@ -158,7 +158,7 @@ def test_navi(tmp: str) -> None:
     # 無効な振り返りでも落ちない
     r = Reflection(facts=[], corrections=[], good_expressions=[], taught_expressions=[],
                    navi_traits=[], estimated_level="unknown", user_sentiment=5.0, new_topic=False,
-                   navi_stimulus=NaviStimulus(joy=0, evaluation=0, meta=0, social_pressure=0,
+                   misheard=[], navi_stimulus=NaviStimulus(joy=0, evaluation=0, meta=0, social_pressure=0,
                                               noise=0, confidence=0.5, disengaged=False,
                                               evidence=[]))
     navi2.apply_reflection("m1", r)
@@ -425,14 +425,144 @@ def test_remote(tmp: str) -> None:
     check("読み終わりが PC に届く", "phone_spoken" in types and "phone_state" in types, str(types))
     check("画面を閉じたら PC が読み上げに戻る", hub.phone_state()["phone_speaker"] is False)
     hub.attach("pc", -1)
-    check("会話画面を閉じたらマイクも止まった扱い", hub.pc_state() == {
-        "conv": False, "listening": False, "busy": False, "pc_online": False})
+    st = hub.pc_state()
+    check("会話画面を閉じたらマイクも止まった扱い",
+          (st["conv"], st["listening"], st["busy"], st["pc_online"]) == (False, False, False, False))
+
+    hub.attach("pc", +1)
+    seq0 = hub.pc_state()["seq"]
+    pc.post("/api/remote/pc", json={"conv": False, "listening": False, "error": "aborted", "hidden": True})
+    m = phone.get("/api/remote/state").json()["mic"]
+    check("PC の聞き取りの失敗理由がスマホに届く", m["error"] == "aborted" and m["hidden"] is True, str(m))
+    check("PC の状態に通し番号が付く(古い状態で上書きしないため)", m["seq"] > seq0)
+    pc.post("/api/remote/pc", json={"conv": True, "listening": True})
+    check("聞き取りが始まると失敗理由は消える", phone.get("/api/remote/state").json()["mic"]["error"] == "")
+    hub.attach("pc", -1)
+
+    r = phone.post("/api/remote/chat", json={"text": "I like dogs"})
+    check("スマホの入力欄から送れる", r.status_code == 200, r.text)
+    evs = []
+    wait_for(lambda: (evs.extend(_drain(q)) or any(e["type"] == "chat_done" for e in evs)))
+    user_ev = next((e for e in evs if e["type"] == "chat_user"), {})
+    check("スマホから送った会話は origin=phone で全画面に流れる",
+          user_ev.get("origin") == "phone" and user_ev.get("text") == "I like dogs"
+          and any(e["type"] == "chat_done" and e.get("origin") == "phone" for e in evs), str(evs)[:300])
+    check("空の入力は 400", phone.post("/api/remote/chat", json={"text": " "}).status_code == 400)
+    with navi._talk_lock:
+        check("返事の途中は 409", phone.post("/api/remote/chat", json={"text": "hi"}).status_code == 409)
+    done_ev = next(e for e in evs if e["type"] == "chat_done")
+    r = phone.post("/api/remote/translate", json={"id": done_ev["id"]})
+    check("スマホで日本語訳", r.status_code == 200 and r.json()["ja"].startswith("(和訳)"), r.text)
+    msgs = phone.get("/api/remote/state").json()["messages"]
+    check("訳はスマホの会話一覧にも載る", any(m.get("ja") for m in msgs))
     navi.bus.unsubscribe(q)
 
     old = hub.token
     pc.post("/api/remote/reissue")
     check("QR を作り直すと古いスマホは使えない", hub.token != old
           and phone.get("/api/remote/state").status_code == 401)
+
+
+def test_hearing(tmp: str) -> None:
+    print("[hearing]")
+    from talk import hearing
+
+    v = hearing.parse_text("Kyohei = Kelly, Kyo hey\nShibuya = she be you ya\n\n")
+    check("辞書を読む", [e["word"] for e in v] == ["Kyohei", "Shibuya"] and v[0]["heard"] == ["Kelly", "Kyo hey"])
+    text, fixes = hearing.apply("hi my name is kelly, i live in She Be You Ya. Kellyanne too", v)
+    check("聞き間違いを直す(大文字小文字・複数語)",
+          text == "hi my name is Kyohei, i live in Shibuya. Kellyanne too", text)
+    check("直した内容を返す", ("Kelly", "Kyohei") in fixes and len(fixes) == 2, str(fixes))
+    check("単語の途中は直さない", "Kellyanne" in text)
+    check("覚える", hearing.learn(v, "Kenny", "Kyohei") and "Kenny" in v[0]["heard"])
+    check("同じ聞き間違いは二重に覚えない", not hearing.learn(v, "kenny", "Kyohei"))
+    check("文ごとは覚えない", not hearing.learn(v, "I want to go home now", "I want to go to Hokkaido"))
+
+    # 音声認識の候補の選び直し・名前の位置(tools/asr_eval で実際に出た聞き間違い)
+    words = ["Kyohei", "Takumi", "Hokkaido"]
+    t, sw = hearing.choose([["hi my name is Kim hey", "hi my name is kyun hay", "hi my name is kyohei"]], words)
+    check("候補から名前を含むものを選ぶ", t == "hi my name is kyohei" and sw == [("Kim hey", "kyohei")], str((t, sw)))
+    t, _ = hearing.choose([["my friend Tacoma", "my friend takumai", "my friend tacomae"]], words)
+    check("候補の食い違いが辞書の言葉に近い音なら使う", t == "my friend Takumi", t)
+    t, sw = hearing.choose([["I like to take a nap", "I like to take a map"]], words)
+    check("ふつうの文は選び直さない", t == "I like to take a nap" and not sw)
+    check("my name is の後の似た音を名前に直す",
+          hearing.fix_name("hi my name is Kim hey nice to meet you", "Kyohei")[0] == "hi my name is Kyohei nice to meet you")
+    check("似ていない名前は直さない", hearing.fix_name("I am happy. this is Kevin", "Kyohei")[1] == [])
+    t, fx = hearing.clean_voice("hi my name is Kim hey", [["hi my name is Kim hey", "hi my name is kyohei"]], [], "Kyohei")
+    check("声の入力をまとめて直す(表記もそろえる)", t == "hi my name is Kyohei" and fx == [("Kim hey", "Kyohei")], str((t, fx)))
+
+    cfg = Config.load(tmp)
+    fake = FakeLLM()
+    navi = TalkNavi(cfg, llm=fake)
+    list(navi.chat("My name is Kelly", "text"))            # 声でない名前は、そのまま覚える
+    wait_for(lambda: navi.memory.get("user", "name") == "Kelly")
+    navi.set_profile({**navi.profile.to_dict(), "user_name": "Kyohei"})
+    check("設定した名前が記憶に入る", navi.memory.get("user", "name") == "Kyohei")
+    check("プロンプトに名前と聞き取りの注意", "The operator's name is Kyohei" in navi.system_blocks()[0]["text"]
+          and "speech recognition" in navi.system_blocks()[0]["text"])
+
+    # 声で「Kelly」と聞こえた → 振り返りが聞き間違いと判断 → 辞書に覚える
+    q = navi.bus.subscribe()
+    list(navi.chat("Hi my name is Kelly", "voice"))
+    evs = []
+    wait_for(lambda: (evs.extend(_drain(q)) or any(e["type"] == "reflection" for e in evs)))
+    refl = next((e for e in evs if e["type"] == "reflection"), {})
+    check("聞き間違いを覚える", refl.get("heard_fixes") == [["Kelly", "Kyohei"]], str(refl)[:200])
+    check("聞き間違いで名前を上書きしない", navi.memory.get("user", "name") == "Kyohei")
+    navi2 = TalkNavi(Config.load(tmp), llm=FakeLLM())
+    check("覚えた聞き間違いは保存される", any("Kelly" in e["heard"] for e in navi2.profile.vocab))
+
+    # 次からは声の入力を自動で直す。別候補もプロンプトに入る
+    evs = list(navi.chat("Kelly likes tennis", "voice", alts=["Kelly like tennis", "Kyohei likes tennis"]))
+    check("次からは自動で直す", evs[0]["text"] == "Kyohei likes tennis" and evs[0]["fixed"] == [["Kelly", "Kyohei"]],
+          str(evs[0]))
+    check("元の聞き取りも残す", navi.history[-2].get("heard") == "Kelly likes tennis")
+    check("別候補をプロンプトに入れる", "Other possible hearings" in fake.last_system[1]["text"]
+          and "Kyohei like tennis" in fake.last_system[1]["text"])
+    list(navi.chat("Kelly is my friend", "text"))
+    check("文字で打った文は直さない", navi.history[-2]["text"] == "Kelly is my friend")
+    navi.bus.unsubscribe(q)
+
+
+def test_stt(tmp: str) -> None:
+    print("[whisper stt]")
+    try:
+        from fastapi.testclient import TestClient
+    except Exception as exc:
+        print(f"  skip ({exc})")
+        return
+    from talk.server import create_app
+    from talk.stt import FakeSTT, make_prompt
+
+    check("名前と辞書を先に教える文", make_prompt(["Kyohei", "Takumi"]) == "My name is Kyohei. Words: Kyohei, Takumi."
+          and make_prompt([]) is None)
+    navi = TalkNavi(Config.load(tmp), llm=FakeLLM())
+    navi.set_profile({**navi.profile.to_dict(), "user_name": "Kyohei", "vocab_text": "Takumi = Tacoma"})
+    loading = FakeSTT(ready=False)
+    c = TestClient(create_app(navi, trusted_hosts=["testserver"], stt=loading))
+    st = c.get("/api/health").json()["stt"]
+    check("health に聞き取りの状態", st["engine"] == "whisper" and st["ready"] is False)
+    r = c.post("/api/stt", content=b"x" * 3000, headers={"Content-Type": "audio/webm"})
+    check("準備中は 503(画面は Chrome の結果を使う)", r.status_code == 503)
+
+    fake = FakeSTT()
+    c = TestClient(create_app(navi, trusted_hosts=["testserver"], stt=fake))
+    r = c.post("/api/stt", content=b"x" * 3000, headers={"Content-Type": "audio/webm;codecs=opus"})
+    check("録音を書き起こす", r.status_code == 200 and r.json()["text"] == "Hi, my name is Kyohei.", r.text)
+    check("名前と辞書の言葉を Whisper に渡す", fake.calls and fake.calls[-1]["hints"][:2] == ["Kyohei", "Takumi"],
+          str(fake.calls[-1:]))
+    check("音声以外は受け付けない (CSRF 対策)",
+          c.post("/api/stt", content=b"hello", headers={"Content-Type": "text/plain"}).status_code == 415)
+    check("空の録音は 400", c.post("/api/stt", content=b"", headers={"Content-Type": "audio/webm"}).status_code == 400)
+    check("長すぎる録音は 413", c.post("/api/stt", content=b"x" * 8_000_001,
+                                    headers={"Content-Type": "audio/webm"}).status_code == 413)
+    no = TestClient(create_app(navi, trusted_hosts=["testserver"]))
+    check("Whisper なしなら chrome と答える", no.get("/api/health").json()["stt"]["engine"] == "chrome"
+          and no.post("/api/stt", content=b"x", headers={"Content-Type": "audio/webm"}).status_code == 503)
+    # Whisper の文は聞き取りの辞書・名前の位置の直しを通って会話に入る
+    evs = list(navi.chat("Yesterday I met Tacoma.", "voice", alts=["yesterday I met Takumi"]))
+    check("Whisper の文にも辞書を当てる", evs[0]["text"] == "Yesterday I met Takumi.", evs[0]["text"])
 
 
 def main() -> None:
@@ -451,6 +581,8 @@ def main() -> None:
         test_profile(os.path.join(tmp, "d"))
         test_security(os.path.join(tmp, "e"))
         test_remote(os.path.join(tmp, "f"))
+        test_hearing(os.path.join(tmp, "g"))
+        test_stt(os.path.join(tmp, "h"))
     finally:
         time.sleep(0.2)
         shutil.rmtree(tmp, ignore_errors=True)

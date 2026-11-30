@@ -270,3 +270,18 @@ a { color: var(--accent); }
 .qr-url { font-family: ui-monospace, Consolas, monospace; font-size: 12px; word-break: break-all; background: var(--surface-2); padding: 6px 10px; border-radius: 8px; user-select: all; }
 .dlg-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 .dlg code { background: var(--surface-2); padding: 2px 6px; border-radius: 6px; }
+
+/* 聞き取りの辞書で直したときの小さな知らせ */
+.heard-fix { font-size: 11px; color: var(--muted); margin-top: 3px; }
+
+/* スマホのコントローラー: 入力欄・日本語訳 */
+.r-form { display: flex; gap: 8px; padding: 6px 16px 4px; }
+.r-form input { flex: 1; min-width: 0; font-size: 16px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); color: var(--text); }
+.r-form button { padding: 0 16px; border-radius: 12px; border: none; background: var(--accent); color: #fff; font-weight: 600; font-size: 15px; }
+.r-form button[disabled] { opacity: .5; }
+.r-chat .actions { margin-top: 4px; }
+.r-chat .ja { font-size: 14px; }
+.remote.typing .r-mic { flex: 0 0 auto; min-height: 56px; padding: 8px; flex-direction: row; gap: 8px; margin-top: 4px; }
+.remote.typing .r-mic svg { width: 24px; height: 24px; }
+.remote.typing .r-label { font-size: 16px; }
+.remote.typing .r-sub { display: none; }
