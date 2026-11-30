@@ -50,21 +50,14 @@ jobs:
             node --check "$f"
           done
 
-  deploy:
-    name: Deploy to GitHub Pages
+  # 公開用の画面を作ってアップロードする。
+  # アップロード直後に同じジョブで公開すると、まだ成果物が見えず失敗することがあるため、
+  # 公開 (deploy) は別ジョブに分けている(GitHub の公式テンプレートと同じ形)。
+  build-pages:
+    name: Build GitHub Pages
     needs: test
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-    concurrency:
-      group: pages
-      cancel-in-progress: false
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
 
@@ -81,6 +74,27 @@ jobs:
         with:
           path: _site
 
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build-pages
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read      # この実行の成果物 (github-pages) を探すため
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - name: Deploy
         id: deployment
         uses: actions/deploy-pages@v4
+
+      - name: Show URL
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          echo "### 公開しました: $PAGE_URL" >> "$GITHUB_STEP_SUMMARY"
