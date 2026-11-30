@@ -55,6 +55,13 @@ class Config:
     # スマホをコントローラーにする(同じ Wi-Fi に公開する)。起動時の --remote でも有効になる
     remote_enabled: bool = False
 
+    # --- 聞き取り ---------------------------------------------------------
+    # whisper = 録音を PC 上の Whisper で書き起こす(正確。初回にモデルをダウンロード)
+    # chrome  = Chrome の音声認識の結果をそのまま使う
+    stt: str = "whisper"
+    whisper_model: str = "small.en"    # base.en にすると速いが、子どもの声などに弱い
+    whisper_threads: int = 0           # 0 = CPU のコア数
+
     # ------------------------------------------------------------------
     @property
     def path(self) -> str:

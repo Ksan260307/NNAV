@@ -3,3 +3,5 @@ fastapi>=0.110
 uvicorn>=0.29
 pydantic>=2.0
 qrcode>=7.4
+# speech recognition on the PC (the model is downloaded on first start)
+faster-whisper>=1.0

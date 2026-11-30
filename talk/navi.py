@@ -21,6 +21,7 @@ import time
 from datetime import datetime
 from typing import Any, Dict, Iterator, List, Optional
 
+from . import hearing
 from .config import Config
 from .growth import STAGES, Growth, Stage
 from .journal import Journal, atomic_write_json, read_json
@@ -190,6 +191,8 @@ class TalkNavi:
             atomic_write_json(prof.to_dict(), self.profile_path)
             # 内面の状態は引き継ぎ、性格(パラメータ)だけ差し替える
             self.abc.p = prof.core_params()
+            if prof.user_name and (self.memory.get("user", "name") or "").lower() != prof.user_name.lower():
+                self.memory.learn_fact("user", "name", prof.user_name, True, self.growth.turns)
             self.journal.record("profile", profile=prof.to_dict())
             self.save()
         self.bus.publish({"type": "profile", "name": self.name})
@@ -314,39 +317,69 @@ class TalkNavi:
     # ------------------------------------------------------------------
     # 会話
     # ------------------------------------------------------------------
-    def chat(self, text: str, source: str = "text") -> Iterator[Dict[str, Any]]:
-        """1 ターン。{"type": "user"|"delta"|"done"|"error", ...} を順に返す。"""
+    def chat(self, text: str, source: str = "text", alts: Optional[List[str]] = None,
+             origin: str = "pc",
+             segments: Optional[List[List[str]]] = None) -> Iterator[Dict[str, Any]]:
+        """1 ターン。{"type": "user"|"delta"|"done"|"error", ...} を順に返す。
+
+        source = "voice" のときは聞き間違いを直す(hearing.clean_voice: 区間ごとの候補 segments
+        から名前・辞書の言葉を含むものを選び、辞書で直し、「my name is ○○」を名前に直す)。
+        alts(文全体の別候補)は Claude に参考として渡す。origin は送ってきた画面 ("pc" / "phone")。
+        """
         text = " ".join(text.strip().split())
         if not text:
             return
         with self._talk_lock:
             with self._lock:
+                raw, fixes = text, []
+                alt_texts: List[str] = []
+                if source == "voice":
+                    segs = [[str(c)[:500] for c in seg[:3]] for seg in (segments or [])[:40]
+                            if isinstance(seg, list)]
+                    text, fixes = hearing.clean_voice(text, segs, self.profile.vocab,
+                                                      self.profile.user_name)
+                    for a in (alts or [])[:3]:
+                        a = hearing.apply(" ".join(str(a).split())[:500], self.profile.vocab)[0]
+                        if a and a.lower() != text.lower() and a not in alt_texts:
+                            alt_texts.append(a)
                 uid = self._new_id()
                 umsg = {"id": uid, "role": "user", "text": text, "ts": time.time(),
                         "source": source}
+                if fixes:
+                    umsg["heard"] = raw
                 self.history.append(umsg)
                 self.mood.on_input(len(text.split()))
                 self.proactive_streak = 0
                 system = self.system_blocks()
+                if alt_texts:
+                    system[-1]["text"] += (
+                        "\n\n# Speech recognition for the operator's last message\n"
+                        "Other possible hearings of it (use them if the main one looks wrong): "
+                        + " | ".join(alt_texts))
                 messages = self.api_messages()
-                self.journal.record("heard", id=uid, text=text, source=source)
-            # スマホのコントローラーにも会話を流す
-            self.bus.publish({"type": "chat_user", "id": uid, "text": text, "source": source})
-            yield {"type": "user", "id": uid, "text": text}
+                self.journal.record("heard", id=uid, text=text, source=source,
+                                    raw=raw if fixes else None, alts=alt_texts or None)
+            fixed = [list(f) for f in fixes]
+            # スマホのコントローラー(と、ほかの画面)にも会話を流す
+            self.bus.publish({"type": "chat_user", "id": uid, "text": text, "source": source,
+                              "origin": origin, "fixed": fixed})
+            yield {"type": "user", "id": uid, "text": text, "fixed": fixed}
 
             aid = self._new_id()
             parts: List[str] = []
             try:
                 for delta in self.llm.stream_reply(system, messages):
                     parts.append(delta)
-                    self.bus.publish({"type": "chat_delta", "id": aid, "text": delta})
+                    self.bus.publish({"type": "chat_delta", "id": aid, "text": delta,
+                                      "origin": origin})
                     yield {"type": "delta", "id": aid, "text": delta}
             except Exception as exc:  # ネットワーク・認証など
                 with self._lock:
                     # 返事が出なかった発話は文脈から外す(次の要求で user が 2 連続になるのを防ぐ)
                     self.history = [m for m in self.history if m["id"] != uid]
                 msg = _describe_error(exc)
-                self.bus.publish({"type": "chat_error", "id": aid, "reply_to": uid, "message": msg})
+                self.bus.publish({"type": "chat_error", "id": aid, "reply_to": uid,
+                                  "message": msg, "origin": origin})
                 yield {"type": "error", "id": aid, "message": msg}
                 return
 
@@ -358,10 +391,11 @@ class TalkNavi:
                 self.turns_since_sleep += 1
                 self.journal.record("said", id=aid, text=reply)
                 self.save()
-            self.bus.publish({"type": "chat_done", "id": aid, "text": reply, "reply_to": uid})
+            self.bus.publish({"type": "chat_done", "id": aid, "text": reply, "reply_to": uid,
+                              "origin": origin})
             yield {"type": "done", "id": aid, "text": reply, "reply_to": uid}
 
-        threading.Thread(target=self._reflect_safe, args=(uid, text, reply),
+        threading.Thread(target=self._reflect_safe, args=(uid, text, reply, source),
                          name="navi-reflect", daemon=True).start()
 
     # ------------------------------------------------------------------
@@ -378,10 +412,19 @@ class TalkNavi:
             "For navi_stimulus, act as a scorer (ABC model observation layer): judge how "
             "the operator's message affects the Navi itself, using the anchors in the "
             "schema. Do not give advice. The Navi's personality: "
-            + describe_base(self.profile.personality) + "."
+            + describe_base(self.profile.personality) + ".\n"
+            "Voice messages come through speech recognition, which often mishears names and "
+            "unusual words. Do not record misheard words as facts, and do not correct them as "
+            "English mistakes. List clear mishearings in 'misheard'."
+            + (f" The operator's name is {self.profile.user_name} (set by the operator): "
+               "never record a different name for them; a different name in the transcript "
+               "is a mishearing." if self.profile.user_name else "")
+            + (" Words the operator often uses: "
+               + ", ".join(hearing.hint_words(self.profile.vocab)) + "."
+               if self.profile.vocab else "")
         )
 
-    def reflect_transcript(self, user_text: str, reply: str) -> str:
+    def reflect_transcript(self, user_text: str, reply: str, source: str = "text") -> str:
         known = [f.text() for f in self.memory.top_facts(self.growth.turns, 25)]
         recent = [f"{m['role']}: {m['text']}" for m in self.history[-8:-2]]
         return (
@@ -389,23 +432,38 @@ class TalkNavi:
             + ("\n".join(known) or "(nothing)")
             + f"\nCurrent level estimate: {self.memory.level}\n\n"
             + "Earlier context:\n" + ("\n".join(recent) or "(none)")
-            + f"\n\nThe exchange to analyze:\noperator: {user_text}\nnavi: {reply}"
+            + "\n\nThe exchange to analyze"
+            + (" (the operator spoke; their words are a speech-recognition transcript)"
+               if source == "voice" else " (the operator typed)")
+            + f":\noperator: {user_text}\nnavi: {reply}"
         )
 
-    def _reflect_safe(self, uid: str, user_text: str, reply: str) -> None:
+    def _reflect_safe(self, uid: str, user_text: str, reply: str, source: str = "text") -> None:
         try:
-            r = self.llm.reflect(self.reflect_system(), self.reflect_transcript(user_text, reply))
+            r = self.llm.reflect(self.reflect_system(),
+                                 self.reflect_transcript(user_text, reply, source))
         except Exception as exc:
             self.bus.publish({"type": "notice", "message": "振り返りに失敗: " + _describe_error(exc)})
             return
         if r is not None:
-            self.apply_reflection(uid, r)
+            self.apply_reflection(uid, r, source)
 
-    def apply_reflection(self, uid: str, r: Reflection) -> Dict[str, Any]:
+    def apply_reflection(self, uid: str, r: Reflection, source: str = "text") -> Dict[str, Any]:
         with self._lock:
             turn = self.growth.turns
-            learned, changed = [], []
-            for f in r.facts:
+            learned, changed, heard_fixes = [], [], []
+            pinned = self.profile.user_name
+            facts = [f for f in r.facts      # 設定した名前は、聞き取った名前で上書きしない
+                     if not (pinned and f.subject == "user" and f.key.lower() == "name"
+                             and f.value.strip().lower() != pinned.lower())]
+            if source == "voice":           # 聞き間違いを辞書に覚える(次から自動で直す)
+                for m in (getattr(r, "misheard", None) or [])[:3]:
+                    if hearing.learn(self.profile.vocab, m.heard, m.meant):
+                        heard_fixes.append([m.heard, m.meant])
+                if heard_fixes:
+                    atomic_write_json(self.profile.to_dict(), self.profile_path)
+                    self.journal.record("learned_hearing", fixes=heard_fixes)
+            for f in facts:
                 note = self.memory.learn_fact(f.subject, f.key, f.value, f.single_valued, turn)
                 label = ("ナビ" if f.subject == "navi" else "あなた") + f" / {f.key}: {f.value}"
                 if note:
@@ -421,7 +479,7 @@ class TalkNavi:
                 self.memory.grow_trait(t)
             if r.estimated_level != "unknown":
                 self.memory.set_level(r.estimated_level, turn)
-            n_new = len(r.facts) + len(r.navi_traits) + (1 if r.new_topic else 0)
+            n_new = len(facts) + len(r.navi_traits) + (1 if r.new_topic else 0)
             self.mood.on_reflect(r.user_sentiment, n_new)
             if self.profile.abc_enabled and r.navi_stimulus is not None:
                 self._abc_step(r.navi_stimulus)
@@ -440,6 +498,7 @@ class TalkNavi:
             "learned": learned,
             "changed": changed,
             "traits": r.navi_traits,
+            "heard_fixes": heard_fixes,
         }
         self.bus.publish(event)
         if up:
@@ -555,6 +614,10 @@ class TalkNavi:
             self._talk_lock.release()
 
     # ------------------------------------------------------------------
+    def busy(self) -> bool:
+        """返事を作っている最中か(次の発話は待たせる)。"""
+        return self._talk_lock.locked()
+
     def status(self) -> Dict[str, Any]:
         with self._lock:
             mem = self.memory

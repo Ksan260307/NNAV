@@ -21,6 +21,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+from . import hearing
 from .abc_core import CH, NORMAL, RUNAWAY, ZERO, ABCCore, Observation, Params, band, clamp
 
 FORMALITY = {"casual": "very casual, like a close friend (contractions, slang is OK)",
@@ -60,6 +61,9 @@ class Profile:
     speaking_notes: str = ""       # しゃべり方の自由記述
     abc_enabled: bool = True       # ABC モデルで内面を動かす
     personality: Personality = field(default_factory=Personality)
+    # あなた(操作する人)について
+    user_name: str = ""            # あなたの名前(会話で聞き取った名前より優先)
+    vocab: List[Dict[str, Any]] = field(default_factory=list)   # 聞き取りの辞書 (hearing.py)
 
     # ------------------------------------------------------------------
     @classmethod
@@ -76,6 +80,12 @@ class Profile:
             p.english_level = d["english_level"]
         if isinstance(d.get("abc_enabled"), bool):
             p.abc_enabled = d["abc_enabled"]
+        if isinstance(d.get("user_name"), str):
+            p.user_name = " ".join(d["user_name"].split())[:40]
+        if isinstance(d.get("vocab_text"), str):          # 設定画面から(1 行 1 語のテキスト)
+            p.vocab = hearing.parse_text(d["vocab_text"])
+        elif isinstance(d.get("vocab"), list):
+            p.vocab = hearing.normalize(d["vocab"])
         raw = d.get("personality") or {}
         q = Personality()
         for k, lo, hi in (("a", 0, 2), ("b", 0, 2), ("c", 0, 2), ("volatility", 0, 2),
@@ -136,6 +146,20 @@ class Profile:
         lines.append("Base personality: " + describe_base(q) + ".")
         if q.notes:
             lines.append("Personality notes: " + q.notes)
+        lines.append("\n# Listening")
+        lines.append("The operator usually talks to you by voice, and their words reach you "
+                     "through speech recognition, which often mishears names and unusual "
+                     "words. If a word looks odd or out of place, quietly assume what they most "
+                     "likely meant from context and reply to that. Never call the operator by "
+                     "a name that looks like a mishearing, and do not comment on recognition "
+                     "errors unless the message is truly impossible to understand.")
+        if self.user_name:
+            lines.append(f"The operator's name is {self.user_name} (set by the operator "
+                         "themselves; always use this name, whatever the transcript says).")
+        words = hearing.hint_words(self.vocab)
+        if words:
+            lines.append("Words the operator often uses (likely meant when something sounds "
+                         "similar): " + ", ".join(words))
         return "\n".join(lines)
 
 
