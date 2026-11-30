@@ -585,7 +585,12 @@ function connectEvents() {
       case "remote_mic": setConvMode(ev.on); break;
       case "phone_state": setPhoneSpeaker(ev.phone_speaker); break;
       case "phone_spoken": if (remote.wait && remote.wait.id === ev.id) finishWait(); break;
-      case "profile": $("naviName").textContent = ev.name; break;
+      case "profile":
+        $("naviName").textContent = ev.name;
+        document.title = `${ev.name} — Navi English Talk`;
+        if (ev.readings) tts.readings = ev.readings;
+        if (ev.summary && ev.reason !== "learned") sysLine(`設定が変わりました: ${ev.summary}`);
+        break;
       case "notice": if (/失敗|エラー|error/i.test(ev.message)) toast(ev.message, 5000); break;
       default: break;     // 成長・内面の通知は成長画面で見る
     }
@@ -693,6 +698,7 @@ async function init() {
     const j = await getJSON("/api/state");
     $("naviName").textContent = j.name;
     document.title = `${j.name} — Navi English Talk`;
+    tts.readings = j.readings || [];
     state.speechLang = j.speech.lang || "en-US";
     if (store.get("rate", null) === null) tts.rate = j.speech.rate || 1;
     for (const m of j.messages) addMessage(m);
