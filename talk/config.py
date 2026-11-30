@@ -1,0 +1,82 @@
+"""設定値。<data_dir>/config.json があればそれで上書きされる。
+
+旧エンジン (navi/config.py) と同じく「dataclass の既定値 + JSON 上書き」方式。
+壊れた設定ファイルで起動不能にはしない。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import asdict, dataclass
+
+
+@dataclass
+class Config:
+    # --- 保存先 -----------------------------------------------------------
+    data_dir: str = "talk_data"
+
+    # --- Claude -----------------------------------------------------------
+    # 接続方法: "cli" = Claude Code CLI 経由(サブスクリプションの使用量)
+    #           "api" = API キー(Claude Console の従量課金)
+    #           "auto" = ANTHROPIC_API_KEY があれば api、なければ cli
+    backend: str = "auto"
+    claude_cli_path: str = ""          # 空なら PATH とデスクトップアプリ同梱から探す
+    model: str = "claude-opus-5-5"
+    reply_effort: str = "low"          # 会話はテンポ重視。low / medium / high
+    reflect_effort: str = "low"        # 振り返り(記憶の抽出)
+    sleep_effort: str = "medium"       # 睡眠中の記憶整理は少し丁寧に
+    reply_max_tokens: int = 4000
+    reflect_max_tokens: int = 4000
+    use_fallbacks: bool = True         # 拒否時にサーバ側で別モデルへ切り替える
+    history_turns: int = 24            # プロンプトに載せる直近の往復数
+
+    # --- 人格 -------------------------------------------------------------
+    navi_name: str = "Navi"
+    explain_language: str = "Japanese"  # 添削の解説に使う言語
+
+    # --- 音声 (ブラウザ側で使う既定値) --------------------------------------
+    speech_lang: str = "en-US"
+    voice_rate: float = 1.0
+
+    # --- 常駐スレッド -----------------------------------------------------
+    daemon_enabled: bool = True
+    daemon_tick_sec: float = 15.0
+    sleep_idle_sec: float = 600.0       # 無操作がこれを超えたら記憶整理(睡眠)
+    sleep_min_new_turns: int = 6        # 前回の睡眠から何往復あれば整理するか
+    proactive_idle_sec: float = 180.0   # 自発的に話しかけるまでの無操作時間
+    proactive_max_per_session: int = 2  # 返事がないまま話しかけ続けない
+
+    # --- サーバ -----------------------------------------------------------
+    host: str = "127.0.0.1"
+    port: int = 8765
+
+    # ------------------------------------------------------------------
+    @property
+    def path(self) -> str:
+        return os.path.join(self.data_dir, "config.json")
+
+    @classmethod
+    def load(cls, data_dir: str = "talk_data") -> "Config":
+        cfg = cls(data_dir=data_dir)
+        os.makedirs(data_dir, exist_ok=True)
+        if os.path.exists(cfg.path):
+            try:
+                with open(cfg.path, "r", encoding="utf-8") as f:
+                    raw = json.load(f)
+                known = set(cls.__dataclass_fields__)
+                for k, v in raw.items():
+                    if k in known and k != "data_dir":
+                        setattr(cfg, k, v)
+            except Exception as exc:
+                print(f"[System] config.json の読み込みに失敗 ({exc})。既定値で起動します。")
+        return cfg
+
+    def save(self) -> None:
+        os.makedirs(self.data_dir, exist_ok=True)
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(asdict(self), f, ensure_ascii=False, indent=2)
+
+    def file(self, name: str) -> str:
+        os.makedirs(self.data_dir, exist_ok=True)
+        return os.path.join(self.data_dir, name)

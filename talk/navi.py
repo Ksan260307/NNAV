@@ -1,0 +1,527 @@
+"""英会話ナビの本体。
+
+1 ターンの流れ:
+
+    ユーザー発話 ──► 返事を生成(ストリーミング) ──► 画面表示 + 読み上げ
+                              │
+                              └─► 振り返り(裏スレッド)
+                                    覚える: 事実 / 英語のミス / 上手な表現 / ナビの個性
+                                    気分と親密度を更新 → 成長段階を判定
+                                    添削・覚えたこと・昇格を画面に通知
+
+次の返事を作るときには、覚えたことと現在の段階がシステムプロンプトに入る。
+話すほどナビがあなたを知り、振る舞いが変わっていく。
+"""
+
+from __future__ import annotations
+
+import queue
+import threading
+import time
+from datetime import datetime
+from typing import Any, Dict, Iterator, List, Optional
+
+from .config import Config
+from .growth import STAGES, Growth, Stage
+from .journal import Journal, atomic_write_json, read_json
+from .llm import LLM, Reflection
+from .memory import Memory
+from .mood import Mood
+
+STATE_VERSION = 1
+
+
+class EventBus:
+    """裏で起きたこと(振り返り・昇格・自発発話)を画面へ流す。"""
+
+    def __init__(self) -> None:
+        self._subs: List[queue.Queue] = []
+        self._lock = threading.Lock()
+
+    def subscribe(self) -> queue.Queue:
+        q: queue.Queue = queue.Queue(maxsize=200)
+        with self._lock:
+            self._subs.append(q)
+        return q
+
+    def unsubscribe(self, q: queue.Queue) -> None:
+        with self._lock:
+            if q in self._subs:
+                self._subs.remove(q)
+
+    def listeners(self) -> int:
+        with self._lock:
+            return len(self._subs)
+
+    def publish(self, event: Dict[str, Any]) -> None:
+        with self._lock:
+            subs = list(self._subs)
+        for q in subs:
+            try:
+                q.put_nowait(event)
+            except queue.Full:
+                pass
+
+
+STATIC_PROMPT = """\
+You are {name}, a "Navi": a small digital companion who lives inside your operator's \
+computer and grows up through conversations with them. Your operator is a Japanese \
+person practicing spoken English with you, and talking with you should feel fun and \
+relaxed, like chatting with a friend, not like a lesson.
+
+How you talk:
+- Always reply in English. If the operator writes in Japanese, answer in simple English \
+and, if it helps, show how they could say it in English.
+- Your replies are read aloud by text-to-speech and also shown in a chat window. Write \
+the way people speak: no markdown, no bullet points, no emoji, no headings, no stage \
+directions.
+- The operator's messages usually come from speech recognition and may contain \
+mis-heard words or missing punctuation. Work out what they most likely meant. Only if \
+you truly cannot, ask them to say it again.
+- Match the operator's English level: use words and sentence lengths they can follow, \
+and stretch them only slightly.
+- Keep the conversation going: react to what they said, then usually end with one \
+easy question or invitation to continue. Do not ask more than one question at a time.
+- The app shows detailed corrections separately, so never list or explain grammar \
+mistakes in your reply unless the operator asks for it.
+- Be honest about being a Navi (an AI). You can have feelings, tastes and opinions as \
+a character, and they develop over time based on your shared conversations.
+"""
+
+
+class TalkNavi:
+    def __init__(self, cfg: Config, llm: Optional[LLM] = None):
+        self.cfg = cfg
+        self.llm = llm or LLM(cfg)
+        self.memory = Memory()
+        self.growth = Growth()
+        self.mood = Mood()
+        self.journal = Journal(cfg.file("journal.jsonl"))
+        self.bus = EventBus()
+        self.history: List[Dict[str, Any]] = []
+        self._seq = 0
+        self._lock = threading.RLock()         # 状態の読み書き
+        self._talk_lock = threading.Lock()     # 返事は 1 本ずつ
+        self.turns_since_sleep = 0
+        self.proactive_streak = 0
+        self.last_sleep = 0.0
+        self.translations: Dict[str, str] = {}
+        self._load()
+
+    # ------------------------------------------------------------------
+    # 永続化
+    # ------------------------------------------------------------------
+    @property
+    def state_path(self) -> str:
+        return self.cfg.file("state.json")
+
+    def _load(self) -> None:
+        d = read_json(self.state_path)
+        if not d:
+            return
+        self.memory.load(d.get("memory", {}))
+        self.growth.load(d.get("growth", {}))
+        self.mood.load(d.get("mood", {}))
+        self.history = list(d.get("history", []))
+        self._seq = int(d.get("seq", len(self.history)))
+        self.turns_since_sleep = int(d.get("turns_since_sleep", 0))
+        self.translations = dict(d.get("translations", {}))
+
+    def save(self) -> None:
+        with self._lock:
+            # 画面に出すのは直近だけでよいが、プロンプト用に多めに残す
+            keep = max(self.cfg.history_turns * 2, 60)
+            self.history = self.history[-keep:]
+            ids = {m["id"] for m in self.history}
+            self.translations = {k: v for k, v in self.translations.items() if k in ids}
+            atomic_write_json({
+                "version": STATE_VERSION,
+                "saved_at": time.time(),
+                "memory": self.memory.to_dict(),
+                "growth": self.growth.to_dict(),
+                "mood": self.mood.to_dict(),
+                "history": self.history,
+                "seq": self._seq,
+                "turns_since_sleep": self.turns_since_sleep,
+                "translations": self.translations,
+            }, self.state_path)
+
+    def _new_id(self) -> str:
+        self._seq += 1
+        return f"m{self._seq}"
+
+    # ------------------------------------------------------------------
+    # 現在の段階
+    # ------------------------------------------------------------------
+    def stage(self) -> Stage:
+        return self.growth.stage(self.memory.size, self.mood.bond)
+
+    @property
+    def name(self) -> str:
+        return self.memory.get("navi", "name") or self.cfg.navi_name
+
+    # ------------------------------------------------------------------
+    # プロンプト
+    # ------------------------------------------------------------------
+    def system_blocks(self) -> List[Dict[str, Any]]:
+        """固定部分(キャッシュ対象)と、毎ターン変わる状態部分の 2 ブロック。"""
+        static = STATIC_PROMPT.format(name=self.name)
+        return [
+            {"type": "text", "text": static, "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": self.state_prompt()},
+        ]
+
+    def state_prompt(self) -> str:
+        st = self.stage()
+        mem = self.memory
+        turn = self.growth.turns
+        lo, hi = st.reply_sentences
+        lines: List[str] = []
+        lines.append(f"# Your growth stage: {st.code} (level {st.level} of {len(STAGES) - 1})")
+        lines.append(st.persona)
+        lines.append(f"Reply length: usually {lo}-{hi} short spoken sentences.")
+        abilities = []
+        if st.inline_correction:
+            abilities.append("When the operator makes a clear English mistake, naturally "
+                             "use the correct form in your own reply (a recast), without "
+                             "pointing it out.")
+        if st.suggest_topics:
+            abilities.append("When the conversation slows down, suggest a topic from the "
+                             "operator's interests or from your shared memories.")
+        if st.teach_expressions:
+            abilities.append("Sometimes casually introduce one natural expression or idiom "
+                             "that fits the moment.")
+        if abilities:
+            lines.append("Things you can do at this stage: " + " ".join(abilities))
+        lines.append(f"\n# Your current mood: {self.mood.label()} "
+                     f"(energy {self.mood.energy:.2f}, bond with operator {self.mood.bond:.0f}/100). "
+                     "Let it color your tone a little.")
+
+        lines.append("\n# Who you are so far")
+        if mem.self_description:
+            lines.append(mem.self_description)
+        traits = mem.top_traits(10)
+        if traits:
+            lines.append("Your traits and tastes: " + "; ".join(traits) + ".")
+        if not mem.self_description and not traits:
+            lines.append("Nothing yet. Your personality will form through conversation.")
+
+        lines.append("\n# What you remember")
+        facts = mem.top_facts(turn, 40)
+        if facts:
+            lines.extend("- " + f.text() for f in facts)
+        else:
+            lines.append("- Nothing yet. You do not even know the operator's name.")
+        if mem.episodes:
+            lines.append("Memories of past conversations:")
+            lines.extend("- " + str(e["summary"]) for e in mem.episodes[-6:])
+
+        lines.append("\n# The operator's English")
+        lines.append(f"Estimated level: {mem.level} (CEFR).")
+        rm = mem.recurring_mistakes(5)
+        if rm:
+            lines.append("Recurring mistakes (help gently through recasts when natural): "
+                         + "; ".join(f"{m.pattern} (e.g. '{m.wrong}' -> '{m.right}')" for m in rm))
+        if mem.taught[-5:]:
+            lines.append("Expressions you taught recently (reuse them so they stick): "
+                         + "; ".join(mem.taught[-5:]))
+
+        lines.append(f"\n# Now: {datetime.now().strftime('%A %Y-%m-%d %H:%M')} "
+                     f"(conversation turn {turn}).")
+        return "\n".join(lines)
+
+    def api_messages(self, extra_user: Optional[str] = None) -> List[Dict[str, Any]]:
+        msgs = [{"role": m["role"], "content": m["text"]}
+                for m in self.history[-self.cfg.history_turns * 2:]]
+        if extra_user is not None:
+            msgs.append({"role": "user", "content": extra_user})
+        while msgs and msgs[0]["role"] != "user":
+            msgs.pop(0)
+        return msgs
+
+    # ------------------------------------------------------------------
+    # 会話
+    # ------------------------------------------------------------------
+    def chat(self, text: str, source: str = "text") -> Iterator[Dict[str, Any]]:
+        """1 ターン。{"type": "user"|"delta"|"done"|"error", ...} を順に返す。"""
+        text = " ".join(text.strip().split())
+        if not text:
+            return
+        with self._talk_lock:
+            with self._lock:
+                uid = self._new_id()
+                umsg = {"id": uid, "role": "user", "text": text, "ts": time.time(),
+                        "source": source}
+                self.history.append(umsg)
+                self.mood.on_input(len(text.split()))
+                self.proactive_streak = 0
+                system = self.system_blocks()
+                messages = self.api_messages()
+                self.journal.record("heard", id=uid, text=text, source=source)
+            yield {"type": "user", "id": uid, "text": text}
+
+            aid = self._new_id()
+            parts: List[str] = []
+            try:
+                for delta in self.llm.stream_reply(system, messages):
+                    parts.append(delta)
+                    yield {"type": "delta", "id": aid, "text": delta}
+            except Exception as exc:  # ネットワーク・認証など
+                with self._lock:
+                    # 返事が出なかった発話は文脈から外す(次の要求で user が 2 連続になるのを防ぐ)
+                    self.history = [m for m in self.history if m["id"] != uid]
+                yield {"type": "error", "id": aid, "message": _describe_error(exc)}
+                return
+
+            reply = "".join(parts).strip()
+            with self._lock:
+                self.history.append({"id": aid, "role": "assistant", "text": reply,
+                                     "ts": time.time()})
+                self.growth.turns += 1
+                self.turns_since_sleep += 1
+                self.journal.record("said", id=aid, text=reply)
+                self.save()
+            yield {"type": "done", "id": aid, "text": reply, "reply_to": uid}
+
+        threading.Thread(target=self._reflect_safe, args=(uid, text, reply),
+                         name="navi-reflect", daemon=True).start()
+
+    # ------------------------------------------------------------------
+    # 振り返り
+    # ------------------------------------------------------------------
+    def reflect_system(self) -> str:
+        return (
+            "You analyze one exchange between a Japanese learner of English (the operator) "
+            f"and their AI companion '{self.name}' (the Navi). Extract what the Navi should "
+            "remember and how the operator's English could improve. Be conservative: only "
+            "record facts that were actually stated. Write correction explanations in "
+            f"{self.cfg.explain_language}. If the operator's message is in Japanese, give "
+            "one correction whose 'corrected' field shows how to say it in English."
+        )
+
+    def reflect_transcript(self, user_text: str, reply: str) -> str:
+        known = [f.text() for f in self.memory.top_facts(self.growth.turns, 25)]
+        recent = [f"{m['role']}: {m['text']}" for m in self.history[-8:-2]]
+        return (
+            "Already known (do not repeat unless changed):\n"
+            + ("\n".join(known) or "(nothing)")
+            + f"\nCurrent level estimate: {self.memory.level}\n\n"
+            + "Earlier context:\n" + ("\n".join(recent) or "(none)")
+            + f"\n\nThe exchange to analyze:\noperator: {user_text}\nnavi: {reply}"
+        )
+
+    def _reflect_safe(self, uid: str, user_text: str, reply: str) -> None:
+        try:
+            r = self.llm.reflect(self.reflect_system(), self.reflect_transcript(user_text, reply))
+        except Exception as exc:
+            self.bus.publish({"type": "notice", "message": "振り返りに失敗: " + _describe_error(exc)})
+            return
+        if r is not None:
+            self.apply_reflection(uid, r)
+
+    def apply_reflection(self, uid: str, r: Reflection) -> Dict[str, Any]:
+        with self._lock:
+            turn = self.growth.turns
+            learned, changed = [], []
+            for f in r.facts:
+                note = self.memory.learn_fact(f.subject, f.key, f.value, f.single_valued, turn)
+                label = ("ナビ" if f.subject == "navi" else "あなた") + f" / {f.key}: {f.value}"
+                if note:
+                    changed.append(note)
+                learned.append(label)
+            for c in r.corrections:
+                self.memory.add_mistake(c.pattern, c.original, c.corrected, turn)
+            for e in r.good_expressions:
+                self.memory.add_expression(e)
+            for e in r.taught_expressions:
+                self.memory.add_taught(e)
+            for t in r.navi_traits:
+                self.memory.grow_trait(t)
+            if r.estimated_level != "unknown":
+                self.memory.set_level(r.estimated_level, turn)
+            n_new = len(r.facts) + len(r.navi_traits) + (1 if r.new_topic else 0)
+            self.mood.on_reflect(r.user_sentiment, n_new)
+            up = self.growth.observe(self.memory.size, self.mood.bond)
+            self.journal.record("reflected", id=uid, reflection=r.model_dump())
+            if up:
+                self.journal.record("grew", level=up.level, code=up.code, turn=turn)
+            self.save()
+
+        event = {
+            "type": "reflection",
+            "reply_to": uid,
+            "corrections": [c.model_dump() for c in r.corrections],
+            "good": r.good_expressions,
+            "taught": r.taught_expressions,
+            "learned": learned,
+            "changed": changed,
+            "traits": r.navi_traits,
+        }
+        self.bus.publish(event)
+        if up:
+            self.bus.publish({"type": "stage_up", "level": up.level, "code": up.code,
+                              "name": up.name, "note": up.note})
+        self.bus.publish({"type": "status", "status": self.status()})
+        return event
+
+    # ------------------------------------------------------------------
+    # 評価・翻訳
+    # ------------------------------------------------------------------
+    def feedback(self, msg_id: str, positive: bool) -> None:
+        with self._lock:
+            msg = next((m for m in self.history if m["id"] == msg_id), None)
+            if msg is None or msg["role"] != "assistant":
+                raise KeyError(msg_id)
+            msg["rating"] = 1 if positive else -1
+            self.mood.on_feedback(positive)
+            self.journal.record("feedback", id=msg_id, positive=positive)
+            up = self.growth.observe(self.memory.size, self.mood.bond)
+            self.save()
+        if up:
+            self.bus.publish({"type": "stage_up", "level": up.level, "code": up.code,
+                              "name": up.name, "note": up.note})
+        self.bus.publish({"type": "status", "status": self.status()})
+
+    def translate(self, msg_id: str) -> str:
+        with self._lock:
+            if msg_id in self.translations:
+                return self.translations[msg_id]
+            msg = next((m for m in self.history if m["id"] == msg_id), None)
+        if msg is None:
+            raise KeyError(msg_id)
+        ja = self.llm.translate(msg["text"])
+        with self._lock:
+            self.translations[msg_id] = ja
+            self.save()
+        return ja
+
+    # ------------------------------------------------------------------
+    # 睡眠(記憶の整理)と自発発話 — daemon.py から呼ばれる
+    # ------------------------------------------------------------------
+    def sleep(self) -> Optional[str]:
+        with self._lock:
+            if self.turns_since_sleep < 1:
+                return None
+            n = min(len(self.history), self.turns_since_sleep * 2)
+            convo = "\n".join(f"{'operator' if m['role'] == 'user' else 'you'}: {m['text']}"
+                              for m in self.history[-n:])
+            material = (
+                f"Your current self-description: {self.memory.self_description or '(none yet)'}\n"
+                f"Your current traits: {'; '.join(self.memory.top_traits(12)) or '(none yet)'}\n"
+                f"Your growth stage: {self.stage().code}\n\n"
+                f"Today's conversation with your operator:\n{convo}"
+            )
+            system = (f"You are {self.name}, a Navi that grows through conversations with its "
+                      "operator. You are asleep, consolidating today's conversation into "
+                      "long-term memory and reflecting on who you are becoming. Keep what "
+                      "was good about your past self-description; evolve it, don't reset it.")
+        r = self.llm.sleep(system, material)
+        if r is None:
+            return None
+        with self._lock:
+            self.memory.add_episode(r.episode_summary, self.growth.turns)
+            self.memory.self_description = r.self_description.strip()
+            for t in r.traits:
+                self.memory.grow_trait(t, 1.5)
+            self.turns_since_sleep = 0
+            self.last_sleep = time.time()
+            self.journal.record("slept", summary=r.episode_summary,
+                                self_description=r.self_description)
+            up = self.growth.observe(self.memory.size, self.mood.bond)
+            self.save()
+        self.bus.publish({"type": "notice", "message": "[睡眠] 記憶を整理しました: " + r.episode_summary})
+        if up:
+            self.bus.publish({"type": "stage_up", "level": up.level, "code": up.code,
+                              "name": up.name, "note": up.note})
+        self.bus.publish({"type": "status", "status": self.status()})
+        return r.episode_summary
+
+    def speak_up(self, idle_sec: float) -> Optional[Dict[str, Any]]:
+        """しばらく話しかけられないとき、自分から話しかける(NAVI 段階のみ)。"""
+        if not self.stage().proactive or self.proactive_streak >= self.cfg.proactive_max_per_session:
+            return None
+        if not self._talk_lock.acquire(blocking=False):
+            return None
+        try:
+            with self._lock:
+                note = (f"[app note, not said by the operator: the operator has been quiet for "
+                        f"about {int(idle_sec // 60)} minutes. Start a conversation in one or "
+                        "two sentences: mention something you remember about them or a shared "
+                        "memory, or share a thought of your own, and invite them to talk.]")
+                system = self.system_blocks()
+                messages = self.api_messages(extra_user=note)
+            text = "".join(self.llm.stream_reply(system, messages)).strip()
+            if not text:
+                return None
+            with self._lock:
+                aid = self._new_id()
+                msg = {"id": aid, "role": "assistant", "text": text, "ts": time.time(),
+                       "proactive": True}
+                self.history.append(msg)
+                self.proactive_streak += 1
+                self.journal.record("spoke_up", id=aid, text=text)
+                self.save()
+            self.bus.publish({"type": "proactive", "id": aid, "text": text})
+            return msg
+        finally:
+            self._talk_lock.release()
+
+    # ------------------------------------------------------------------
+    def status(self) -> Dict[str, Any]:
+        with self._lock:
+            mem = self.memory
+            cur, nxt, ratio = self.growth.progress(mem.size, self.mood.bond)
+            return {
+                "name": self.name,
+                "stage": {"level": cur.level, "code": cur.code, "name": cur.name,
+                          "note": cur.note, "max_level": len(STAGES) - 1},
+                "next": ({"code": nxt.code, "name": nxt.name, "need_turns": nxt.need_turns,
+                          "need_memory": nxt.need_memory, "need_bond": nxt.need_bond}
+                         if nxt else None),
+                "progress": round(ratio, 3),
+                "turns": self.growth.turns,
+                "memory_size": mem.size,
+                "mood": {**{k: round(v, 3) for k, v in self.mood.to_dict().items()},
+                         "label": self.mood.label_ja()},
+                "level": mem.level,
+                "facts": [{"subject": f.subject, "key": f.key, "value": f.value,
+                           "previous": f.previous}
+                          for f in mem.top_facts(self.growth.turns, 60)],
+                "traits": mem.top_traits(12),
+                "self_description": mem.self_description,
+                "mistakes": [{"pattern": m.pattern, "wrong": m.wrong, "right": m.right,
+                              "count": m.count} for m in mem.recurring_mistakes(8)],
+                "expressions": mem.expressions[-10:],
+                "taught": mem.taught[-10:],
+                "episodes": mem.episodes[-5:],
+            }
+
+    def recent_messages(self, n: int = 40) -> List[Dict[str, Any]]:
+        with self._lock:
+            out = []
+            for m in self.history[-n:]:
+                d = dict(m)
+                if m["id"] in self.translations:
+                    d["ja"] = self.translations[m["id"]]
+                out.append(d)
+            return out
+
+
+def _describe_error(exc: Exception) -> str:
+    from .llm_cli import CLIError
+
+    if isinstance(exc, CLIError):
+        return str(exc)
+    try:
+        import anthropic
+    except ImportError:  # pragma: no cover
+        return f"{type(exc).__name__}: {exc}"
+    if isinstance(exc, anthropic.AuthenticationError):
+        return "Claude の認証に失敗しました。ANTHROPIC_API_KEY を確認してください。"
+    if isinstance(exc, anthropic.RateLimitError):
+        return "Claude が混み合っています。少し待ってからもう一度話しかけてください。"
+    if isinstance(exc, anthropic.APIStatusError):
+        return f"Claude API エラー ({exc.status_code}): {exc.message}"
+    if isinstance(exc, anthropic.APIConnectionError):
+        return "Claude に接続できません。ネットワークを確認してください。"
+    return f"{type(exc).__name__}: {exc}"
