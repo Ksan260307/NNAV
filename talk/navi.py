@@ -27,6 +27,9 @@ from .journal import Journal, atomic_write_json, read_json
 from .llm import LLM, Reflection
 from .memory import Memory
 from .mood import Mood
+from .llm import NaviStimulus
+from .persona import (Profile, Stimulus, build_observation, describe_base, describe_state,
+                      new_core, summarize_ja)
 
 STATE_VERSION = 1
 
@@ -106,7 +109,18 @@ class TalkNavi:
         self.proactive_streak = 0
         self.last_sleep = 0.0
         self.translations: Dict[str, str] = {}
+        # プロフィール・性格(設定画面で変更)と ABC モデルの内面
+        self.profile = Profile.from_dict(read_json(self.profile_path))
+        self.abc = new_core(self.profile)
+        self.abc_hist: List[Dict[str, Any]] = []
+        self.zero_window: Dict[str, Any] = {"disengaged_streak": 0, "noise_streak": 0,
+                                            "thumbs": []}
+        self.pending_down = 0
         self._load()
+
+    @property
+    def profile_path(self) -> str:
+        return self.cfg.file("profile.json")
 
     # ------------------------------------------------------------------
     # 永続化
@@ -126,6 +140,9 @@ class TalkNavi:
         self._seq = int(d.get("seq", len(self.history)))
         self.turns_since_sleep = int(d.get("turns_since_sleep", 0))
         self.translations = dict(d.get("translations", {}))
+        self.abc.load(d.get("abc", {}))
+        self.abc_hist = list(d.get("abc_hist", []))
+        self.zero_window.update(d.get("zero_window", {}))
 
     def save(self) -> None:
         with self._lock:
@@ -144,6 +161,9 @@ class TalkNavi:
                 "seq": self._seq,
                 "turns_since_sleep": self.turns_since_sleep,
                 "translations": self.translations,
+                "abc": self.abc.to_dict(),
+                "abc_hist": self.abc_hist[-80:],
+                "zero_window": self.zero_window,
             }, self.state_path)
 
     def _new_id(self) -> str:
@@ -158,14 +178,63 @@ class TalkNavi:
 
     @property
     def name(self) -> str:
-        return self.memory.get("navi", "name") or self.cfg.navi_name
+        return self.profile.name or self.memory.get("navi", "name") or self.cfg.navi_name
+
+    # ------------------------------------------------------------------
+    # プロフィール・性格の設定
+    # ------------------------------------------------------------------
+    def set_profile(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        prof = Profile.from_dict(data)
+        with self._lock:
+            self.profile = prof
+            atomic_write_json(prof.to_dict(), self.profile_path)
+            # 内面の状態は引き継ぎ、性格(パラメータ)だけ差し替える
+            self.abc.p = prof.core_params()
+            self.journal.record("profile", profile=prof.to_dict())
+            self.save()
+        self.bus.publish({"type": "profile", "name": self.name})
+        return prof.to_dict()
+
+    def reset_inner_state(self) -> None:
+        with self._lock:
+            self.abc = new_core(self.profile)
+            self.abc_hist = []
+            self.zero_window = {"disengaged_streak": 0, "noise_streak": 0, "thumbs": []}
+            self.journal.record("abc_reset")
+            self.save()
+
+    def _abc_step(self, s: NaviStimulus) -> Dict[str, Any]:
+        """観測層(persona.build_observation)→ Core v3.2.2 を 1 フレーム進める。"""
+        zw = self.zero_window
+        zw["disengaged_streak"] = zw["disengaged_streak"] + 1 if s.disengaged else 0
+        zw["noise_streak"] = zw["noise_streak"] + 1 if s.noise >= 1.0 else 0
+        zw["thumbs"] = zw["thumbs"][-2:]
+        hist = {"disengaged_streak": zw["disengaged_streak"], "noise_streak": zw["noise_streak"],
+                "thumbs_down_recent": sum(1 for x in zw["thumbs"] if x < 0),
+                "thumbs_down": self.pending_down}
+        stim = Stimulus(joy=s.joy, evaluation=s.evaluation, meta=s.meta,
+                        social_pressure=s.social_pressure, noise=s.noise,
+                        confidence=s.confidence, disengaged=s.disengaged,
+                        evidence=tuple(s.evidence))
+        obs, explain = build_observation(self.profile, stim, self.mood.energy, hist)
+        audit = self.abc.step(obs)
+        audit["obs_explain"] = explain
+        self.pending_down = 0
+        self.abc_hist.append({"t": audit["t"], "turn": self.growth.turns,
+                              "v": audit["v"], "state": audit["state"],
+                              "r_cont": audit["r_explain"]["r_cont"],
+                              "r_level": audit["r_explain"]["r_level"],
+                              "fired": audit["fired_TR"]})
+        del self.abc_hist[:-80]
+        self.journal.record("abc_step", audit=audit)
+        return audit
 
     # ------------------------------------------------------------------
     # プロンプト
     # ------------------------------------------------------------------
     def system_blocks(self) -> List[Dict[str, Any]]:
-        """固定部分(キャッシュ対象)と、毎ターン変わる状態部分の 2 ブロック。"""
-        static = STATIC_PROMPT.format(name=self.name)
+        """固定部分(人格・設定。キャッシュ対象)と、毎ターン変わる状態部分の 2 ブロック。"""
+        static = STATIC_PROMPT.format(name=self.name) + "\n" + self.profile.style_prompt()
         return [
             {"type": "text", "text": static, "cache_control": {"type": "ephemeral"}},
             {"type": "text", "text": self.state_prompt()},
@@ -196,8 +265,11 @@ class TalkNavi:
         lines.append(f"\n# Your current mood: {self.mood.label()} "
                      f"(energy {self.mood.energy:.2f}, bond with operator {self.mood.bond:.0f}/100). "
                      "Let it color your tone a little.")
+        if self.profile.abc_enabled and self.abc.last_audit:
+            lines.append("\n" + describe_state(self.abc.last_audit, self.profile))
 
-        lines.append("\n# Who you are so far")
+        lines.append("\n# Who you are so far (grown through conversation; the operator's "
+                     "profile and personality settings above take priority)")
         if mem.self_description:
             lines.append(mem.self_description)
         traits = mem.top_traits(10)
@@ -296,7 +368,11 @@ class TalkNavi:
             "remember and how the operator's English could improve. Be conservative: only "
             "record facts that were actually stated. Write correction explanations in "
             f"{self.cfg.explain_language}. If the operator's message is in Japanese, give "
-            "one correction whose 'corrected' field shows how to say it in English."
+            "one correction whose 'corrected' field shows how to say it in English.\n"
+            "For navi_stimulus, act as a scorer (ABC model observation layer): judge how "
+            "the operator's message affects the Navi itself, using the anchors in the "
+            "schema. Do not give advice. The Navi's personality: "
+            + describe_base(self.profile.personality) + "."
         )
 
     def reflect_transcript(self, user_text: str, reply: str) -> str:
@@ -341,6 +417,8 @@ class TalkNavi:
                 self.memory.set_level(r.estimated_level, turn)
             n_new = len(r.facts) + len(r.navi_traits) + (1 if r.new_topic else 0)
             self.mood.on_reflect(r.user_sentiment, n_new)
+            if self.profile.abc_enabled and r.navi_stimulus is not None:
+                self._abc_step(r.navi_stimulus)
             up = self.growth.observe(self.memory.size, self.mood.bond)
             self.journal.record("reflected", id=uid, reflection=r.model_dump())
             if up:
@@ -374,6 +452,10 @@ class TalkNavi:
                 raise KeyError(msg_id)
             msg["rating"] = 1 if positive else -1
             self.mood.on_feedback(positive)
+            # ABC: 👎 は次のフレームの E2(社会)として観測される
+            self.zero_window["thumbs"] = (self.zero_window["thumbs"] + [1 if positive else -1])[-3:]
+            if not positive:
+                self.pending_down += 1
             self.journal.record("feedback", id=msg_id, positive=positive)
             up = self.growth.observe(self.memory.size, self.mood.bond)
             self.save()
@@ -494,6 +576,13 @@ class TalkNavi:
                 "expressions": mem.expressions[-10:],
                 "taught": mem.taught[-10:],
                 "episodes": mem.episodes[-5:],
+                "stages": [{"level": s.level, "code": s.code, "name": s.name, "note": s.note,
+                            "need_turns": s.need_turns, "need_memory": s.need_memory,
+                            "need_bond": s.need_bond} for s in STAGES],
+                "abc_enabled": self.profile.abc_enabled,
+                "abc": summarize_ja(self.abc.last_audit),
+                "abc_hist": self.abc_hist[-40:],
+                "abc_evidence": (self.abc.last_audit.get("obs_explain") or {}).get("evidence", []),
             }
 
     def recent_messages(self, n: int = 40) -> List[Dict[str, Any]]:

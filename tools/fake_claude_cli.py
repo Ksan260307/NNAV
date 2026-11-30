@@ -47,7 +47,10 @@ def main() -> None:
                                "single_valued": True}],
                     "corrections": [], "good_expressions": [], "taught_expressions": [],
                     "navi_traits": [], "estimated_level": "B1", "user_sentiment": 0.2,
-                    "new_topic": True}
+                    "new_topic": True,
+                    "navi_stimulus": {"joy": 0.5, "evaluation": 0.2, "meta": 0.1,
+                                      "social_pressure": 0.0, "noise": 0.0, "confidence": 0.6,
+                                      "disengaged": False, "evidence": ["Hi"]}}
         else:
             data = {"episode_summary": "We talked.", "self_description": "I am Navi.",
                     "traits": ["kind"]}

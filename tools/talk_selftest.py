@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from talk.config import Config  # noqa: E402
 from talk.fake import FakeLLM  # noqa: E402
 from talk.growth import STAGES, Growth  # noqa: E402
-from talk.llm import Reflection  # noqa: E402
+from talk.llm import NaviStimulus, Reflection  # noqa: E402
 from talk.memory import Memory  # noqa: E402
 from talk.navi import TalkNavi  # noqa: E402
 
@@ -156,7 +156,10 @@ def test_navi(tmp: str) -> None:
 
     # 無効な振り返りでも落ちない
     r = Reflection(facts=[], corrections=[], good_expressions=[], taught_expressions=[],
-                   navi_traits=[], estimated_level="unknown", user_sentiment=5.0, new_topic=False)
+                   navi_traits=[], estimated_level="unknown", user_sentiment=5.0, new_topic=False,
+                   navi_stimulus=NaviStimulus(joy=0, evaluation=0, meta=0, social_pressure=0,
+                                              noise=0, confidence=0.5, disengaged=False,
+                                              evidence=[]))
     navi2.apply_reflection("m1", r)
     check("範囲外の感情値を丸める", -1.0 <= navi2.mood.valence <= 1.0)
 
@@ -178,12 +181,13 @@ def test_server(tmp: str) -> None:
     from talk.server import create_app
 
     navi = TalkNavi(Config.load(tmp), llm=FakeLLM())
-    client = TestClient(create_app(navi))
+    client = TestClient(create_app(navi, trusted_hosts=["testserver"]))
     r = client.get("/")
     check("画面が返る", r.status_code == 200 and "Navi English Talk" in r.text)
-    check("静的ファイル", client.get("/static/app.js").status_code == 200)
+    check("静的ファイル", all(client.get(p).status_code == 200 for p in
+          ("/assets/chat.js", "/assets/common.js", "/growth.html", "/settings.html")))
     st = client.get("/api/state").json()
-    check("状態 API", "status" in st and "messages" in st)
+    check("状態 API(成長状況は含めない)", "messages" in st and "status" not in st and "name" in st)
     with client.stream("POST", "/api/chat", json={"text": "my name is Ann", "source": "voice"}) as resp:
         body = "".join(resp.iter_text())
     evs = [json.loads(line[6:]) for line in body.splitlines() if line.startswith("data: ")]
@@ -250,6 +254,110 @@ def test_cli(tmp: str) -> None:
             os.environ.pop(k, None)
 
 
+
+def test_abc() -> None:
+    print("[abc core]")
+    from talk.abc_core import ABCCore, Observation
+
+    c = ABCCore()
+    a = c.step(Observation(channels={"B": (1.0, None, 1.0)}))
+    check("t=0 は観測で初期化", a["v"]["B"] == 1.0 and a["state"]["B"] == "Normal")
+    a = c.step(Observation(channels={"B": (2.0, None, 1.0)}))
+    check("Runaway 即時発火 (v>=1.6 ∧ Δ>=1.0)", a["state"]["B"] == "Runaway", str(a["v"]))
+    check("RuinScore は R1 以上", a["r_explain"]["r_cont"] >= 4.0, str(a["r_explain"]))
+    c.step(Observation(channels={"B": (0.4, None, 1.0)}))
+    a = c.step(Observation(channels={"B": (0.4, None, 1.0)}))
+    check("解除は 2 フレーム連続の v<=1.3", a["state"]["B"] == "Normal", str(a["state"]))
+
+    c = ABCCore()
+    a = c.step(Observation(channels={"A": (1.0, None, 1.0)}, w_zero_int=3.0))
+    check("Zero 発火 (w_zero>=3.0)", a["state"]["A"] == "Zero")
+    check("Zero-Guard で R1 以上", a["ruin"]["A"] >= 3.0 and a["r_explain"]["r_level"] in ("R1", "R2", "R3"))
+    c.step(Observation(channels={"A": (1.6, None, 1.0)}))
+    c.step(Observation(channels={"A": (1.9, None, 1.0)}))
+    for _ in range(3):
+        a = c.step(Observation(channels={"A": (2.0, None, 1.0)}))
+    check("Zero 解除 (w<=1.5 が 2 フレーム ∧ EMA 上昇)", a["state"]["A"] != "Zero", str(a["state"]))
+
+    c = ABCCore()
+    a = c.step(Observation(channels={"A": (1.0, None, 0.2)}))
+    check("確信度 0.3 未満は欠測扱い", a["fusion"]["A"]["obs"] is None)
+
+    c = ABCCore()
+    c.step(Observation())
+    a = c.step(Observation(ef={"E2": (2.0, 2.0, 1.0, "Runaway")}))
+    check("E2 の社会圧は B と C を押し上げる", a["v"]["B"] > 1.0 and a["v"]["C"] > 1.0, str(a["v"]))
+    check("外的 RuinScore (Spike×Runaway で R2 以上)", a["ruin"]["E2"] >= 5.0)
+
+    c1, c2 = ABCCore(), ABCCore()
+    seq = [Observation(channels={"A": (x, None, 0.8), "B": (2 - x, None, 0.8)}) for x in (0.2, 1.9, 0.5, 1.7, 1.0)]
+    r1 = [c1.step(o)["r_explain"]["r_cont"] for o in seq]
+    c2.load(__import__("json").loads(__import__("json").dumps(ABCCore().to_dict())))
+    r2 = [c2.step(o)["r_explain"]["r_cont"] for o in seq]
+    check("決定的(同じ観測列 → 同じ結果)", r1 == r2)
+
+
+def test_profile(tmp: str) -> None:
+    print("[profile / persona]")
+    from talk.persona import Profile
+
+    p = Profile.from_dict({"name": "Rock", "formality": "nope", "personality":
+                           {"a": 9, "social": 0, "c_weights": [1, 1, 0, 0], "notes": "brave"}})
+    check("値域に丸める", p.personality.a == 2.0 and p.personality.social == 1.0)
+    check("不正な選択肢は既定値", p.formality == "friendly")
+    check("C の比率は正規化", p.personality.c_weights == [0.5, 0.5, 0.0, 0.0])
+    sp = p.style_prompt()
+    check("性格がプロンプトに入る", "spontaneous" in sp and "brave" in sp, sp)
+
+    navi = TalkNavi(Config.load(tmp), llm=FakeLLM())
+    navi.set_profile({"name": "Rock", "catchphrases": "Let's go!", "personality": {"b": 1.8, "b_inner": 0.9}})
+    sysb = navi.system_blocks()
+    check("名前と口癖が反映", "You are Rock" in sysb[0]["text"] and "Let's go!" in sysb[0]["text"])
+    check("性格の基準値が Core に渡る", navi.abc.p.v_neutral["B"] == 1.8)
+    list(navi.chat("That is wrong and stupid!"))
+    check("振り返りで内面が 1 フレーム進む", wait_for(lambda: navi.abc.t == 1))
+    check("内面状態がプロンプトに入る", wait_for(lambda: "# Your inner state" in navi.state_prompt()))
+    st = navi.status()
+    check("成長画面に ABC の要約", st["abc"] and len(st["abc"]["channels"]) == 3 and st["abc_hist"])
+    navi.set_profile({"abc_enabled": False})
+    check("ABC をオフにするとプロンプトから外れる", "# Your inner state" not in navi.state_prompt())
+    navi2 = TalkNavi(Config.load(tmp), llm=FakeLLM())
+    check("設定と内面は再起動後も残る", navi2.abc.t == 1 and navi2.profile.abc_enabled is False)
+    navi2.reset_inner_state()
+    check("内面のリセット", navi2.abc.t == 0 and not navi2.abc_hist)
+
+
+def test_security(tmp: str) -> None:
+    print("[server security / pages]")
+    try:
+        from fastapi.testclient import TestClient
+    except Exception as exc:
+        print(f"  skip ({exc})")
+        return
+    from talk.server import create_app
+
+    navi = TalkNavi(Config.load(tmp), llm=FakeLLM())
+    client = TestClient(create_app(navi), base_url="http://127.0.0.1:8765")
+    check("localhost は通る", client.get("/api/health").status_code == 200)
+    bad = TestClient(create_app(navi), base_url="http://evil.example")
+    check("知らない Host は拒否 (DNS リバインディング対策)", bad.get("/api/health").status_code == 400)
+    origin = "https://ksan260307.github.io"
+    r = client.options("/api/chat", headers={"Origin": origin, "Access-Control-Request-Method": "POST",
+                                             "Access-Control-Request-Headers": "content-type",
+                                             "Access-Control-Request-Private-Network": "true"})
+    check("Pages からの CORS を許可", r.headers.get("access-control-allow-origin") == origin, str(r.headers))
+    check("Private Network Access を許可", r.headers.get("access-control-allow-private-network") == "true")
+    r = client.options("/api/chat", headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "POST"})
+    check("他のオリジンは許可しない", r.headers.get("access-control-allow-origin") is None)
+    r = client.post("/api/chat", content="text=hi", headers={"Content-Type": "text/plain"})
+    check("JSON 以外の本文は拒否 (CSRF 対策)", r.status_code == 422)
+    r = client.put("/api/profile", json={"name": "Navi2"})
+    check("設定 API", r.status_code == 200 and r.json()["effective_name"] == "Navi2")
+    r = client.get("/api/growth").json()
+    check("成長 API", "stage" in r and "abc" in r)
+    check("リセット API", client.post("/api/abc/reset").status_code == 200)
+
+
 def main() -> None:
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -262,6 +370,9 @@ def main() -> None:
         test_navi(os.path.join(tmp, "a"))
         test_server(os.path.join(tmp, "b"))
         test_cli(os.path.join(tmp, "c"))
+        test_abc()
+        test_profile(os.path.join(tmp, "d"))
+        test_security(os.path.join(tmp, "e"))
     finally:
         time.sleep(0.2)
         shutil.rmtree(tmp, ignore_errors=True)

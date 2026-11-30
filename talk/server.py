@@ -1,15 +1,24 @@
-"""ローカル Web サーバ。ブラウザの画面からマイクで話しかける。
+"""ローカル Web サーバ。
 
-  GET  /                     画面
-  GET  /api/state            段階・記憶・直近の会話
+画面 (talk/web/) はこのサーバからも、GitHub Pages からも配信できる。
+Pages から開いた場合は、画面がこの PC のサーバ (http://127.0.0.1:8765) に接続する。
+
+  GET  /                     会話画面        /growth.html 成長画面   /settings.html 設定画面
+  GET  /api/health           接続確認
+  GET  /api/state            会話画面用(名前・直近の会話)
   POST /api/chat             {"text", "source"} → 返事を SSE で少しずつ返す
   POST /api/feedback         {"id", "positive"}
   POST /api/translate        {"id"} → {"ja"}
+  GET  /api/growth           成長画面用(段階・記憶・ABC の内面状態)
+  GET  /api/profile          プロフィール・しゃべり方・性格
+  PUT  /api/profile          保存
+  POST /api/abc/reset        内面状態を性格の基準値に戻す
   POST /api/sleep            いま記憶を整理させる
   GET  /api/events           裏で起きたこと(添削・成長・自発発話)を SSE で受け取る
   GET  /api/diary            日記(journal.jsonl)の末尾
 
-音声認識・読み上げはブラウザ (Web Speech API) が行う。Chrome / Edge 推奨。
+安全のため、別オリジンからの接続は allowed_origins に書いたものだけ許可し、
+Host ヘッダは 127.0.0.1 / localhost のみ受け付ける(DNS リバインディング対策)。
 """
 
 from __future__ import annotations
@@ -18,16 +27,18 @@ import asyncio
 import json
 import os
 import queue
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .navi import TalkNavi
+from .navi import TalkNavi, _describe_error
 
-STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 
 
 class ChatIn(BaseModel):
@@ -48,20 +59,38 @@ def _sse(event: Dict[str, Any]) -> str:
     return "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
 
 
-def create_app(navi: TalkNavi) -> FastAPI:
+def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None) -> FastAPI:
+    cfg = navi.cfg
     app = FastAPI(title="Navi English Talk")
-    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
-    @app.get("/")
-    def index() -> FileResponse:
-        return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+    app.add_middleware(CORSMiddleware, allow_origins=list(cfg.allowed_origins),
+                       allow_methods=["GET", "POST", "PUT"], allow_headers=["Content-Type"])
+
+    @app.middleware("http")
+    async def private_network(request: Request, call_next):
+        """公開サイト (Pages) → localhost の接続に Chrome が求める許可ヘッダ。"""
+        response = await call_next(request)
+        if request.headers.get("access-control-request-private-network") == "true":
+            origin = request.headers.get("origin", "")
+            if origin in cfg.allowed_origins:
+                response.headers["Access-Control-Allow-Private-Network"] = "true"
+        return response
+
+    if trusted_hosts is None:
+        trusted_hosts = ["*"] if cfg.host in ("0.0.0.0", "::") else ["127.0.0.1", "localhost"]
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=trusted_hosts)
+
+    # ------------------------------------------------------------------
+    @app.get("/api/health")
+    def health() -> Dict[str, Any]:
+        return {"ok": True, "name": navi.name, "app": "navi-english-talk"}
 
     @app.get("/api/state")
     def state() -> Dict[str, Any]:
         return {
-            "status": navi.status(),
+            "name": navi.name,
             "messages": navi.recent_messages(40),
-            "speech": {"lang": navi.cfg.speech_lang, "rate": navi.cfg.voice_rate},
+            "speech": {"lang": cfg.speech_lang, "rate": cfg.voice_rate},
         }
 
     @app.post("/api/chat")
@@ -93,9 +122,31 @@ def create_app(navi: TalkNavi) -> FastAPI:
         except KeyError:
             raise HTTPException(404, "message not found")
         except Exception as exc:
-            from .navi import _describe_error
-
             raise HTTPException(502, _describe_error(exc))
+
+    @app.get("/api/growth")
+    def growth() -> Dict[str, Any]:
+        return navi.status()
+
+    @app.get("/api/profile")
+    def get_profile() -> Dict[str, Any]:
+        return {"profile": navi.profile.to_dict(), "effective_name": navi.name,
+                "learned_name": navi.memory.get("navi", "name")}
+
+    @app.put("/api/profile")
+    async def put_profile(request: Request) -> Dict[str, Any]:
+        try:
+            data = await request.json()
+        except Exception:
+            raise HTTPException(400, "invalid json")
+        if not isinstance(data, dict):
+            raise HTTPException(400, "invalid profile")
+        return {"profile": navi.set_profile(data), "effective_name": navi.name}
+
+    @app.post("/api/abc/reset")
+    def abc_reset() -> Dict[str, Any]:
+        navi.reset_inner_state()
+        return {"ok": True}
 
     @app.post("/api/sleep")
     def sleep() -> Dict[str, Any]:
@@ -125,4 +176,6 @@ def create_app(navi: TalkNavi) -> FastAPI:
         return StreamingResponse(gen(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache"})
 
+    # 画面(API より後にマウントする)
+    app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
     return app

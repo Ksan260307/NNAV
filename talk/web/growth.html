@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ナビの成長</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="page">
+  <header class="top">
+    <a class="icon-btn" href="index.html">← 会話</a>
+    <div class="who"><strong id="naviName">Navi</strong><span class="sub">の成長</span></div>
+    <nav class="nav"><a class="icon-btn" href="settings.html">設定</a></nav>
+  </header>
+  <div class="conn" id="conn" hidden></div>
+
+  <main class="content">
+    <section class="card">
+      <div class="stage-head">
+        <span class="badge big" id="stageBadge">Lv.0 EGG</span>
+        <div>
+          <div class="stage-name" id="stageName">起動直後</div>
+          <div class="muted" id="stageNote"></div>
+        </div>
+      </div>
+      <div class="progress" title="次の段階まで"><div class="bar" id="progressBar"></div></div>
+      <p class="muted small" id="nextStage"></p>
+      <ol class="ladder" id="ladder"></ol>
+    </section>
+
+    <section class="tiles">
+      <div class="tile"><span class="k">会話</span><span class="v" id="statTurns">0</span></div>
+      <div class="tile"><span class="k">覚えたこと</span><span class="v" id="statMemory">0</span></div>
+      <div class="tile"><span class="k">親密度</span><span class="v" id="statBond">0</span></div>
+      <div class="tile"><span class="k">気分</span><span class="v" id="statMood">-</span></div>
+      <div class="tile"><span class="k">あなたの英語</span><span class="v" id="statLevel">-</span></div>
+    </section>
+
+    <section class="card">
+      <h2>内面の状態 <span class="muted small">ABC モデル Core v3.2.2</span></h2>
+      <p class="muted small" id="abcOff" hidden>ABC モデルは設定でオフになっています。</p>
+      <div id="abcBody">
+        <div class="channels" id="channels"></div>
+        <div class="stability">
+          <div class="tile"><span class="k">安定度 (RuinScore)</span><span class="v" id="rLevel">-</span><span class="muted small" id="rCont"></span></div>
+          <div class="ef-list" id="efList"></div>
+        </div>
+        <p class="muted small" id="abcMeta"></p>
+        <h3>推移 <span class="muted small">(会話ごと・v の値 0〜2)</span></h3>
+        <div class="chart-wrap">
+          <div class="legend" id="legend"></div>
+          <div class="chart" id="chart"></div>
+          <div class="tooltip" id="tooltip" hidden></div>
+        </div>
+        <details class="table-view"><summary>表で見る</summary><div id="trendTable"></div></details>
+        <h3>最後の会話がナビにどう響いたか</h3>
+        <ul class="quotes" id="evidence"></ul>
+        <button class="wide-btn" id="resetAbc" type="button">内面を性格の基準値に戻す</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>ナビの自己像</h2>
+      <p id="selfDesc">まだ何者でもない。</p>
+      <ul class="chips" id="traits"></ul>
+    </section>
+
+    <section class="card two-col">
+      <div>
+        <h2>ナビが覚えていること</h2>
+        <ul class="facts" id="facts"></ul>
+      </div>
+      <div>
+        <h2>思い出</h2>
+        <ul class="episodes" id="episodes"></ul>
+        <button class="wide-btn" id="sleepBtn" type="button">いま眠らせる(記憶を整理)</button>
+      </div>
+    </section>
+
+    <section class="card two-col">
+      <div>
+        <h2>あなたのよくあるミス</h2>
+        <ul class="mistakes" id="mistakes"></ul>
+      </div>
+      <div>
+        <h2>教わった表現</h2>
+        <ul class="chips" id="taught"></ul>
+        <h2>上手に使えた表現</h2>
+        <ul class="chips" id="expressions"></ul>
+      </div>
+    </section>
+  </main>
+</div>
+<div class="toast" id="toast" hidden></div>
+<script src="assets/common.js"></script>
+<script src="assets/growth.js"></script>
+</body>
+</html>
