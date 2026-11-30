@@ -52,6 +52,8 @@ class Config:
     port: int = 8765
     # GitHub Pages など別オリジンの画面から、このサーバへ接続を許可するオリジン
     allowed_origins: list = field(default_factory=lambda: ["https://ksan260307.github.io"])
+    # スマホをコントローラーにする(同じ Wi-Fi に公開する)。起動時の --remote でも有効になる
+    remote_enabled: bool = False
 
     # ------------------------------------------------------------------
     @property

@@ -76,6 +76,14 @@ const tts = {
     if (this.available()) speechSynthesis.cancel();
     if (this.onState) this.onState("");
   },
+  /** スマホのブラウザは、タップの中で一度話させないと後から読み上げられない。 */
+  unlock() {
+    if (this.unlocked || !this.available()) return;
+    this.unlocked = true;
+    const u = new SpeechSynthesisUtterance(" ");
+    u.volume = 0;
+    speechSynthesis.speak(u);
+  },
   /** 読み終わったら(読んでいなければすぐ)呼ぶ */
   whenIdle(f) { if (this.pending === 0) f(); else this.onIdle = f; },
 };

@@ -4,6 +4,7 @@
     python talk_main.py --mock          # Claude を呼ばずに画面だけ試す
     python talk_main.py --port 9000     # ポートを変える
     python talk_main.py --data-dir me2  # 別の個体を育てる
+    python talk_main.py --remote        # スマホをコントローラーにする(同じ Wi-Fi に公開)
 """
 
 from __future__ import annotations
@@ -62,6 +63,8 @@ def main() -> None:
                     help="cli = サブスクリプション(Claude Code CLI) / api = API キー")
     ap.add_argument("--no-daemon", action="store_true", help="睡眠・自発発話を無効化")
     ap.add_argument("--no-browser", action="store_true", help="ブラウザを自動で開かない")
+    ap.add_argument("--remote", action="store_true",
+                    help="スマホをコントローラーにする(同じ Wi-Fi の端末から QR コードで接続)")
     args = ap.parse_args()
 
     for stream in (sys.stdout, sys.stderr):
@@ -80,6 +83,11 @@ def main() -> None:
     if args.backend:
         cfg.backend = args.backend
     cfg.save()
+    if args.remote:                 # その回だけ有効(常に使うなら config.json の remote_enabled)
+        cfg.remote_enabled = True
+    bind_host = cfg.host
+    if cfg.remote_enabled and cfg.host in ("127.0.0.1", "localhost") and not args.host:
+        bind_host = "0.0.0.0"       # スマホから届くように LAN にも公開する
 
     import uvicorn
 
@@ -101,10 +109,17 @@ def main() -> None:
     url = f"http://{cfg.host}:{cfg.port}/"
     st = navi.status()
     print(f"[System] {st['name']} / 段階 {st['stage']['code']} / {st['turns']} ターン / {url}")
+    if cfg.remote_enabled:
+        from talk.remote import lan_addresses
+
+        addrs = ", ".join(lan_addresses()) or "(LAN のアドレスが見つかりません)"
+        print(f"[System] スマホのコントローラー: 有効 (この PC の LAN アドレス: {addrs})\n"
+              "         会話画面の 📱 ボタンで QR コードを出し、同じ Wi-Fi のスマホで読み取ってください。\n"
+              "         Windows のファイアウォールの確認が出たら「プライベート ネットワーク」を許可してください。")
     if not args.no_browser:
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
     try:
-        uvicorn.run(create_app(navi), host=cfg.host, port=cfg.port, log_level="warning")
+        uvicorn.run(create_app(navi), host=bind_host, port=cfg.port, log_level="warning")
     finally:
         navi.save()
 

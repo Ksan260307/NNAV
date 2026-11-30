@@ -361,6 +361,80 @@ def test_security(tmp: str) -> None:
     check("リセット API", client.post("/api/abc/reset").status_code == 200)
 
 
+def test_remote(tmp: str) -> None:
+    print("[remote controller]")
+    try:
+        from fastapi.testclient import TestClient
+    except Exception as exc:
+        print(f"  skip ({exc})")
+        return
+    from talk.remote import COOKIE, qr_svg
+    from talk.server import create_app
+
+    # --remote なし: 情報だけ返し、QR は作らない
+    navi0 = TalkNavi(Config.load(os.path.join(tmp, "off")), llm=FakeLLM())
+    pc0 = TestClient(create_app(navi0), base_url="http://127.0.0.1:8765")
+    check("remote 無効: 案内だけ返す", pc0.get("/api/remote/info").json() == {"enabled": False})
+    check("remote 無効: health に remote=false", pc0.get("/api/health").json()["remote"] is False)
+
+    cfg = Config.load(os.path.join(tmp, "on"))
+    cfg.remote_enabled = True
+    navi = TalkNavi(cfg, llm=FakeLLM())
+    app = create_app(navi)
+    hub = app.state.remote
+    pc = TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50001))
+    phone = TestClient(app, base_url="http://192.168.1.20:8765", client=("192.168.1.30", 50002),
+                       follow_redirects=False)
+    info = pc.get("/api/remote/info").json()
+    check("PC: QR と接続先", info["enabled"] and "<svg" in qr_svg("x")
+          and (not info["urls"] or ("<svg" in info["qr"] and "/r/" in info["urls"][0])))
+    check("PC: 知らない Host は拒否", TestClient(app, base_url="http://evil.example",
+          client=("127.0.0.1", 50003)).get("/api/health").status_code == 400)
+    check("PC: 今までの API も使える", pc.get("/api/state").status_code == 200)
+
+    check("スマホ: 合言葉なしでは API を開けない", phone.get("/api/remote/state").status_code == 401)
+    check("スマホ: 会話 API は開けない", phone.get("/api/state").status_code == 403
+          and phone.post("/api/chat", json={"text": "hi"}).status_code == 403)
+    check("スマホ: PC 専用 API は開けない", phone.get("/api/remote/info").status_code == 403)
+    check("スマホ: 画面は開ける", phone.get("/remote.html").status_code == 200
+          and phone.get("/assets/remote.js").status_code == 200)
+    check("スマホ: / はコントローラーへ", phone.get("/").headers.get("location") == "/remote.html")
+    check("スマホ: 違う合言葉は拒否", phone.get("/r/wrong-token-123456").status_code == 403)
+    r = phone.get("/r/" + hub.token)
+    check("スマホ: QR で Cookie を受け取る", r.status_code == 303 and COOKIE in r.cookies)
+    phone.cookies.set(COOKIE, hub.token)
+    st = phone.get("/api/remote/state")
+    check("スマホ: 状態を読める", st.status_code == 200 and "messages" in st.json()
+          and st.json()["mic"]["pc_online"] is False)
+
+    q = navi.bus.subscribe()
+    hub.attach("pc", +1)              # 会話画面のイベント接続が開いた(SSE は無限に続くので直接呼ぶ)
+    hub.attach("phone", +1)
+    pc.post("/api/remote/pc", json={"conv": False, "listening": False})
+    check("会話画面が開いているとスマホに伝わる", phone.get("/api/remote/state").json()["mic"]["pc_online"])
+    phone.post("/api/remote/mic", json={"on": True})
+    phone.post("/api/remote/hello", json={"speaker": True})
+    r = pc.post("/api/remote/pc", json={"conv": True, "listening": True}).json()
+    check("PC にスマホが声を出すと伝わる", r["phone_speaker"] is True)
+    list(navi.chat("I like tennis", "voice"))
+    phone.post("/api/remote/spoken", json={"id": "x1"})
+    phone.post("/api/remote/bye")
+    types = [e["type"] for e in _drain(q)]
+    check("スマホのボタンが PC に届く", "remote_mic" in types, str(types))
+    check("会話がスマホに流れる", all(t in types for t in ("chat_user", "chat_delta", "chat_done")), str(types))
+    check("読み終わりが PC に届く", "phone_spoken" in types and "phone_state" in types, str(types))
+    check("画面を閉じたら PC が読み上げに戻る", hub.phone_state()["phone_speaker"] is False)
+    hub.attach("pc", -1)
+    check("会話画面を閉じたらマイクも止まった扱い", hub.pc_state() == {
+        "conv": False, "listening": False, "busy": False, "pc_online": False})
+    navi.bus.unsubscribe(q)
+
+    old = hub.token
+    pc.post("/api/remote/reissue")
+    check("QR を作り直すと古いスマホは使えない", hub.token != old
+          and phone.get("/api/remote/state").status_code == 401)
+
+
 def main() -> None:
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -376,6 +450,7 @@ def main() -> None:
         test_abc()
         test_profile(os.path.join(tmp, "d"))
         test_security(os.path.join(tmp, "e"))
+        test_remote(os.path.join(tmp, "f"))
     finally:
         time.sleep(0.2)
         shutil.rmtree(tmp, ignore_errors=True)

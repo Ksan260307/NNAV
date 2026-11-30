@@ -16,6 +16,15 @@ const state = {
   msgEls: new Map(),    // id -> element
 };
 
+// スマホのコントローラー(remote.html)。つながっている間、ナビの声はスマホから出す
+const remote = {
+  enabled: false,       // サーバが --remote で起動している
+  phoneSpeaker: false,  // スマホが声を出している(この PC は読み上げない)
+  wait: null,           // スマホが読み終えるのを待っている { id, timer, then }
+  lastReport: "",
+};
+const pcSpeaks = () => !remote.phoneSpeaker;
+
 // ---------------------------------------------------------------------------
 // 表示
 // ---------------------------------------------------------------------------
@@ -218,21 +227,29 @@ function updateMic() {
   b.classList.toggle("active", state.convMode && state.listening);
   b.classList.toggle("paused", state.convMode && !state.listening);
   b.title = state.convMode ? "会話モードを終了" : "話しかける";
+  reportPc();
 }
 
-$("micBtn").addEventListener("click", () => {
-  if (state.convMode) {
+/** 会話モード(マイク)の ON/OFF。PC のボタンとスマホのボタンの両方から呼ぶ。 */
+function setConvMode(on) {
+  if (!rec) { reportPc(); return; }
+  if (!on) {
     state.convMode = false;
+    cancelWait();
     if (state.listening) rec.abort();
     updateMic();
     return;
   }
+  if (state.convMode && (state.listening || state.busy)) { reportPc(); return; }
   state.convMode = true;
   state.emptyRounds = 0;
+  cancelWait();
   tts.cancel();               // ナビが話している途中でも割り込める
   updateMic();
   listen();
-});
+}
+
+$("micBtn").addEventListener("click", () => setConvMode(!state.convMode));
 
 // ---------------------------------------------------------------------------
 // 送信と受信
@@ -254,7 +271,10 @@ async function send(text, source) {
   const userEl = addMessage({ role: "user", text });
   let naviEl = null;
   let bubble = null;
+  let replyId = null;
+  let replyLen = 0;
   setAvatar("thinking");
+  reportPc();
 
   try {
     const r = await fetch(api("/api/chat"), {
@@ -285,14 +305,16 @@ async function send(text, source) {
               bubble.classList.add("typing");
             }
             bubble.textContent += ev.text;
-            tts.feed(ev.text);
+            if (pcSpeaks()) tts.feed(ev.text);
             scrollDown();
           } else if (ev.type === "done") {
             if (!naviEl) naviEl = addMessage({ role: "assistant", text: ev.text });
             naviEl.querySelector(".bubble").classList.remove("typing");
             naviEl.querySelector(".bubble").textContent = ev.text;
             setMsgId(naviEl, ev.id);
-            tts.flush();
+            replyId = ev.id;
+            replyLen = ev.text.length;
+            if (pcSpeaks()) tts.flush();
             if (store.get("autoTr", false)) toggleTranslation(naviEl);
           } else if (ev.type === "error") {
             errorBubble(ev.message);
@@ -308,8 +330,12 @@ async function send(text, source) {
     state.busy = false;
     $("sendBtn").disabled = false;
     if (!tts.pending) setAvatar("");
+    reportPc();
     // 会話モードなら、ナビが話し終えてから次を聞き取る(自分の声を拾わないため)
-    if (state.convMode) tts.whenIdle(() => setTimeout(listen, 200));
+    if (state.convMode) {
+      if (remote.phoneSpeaker && replyId) waitPhone(replyId, replyLen, () => setTimeout(listen, 300));
+      else tts.whenIdle(() => setTimeout(listen, 200));
+    }
   }
 }
 
@@ -323,15 +349,18 @@ $("textForm").addEventListener("submit", (e) => {
 });
 
 function connectEvents() {
-  const es = new EventSource(api("/api/events"));
+  const es = new EventSource(api("/api/events?role=chat"));
   es.onmessage = (m) => {
     const ev = JSON.parse(m.data);
     switch (ev.type) {
       case "reflection": showReflection(ev); break;
       case "proactive":
         addMessage({ id: ev.id, role: "assistant", text: ev.text, proactive: true });
-        if (!state.busy) tts.say(ev.text);
+        if (!state.busy && pcSpeaks()) tts.say(ev.text);
         break;
+      case "remote_mic": setConvMode(ev.on); break;
+      case "phone_state": setPhoneSpeaker(ev.phone_speaker); break;
+      case "phone_spoken": if (remote.wait && remote.wait.id === ev.id) finishWait(); break;
       case "profile": $("naviName").textContent = ev.name; break;
       case "notice": if (/失敗|エラー|error/i.test(ev.message)) toast(ev.message, 5000); break;
       default: break;     // 成長・内面の通知は成長画面で見る
@@ -339,12 +368,94 @@ function connectEvents() {
   };
 }
 
+// ---------------------------------------------------------------------------
+// スマホのコントローラー
+// ---------------------------------------------------------------------------
+/** この画面のマイク状態をサーバへ(スマホのボタン表示に使う)。変化したときだけ。 */
+function reportPc(force = false) {
+  if (!remote.enabled) return;
+  const body = { conv: state.convMode, listening: state.listening, busy: state.busy };
+  const key = JSON.stringify(body);
+  if (!force && key === remote.lastReport) return;
+  remote.lastReport = key;
+  sendJSON("POST", "/api/remote/pc", body)
+    .then((j) => setPhoneSpeaker(j.phone_speaker))
+    .catch(() => { remote.lastReport = ""; });
+}
+
+function setPhoneSpeaker(on) {
+  on = !!on;
+  if (on === remote.phoneSpeaker) return;
+  remote.phoneSpeaker = on;
+  $("remoteBtn").classList.toggle("on", on);
+  $("remoteBtn").title = on ? "スマホとつながっています(ナビの声はスマホから)" : "スマホをコントローラーにする(QR コード)";
+  if (on) {                          // 声はスマホに任せる
+    const resume = state.convMode && !state.busy && !state.listening && tts.pending > 0;
+    tts.cancel();                    // 読み終わり待ちの聞き取りも消えるので、必要なら再開する
+    if (resume) setTimeout(listen, 300);
+  } else if (remote.wait) {
+    finishWait();                    // スマホが離れたら待たずに聞き取りへ
+  }
+}
+
+/** スマホが返事を読み終えるまで聞き取りを待つ(PC のマイクがスマホの声を拾わないように)。 */
+function waitPhone(id, len, then) {
+  cancelWait();
+  const ms = Math.min(60000, 4000 + len * 85);   // 知らせが来なくても、読み終わる頃には再開
+  remote.wait = { id, then, timer: setTimeout(finishWait, ms) };
+}
+function finishWait() {
+  const w = remote.wait;
+  if (!w) return;
+  clearTimeout(w.timer);
+  remote.wait = null;
+  w.then();
+}
+function cancelWait() {
+  if (remote.wait) clearTimeout(remote.wait.timer);
+  remote.wait = null;
+}
+
+async function openRemoteDialog() {
+  const dlg = $("remoteDlg");
+  try {
+    showRemoteInfo(await getJSON("/api/remote/info"));
+  } catch (e) {
+    toast("サーバに接続できません: " + e.message);
+    return;
+  }
+  dlg.showModal();
+}
+
+function showRemoteInfo(info) {
+  $("remoteOn").hidden = !info.enabled;
+  $("remoteOff").hidden = !!info.enabled;
+  $("qrReissue").hidden = !info.enabled;
+  if (!info.enabled) return;
+  const urls = info.urls || [];
+  // サーバが自分で作った SVG(QR コード)。文字列から組み立てたものではない
+  $("qrBox").innerHTML = info.qr || "";
+  $("qrUrl").textContent = urls[0] || "この PC の LAN アドレスが見つかりません。Wi-Fi につながっているか確認してください。";
+  $("qrMore").hidden = urls.length < 2;
+  $("qrOthers").replaceChildren(...urls.slice(1).map((u) => el("div", "qr-url", u)));
+}
+
+$("remoteBtn").addEventListener("click", openRemoteDialog);
+$("remoteClose").addEventListener("click", () => $("remoteDlg").close());
+$("qrReissue").addEventListener("click", async () => {
+  if (!confirm("QR コードを作り直すと、いま接続しているスマホは使えなくなります。作り直しますか?")) return;
+  try { showRemoteInfo(await sendJSON("POST", "/api/remote/reissue")); toast("新しい QR コードを作りました"); }
+  catch (e) { toast("失敗しました: " + e.message); }
+});
+
 async function init() {
   tts.init();
   updateTtsQuick();
   setupRecognition();
   const ok = await checkServer();
   if (!ok) return;
+  remote.enabled = !!ok.remote;
+  if (remote.enabled) reportPc(true);
   try {
     const j = await getJSON("/api/state");
     $("naviName").textContent = j.name;

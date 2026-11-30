@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1420">
+<title>Navi コントローラー</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body class="remote-body">
+<div class="remote">
+  <header class="r-top">
+    <div class="avatar" id="avatar" aria-hidden="true"><span class="eye"></span><span class="eye"></span></div>
+    <div class="who"><strong id="naviName">Navi</strong><span class="r-status" id="status">接続中…</span></div>
+    <button class="icon-btn" id="speakerBtn" type="button" aria-pressed="true">🔊 声</button>
+  </header>
+
+  <div class="r-banner" id="banner" hidden></div>
+
+  <main class="r-chat" id="chat" aria-live="polite"></main>
+
+  <button class="r-mic" id="micBtn" type="button" aria-pressed="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg>
+    <span class="r-label" id="micLabel">タップして話す</span>
+    <span class="r-sub" id="micSub">PC のマイクで聞き取ります</span>
+  </button>
+</div>
+<div class="toast" id="toast" hidden></div>
+<script src="assets/common.js"></script>
+<script src="assets/voice.js"></script>
+<script src="assets/remote.js"></script>
+</body>
+</html>
