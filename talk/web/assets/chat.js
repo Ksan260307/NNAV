@@ -664,6 +664,45 @@ async function send(text, source, alts = [], segments = [], extra = {}) {
 }
 
 // ---------------------------------------------------------------------------
+// ほかのアプリ(キャラクター API の「ナビ本人」)からの会話: 表示だけ。
+// 読み上げ・聞き取りは変えない(声はそのアプリが出す)
+// ---------------------------------------------------------------------------
+const apiChat = { el: null, id: null, last: 0 };
+
+function onApiChat(ev) {
+  switch (ev.type) {
+    case "chat_user":
+      if (Date.now() - apiChat.last > 5 * 60 * 1000) sysLine("🔌 ほかのアプリ(キャラクター API)からの会話です");
+      apiChat.last = Date.now();
+      setMsgId(addMessage({ role: "user", text: ev.text }), ev.id);
+      apiChat.el = null;
+      break;
+    case "chat_delta":
+      if (!apiChat.el || apiChat.id !== ev.id) {
+        apiChat.el = addMessage({ role: "assistant", text: "" });
+        apiChat.el.querySelector(".bubble").classList.add("typing");
+        apiChat.id = ev.id;
+      }
+      apiChat.el.querySelector(".bubble").textContent += ev.text;
+      scrollDown();
+      break;
+    case "chat_done": {
+      const w = apiChat.id === ev.id && apiChat.el ? apiChat.el : addMessage({ role: "assistant", text: ev.text });
+      w.querySelector(".bubble").classList.remove("typing");
+      w.querySelector(".bubble").textContent = ev.text;
+      setMsgId(w, ev.id);
+      apiChat.el = null;
+      break;
+    }
+    case "chat_error":
+      if (apiChat.el) apiChat.el.remove();
+      apiChat.el = null;
+      break;
+    default: break;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // スマホの入力欄から送られた会話を、この画面にも出す(読み上げ・添削も同じ)
 // ---------------------------------------------------------------------------
 const phoneChat = { el: null, id: null };
@@ -742,6 +781,7 @@ function connectEvents() {
       case "reflection": showReflection(ev); break;
       case "chat_user": case "chat_delta": case "chat_done": case "chat_error":
         if (ev.origin === "phone") onPhoneChat(ev);   // この画面から送った会話は send() が表示する
+        else if (ev.origin === "api") onApiChat(ev);
         break;
       case "proactive":
         addMessage({ id: ev.id, role: "assistant", text: ev.text, proactive: true });
@@ -754,6 +794,7 @@ function connectEvents() {
         $("naviName").textContent = ev.name;
         document.title = `${ev.name} — Navi English Talk`;
         if (ev.readings) tts.readings = ev.readings;
+        if (ev.voice) tts.setServerVoice(ev.voice);
         if (ev.summary && ev.reason !== "learned") sysLine(`設定が変わりました: ${ev.summary}`);
         break;
       case "notice": if (/失敗|エラー|error/i.test(ev.message)) toast(ev.message, 5000); break;
@@ -863,6 +904,19 @@ $("qrReissue").addEventListener("click", async () => {
   catch (e) { toast("失敗しました: " + e.message); }
 });
 
+// PC で作る声が使えなかった(モデルがない・PC が止まった)ときは、ブラウザの声で読んで知らせる
+tts.onNotice = (text, err) => {
+  sysLine(err && err.code === "not_downloaded" ? `${text} 設定画面の「声」でダウンロードできます。` : text);
+};
+let blockedShown = false;
+tts.onBlocked = () => {
+  if (blockedShown) return;
+  blockedShown = true;
+  sysLine("ナビの声を出すには、画面のどこかを一度クリックしてください(ブラウザの決まりで、最初に操作が必要です)。");
+};
+// 最初の操作で音の出口を開けておく(ナビから話しかけたときにも声が出るように)
+for (const t of ["pointerdown", "keydown"]) document.addEventListener(t, () => tts.unlock(), { once: true });
+
 async function init() {
   tts.init();
   updateTtsQuick();
@@ -879,6 +933,7 @@ async function init() {
     $("naviName").textContent = j.name;
     document.title = `${j.name} — Navi English Talk`;
     tts.readings = j.readings || [];
+    tts.setServerVoice(j.voice);             // PC で作る声(Kokoro / Piper)なら、PC に声を頼む
     state.speechLang = store.get("speechLang", "") || j.speech.lang || "en-US";   // 設定画面で選べる
     if (store.get("rate", null) === null) tts.rate = j.speech.rate || 1;
     for (const m of j.messages) addMessage(m);

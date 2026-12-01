@@ -6,3 +6,6 @@ qrcode>=7.4
 # speech recognition on the PC (the model is downloaded on first start)
 faster-whisper>=1.0
 numpy>=1.24          # audio clean-up before Whisper (talk/stt.py)
+# Navi's voice made on the PC (Kokoro / Piper; models are downloaded when you pick a voice)
+piper-tts>=1.8,<2    # includes espeak-ng (GPL-3.0)
+huggingface_hub>=0.21

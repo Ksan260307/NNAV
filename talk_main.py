@@ -67,6 +67,8 @@ def main() -> None:
                     help="聞き取り: whisper = PC 上の Whisper(正確) / chrome = Chrome の音声認識")
     ap.add_argument("--remote", action="store_true",
                     help="スマホをコントローラーにする(同じ Wi-Fi の端末から QR コードで接続)")
+    ap.add_argument("--api-lan", action="store_true",
+                    help="キャラクター会話 API (/v1) を同じ LAN の端末からも使えるようにする(API キーが必要)")
     args = ap.parse_args()
 
     for stream in (sys.stdout, sys.stderr):
@@ -89,9 +91,11 @@ def main() -> None:
     cfg.save()
     if args.remote:                 # その回だけ有効(常に使うなら config.json の remote_enabled)
         cfg.remote_enabled = True
+    if args.api_lan:                # その回だけ有効(常に使うなら config.json の api_lan)
+        cfg.api_lan = True
     bind_host = cfg.host
-    if cfg.remote_enabled and cfg.host in ("127.0.0.1", "localhost") and not args.host:
-        bind_host = "0.0.0.0"       # スマホから届くように LAN にも公開する
+    if (cfg.remote_enabled or cfg.api_lan) and cfg.host in ("127.0.0.1", "localhost") and not args.host:
+        bind_host = "0.0.0.0"       # スマホ・ほかの端末から届くように LAN にも公開する
 
     import uvicorn
 
@@ -122,6 +126,25 @@ def main() -> None:
     else:
         print("[System] 聞き取り: Chrome の音声認識")
 
+    studio = None
+    if cfg.tts_enabled:
+        from talk.tts import VoiceStudio
+
+        studio = VoiceStudio(cfg.tts_threads)
+        ok, why = studio.engine_ready()
+        voice = navi.profile.voice
+        if not ok:
+            print(f"[System] ナビの声: PC では作れません({why})。ブラウザの声で読み上げます。")
+        elif voice.engine == "browser":
+            print("[System] ナビの声: ブラウザの声(設定画面の「声」で、PC で作る声 163 種類から選べます)")
+        else:
+            missing = studio.needs(voice)
+            print(f"[System] ナビの声: {voice.summary()}" + (
+                f"(声のモデル {', '.join(missing)} がまだありません。設定画面の「声」でダウンロードしてください)"
+                if missing else ""))
+            if not missing:
+                studio.preload(voice)
+
     url = f"http://{cfg.host}:{cfg.port}/"
     st = navi.status()
     print(f"[System] {st['name']} / 段階 {st['stage']['code']} / {st['turns']} ターン / {url}")
@@ -132,10 +155,17 @@ def main() -> None:
         print(f"[System] スマホのコントローラー: 有効 (この PC の LAN アドレス: {addrs})\n"
               "         会話画面の 📱 ボタンで QR コードを出し、同じ Wi-Fi のスマホで読み取ってください。\n"
               "         Windows のファイアウォールの確認が出たら「プライベート ネットワーク」を許可してください。")
+    from talk.api import ApiKeys
+
+    n_keys = len(ApiKeys(cfg.file("api_keys.json")).keys)
+    api_where = "この PC と同じ LAN の端末からも" if cfg.api_lan else "この PC からだけ"
+    print(f"[System] キャラクター会話 API: {url}v1 ({api_where}使えます。API キー {n_keys} 個。"
+          "キーは設定画面の「API」で作れます)")
     if not args.no_browser:
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
     try:
-        uvicorn.run(create_app(navi, stt=stt), host=bind_host, port=cfg.port, log_level="warning")
+        uvicorn.run(create_app(navi, stt=stt, studio=studio), host=bind_host, port=cfg.port,
+                    log_level="warning")
     finally:
         navi.save()
 

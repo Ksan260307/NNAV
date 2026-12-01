@@ -21,8 +21,9 @@
 
   <nav class="toc" aria-label="目次">
     <a href="#sec-you">あなた</a><a href="#sec-navi">ナビ</a><a href="#sec-talk">しゃべり方</a>
-    <a href="#sec-topics">話題</a><a href="#sec-persona">性格</a><a href="#sec-preview">確認</a>
-    <a href="#sec-history">履歴</a><a href="#sec-hear">聞き取り</a><a href="#sec-voice">声</a><a href="#sec-conn">接続先</a>
+    <a href="#sec-topics">話題</a><a href="#sec-persona">性格</a><a href="#sec-voice">声</a>
+    <a href="#sec-preview">確認</a><a href="#sec-history">履歴</a><a href="#sec-hear">聞き取り</a><a href="#sec-api">API</a>
+    <a href="#sec-conn">接続先</a>
   </nav>
 
   <main class="content">
@@ -206,6 +207,98 @@
         <p class="warn-text small" id="bigChange" hidden>性格を大きく変えました。いまの気持ちも戻すと、新しい性格がすぐ返事に表れます。</p>
       </section>
 
+      <section class="card" id="sec-voice">
+        <h2>声</h2>
+        <p class="muted small">ナビの声を選びます。PC で作る声(Kokoro・Piper の 163 声)は、PC とスマホで同じ声になります。保存すると次の返事から変わり、履歴から戻せます。</p>
+        <div class="voice-now">
+          <span class="k">いまの声</span>
+          <strong id="voiceNowName">-</strong>
+          <span class="muted small" id="voiceNowDesc"></span>
+          <button type="button" class="chip-btn" id="voiceTry">▶ この設定で聞く</button>
+        </div>
+        <p class="warn-text small" id="voiceWarn" hidden></p>
+        <input type="hidden" id="voice_id" value="browser">
+
+        <h3>声を選ぶ</h3>
+        <div class="voice-filters" id="voiceFilters">
+          <select id="vfEngine" aria-label="エンジン">
+            <option value="">すべての声</option>
+            <option value="kokoro">Kokoro(高品質)</option>
+            <option value="piper">Piper(すぐ話せる)</option>
+          </select>
+          <select id="vfGender" aria-label="性別">
+            <option value="">男女とも</option>
+            <option value="F">女性</option>
+            <option value="M">男性</option>
+          </select>
+          <select id="vfAccent" aria-label="なまり"><option value="">どの地域の英語でも</option></select>
+          <select id="vfSort" aria-label="並べ方">
+            <option value="rec">おすすめ順</option>
+            <option value="clear">聞き取りやすい順</option>
+            <option value="high">高い声から</option>
+            <option value="low">低い声から</option>
+            <option value="slow">ゆっくり話す順</option>
+            <option value="fast">速く話す順</option>
+          </select>
+          <button type="button" class="chip-btn" id="vfRandom" title="いまの絞り込みの中から 1 つ選んで聞く">🎲 おまかせ</button>
+        </div>
+        <p class="muted small" id="voiceCount"></p>
+        <ul class="voice-list" id="voiceList"></ul>
+        <button type="button" class="link-btn" id="voiceMore" hidden>もっと見る</button>
+
+        <div id="mixBox" hidden>
+          <h3>声を混ぜる <span class="muted small">Kokoro の声どうし</span></h3>
+          <label class="field" data-key="voice">混ぜる声
+            <select id="voiceMix"><option value="">混ぜない</option></select>
+          </label>
+          <div class="slider" id="mixRatioBox">
+            <div class="slider-head"><span>混ぜる割合</span><output id="voiceMixRatio_out"></output></div>
+            <input type="range" id="voiceMixRatio" min="0.1" max="0.9" step="0.05" aria-label="混ぜる割合">
+            <div class="slider-ends"><span>選んだ声に近い</span><span>混ぜる声に近い</span></div>
+          </div>
+        </div>
+
+        <h3>声の調整</h3>
+        <div class="slider">
+          <div class="slider-head"><span>声の高さ</span><output id="voicePitch_out"></output></div>
+          <input type="range" id="voicePitch" min="-4" max="4" step="0.5" aria-label="声の高さ">
+          <div class="slider-ends"><span>低く</span><span>高く</span></div>
+        </div>
+        <div class="slider">
+          <div class="slider-head"><span>声の明るさ</span><output id="voiceBright_out"></output></div>
+          <input type="range" id="voiceBright" min="-1" max="1" step="0.1" aria-label="声の明るさ">
+          <div class="slider-ends"><span>やわらかく落ち着いた</span><span>明るくはっきり</span></div>
+        </div>
+        <div class="slider" id="exprBox" hidden>
+          <div class="slider-head"><span>抑揚 <span class="muted small">Piper の声</span></span><output id="voiceExpr_out"></output></div>
+          <input type="range" id="voiceExpr" min="0.3" max="1.8" step="0.1" aria-label="抑揚">
+          <div class="slider-ends"><span>平らに</span><span>豊かに</span></div>
+        </div>
+        <label class="check"><input type="checkbox" id="voiceMood"> ナビの気持ちで、声の速さと高さを少し変える(元気なときは少し速く高く)</label>
+        <div class="row-chips">
+          <button type="button" class="chip-btn" id="voiceAdjReset">高さ・明るさ・抑揚を元に戻す</button>
+        </div>
+
+        <h3>声のモデル <span class="muted small">この PC にダウンロード</span></h3>
+        <ul class="packs" id="packList"><li class="empty">読み込んでいます…</li></ul>
+        <p class="muted small" id="voiceEngineNote"></p>
+
+        <h3>このブラウザでの読み上げ <span class="muted small">このブラウザに保存</span></h3>
+        <label class="field" id="browserVoiceField">ブラウザの声(「ブラウザの声」を選んだとき・PC の声が使えないとき)
+          <select id="voiceSelect"></select>
+        </label>
+        <div class="grid2">
+          <label class="field">速さ <output id="rateLabel">1.00</output>
+            <input type="range" id="rateInput" min="0.6" max="1.4" step="0.05">
+          </label>
+          <label class="field">音量 <output id="volLabel">100%</output>
+            <input type="range" id="volInput" min="0.2" max="1" step="0.1">
+          </label>
+        </div>
+        <label class="check"><input type="checkbox" id="ttsToggle"> 返事を読み上げる</label>
+        <label class="check"><input type="checkbox" id="autoTrToggle"> ナビの返事を自動で日本語訳する</label>
+      </section>
+
       <section class="card" id="sec-preview">
         <h2>確認</h2>
         <p class="muted small">保存する前に、この設定でどうなるかを確かめられます。</p>
@@ -286,15 +379,36 @@
       </div>
     </section>
 
-    <section class="card" id="sec-voice">
-      <h2>声 <span class="muted small">このブラウザに保存</span></h2>
-      <label class="field">読み上げの声 <select id="voiceSelect"></select></label>
-      <label class="field">速さ <output id="rateLabel">1.00</output>
-        <input type="range" id="rateInput" min="0.6" max="1.4" step="0.05">
-      </label>
-      <label class="check"><input type="checkbox" id="ttsToggle"> 返事を読み上げる</label>
-      <label class="check"><input type="checkbox" id="autoTrToggle"> ナビの返事を自動で日本語訳する</label>
-      <button type="button" class="wide-btn" id="voiceTest">声を試す</button>
+    <section class="card" id="sec-api">
+      <h2>キャラクター会話 API <span class="muted small">ほかのアプリからナビと話す</span></h2>
+      <p class="muted small">自作のアプリ・AITuber のツール・ゲームなどから、ナビをキャラクター会話 AI として使えます。
+        OpenAI 互換の API もあるので、接続先(Base URL)を変えられるアプリなら、そのまま使えます。</p>
+      <div class="api-urls" id="apiUrls"></div>
+      <h3>2 つの話し方</h3>
+      <ul class="small api-modes">
+        <li><strong>キャラクター</strong>(model <code>navi-character</code>・session に好きな名前):
+          ナビの性格・話し方・声で話します。あなたについての記憶は使わず、ナビの記憶にも残しません。いろいろな人と話すアプリ向けです。</li>
+        <li><strong>ナビ本人</strong>(model <code>navi</code>・session <code>main</code>):
+          このアプリでの会話と同じです。記憶・成長に反映され、会話画面にも表示されます。キーに「本人」の権限が必要です。</li>
+      </ul>
+      <h3>API キー</h3>
+      <ul class="api-keys" id="apiKeys"><li class="empty">読み込んでいます…</li></ul>
+      <div class="api-new">
+        <input type="text" id="apiKeyName" maxlength="40" placeholder="キーの名前(例: AITuber、自作アプリ)" aria-label="キーの名前">
+        <button type="button" class="chip-btn" id="apiKeyCreate">キーを作る</button>
+      </div>
+      <label class="check"><input type="checkbox" id="apiKeyMain"> ナビ本人として話すことも許可する(会話と記憶がこのアプリと共有されます)</label>
+      <div class="api-secret" id="apiSecret" hidden>
+        <p class="small"><strong>このキーは今だけ表示されます。</strong>コピーして、使うアプリに設定してください。なくしたら、作り直してください。</p>
+        <div class="api-secret-row"><code id="apiSecretText"></code><button type="button" class="chip-btn" id="apiSecretCopy">コピー</button></div>
+      </div>
+      <h3>使える範囲</h3>
+      <label class="check"><input type="checkbox" id="apiLan"> 同じ Wi-Fi(LAN)のほかの端末からも使えるようにする</label>
+      <p class="muted small" id="apiLanNote"></p>
+      <details class="prompt-view">
+        <summary>使い方の例</summary>
+        <pre id="apiExample"></pre>
+      </details>
     </section>
 
     <section class="card" id="sec-conn">

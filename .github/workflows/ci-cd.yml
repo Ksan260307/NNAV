@@ -50,6 +50,9 @@ jobs:
             node --check "$f"
           done
 
+      - name: Test the reading-aloud queue (voice.js)
+        run: node tools/voice_js_test.js
+
   # 公開用の画面を作ってアップロードする。
   # アップロード直後に同じジョブで公開すると、まだ成果物が見えず失敗することがあるため、
   # 公開 (deploy) は別ジョブに分けている(GitHub の公式テンプレートと同じ形)。

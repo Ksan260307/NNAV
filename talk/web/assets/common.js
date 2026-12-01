@@ -13,6 +13,10 @@ const store = {
 };
 
 const DEFAULT_LOCAL = "http://127.0.0.1:8765";
+// この画面が必要とするサーバの API の版(talk/server.py の API_VERSION と同じ値)
+const API_VERSION = 7;
+const RESTART_HELP = "サーバのプログラムが古いままです。サーバを動かしているターミナルで Ctrl+C を押して止め、"
+  + "もう一度 python talk_main.py(いつもの起動のしかた)で起動してから、この画面を再読み込みしてください。";
 const isHosted = () => location.protocol === "file:" || /\.github\.io$/.test(location.hostname);
 
 const API_BASE = (() => {
@@ -58,12 +62,17 @@ function toast(text, ms = 3500) {
   toast._t = setTimeout(() => { t.hidden = true; }, ms);
 }
 
-/** サーバに繋がるか確かめ、繋がらなければ案内を出す。 */
+/** サーバに繋がるか確かめ、繋がらなければ案内を出す。
+ * サーバがこの画面より古い(コードを更新したのに起動し直していない)ときは j.outdated = true と案内。 */
 async function checkServer() {
   const box = $("conn");
   try {
     const j = await getJSON("/api/health");
-    if (box) box.hidden = true;
+    j.outdated = !(Number(j.api) >= API_VERSION);
+    if (box) {
+      box.hidden = !j.outdated;
+      if (j.outdated) box.replaceChildren(el("strong", "", "サーバを起動し直してください"), el("span", "conn-help", RESTART_HELP));
+    }
     return j;
   } catch (e) {
     if (box) {

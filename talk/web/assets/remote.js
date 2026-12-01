@@ -481,7 +481,7 @@ function render() {
   $("stopVoiceBtn").hidden = !S.speaking;
 
   const banner = $("banner");
-  if (tts.enabled && tts.available() && !tts.unlocked) {
+  if (tts.enabled && tts.available() && (!tts.unlocked || tts.needsTap())) {
     banner.hidden = false;
     banner.textContent = "🔈 ナビの声はこのスマホから出ます。ここをタップすると声が出るようになります。";
   } else if (!tts.enabled) {
@@ -507,8 +507,9 @@ setInterval(() => {
   if (S.streamEl) return;                                   // まだ返事を受け取り中
   if (!S.speakStart) S.speakStart = Date.now();
   const chars = S.readingEl ? S.readingEl.querySelector(".bubble").textContent.length : 120;
-  const limit = 6000 + (chars * 90) / (tts.rate || 1);      // 1 秒あたり約 11 文字 + 余裕
-  const idle = !speechSynthesis.speaking && !speechSynthesis.pending;
+  // 1 秒あたり約 11 文字 + 余裕(PC で作る声は、1 文目を作る時間も見込む)
+  const limit = (tts.usingServer() ? 12000 : 6000) + (chars * 90) / (tts.rate || 1);
+  const idle = !tts.isSpeaking();
   silentChecks = idle ? silentChecks + 1 : 0;
   if (silentChecks >= 2 || Date.now() - S.speakStart > limit) {
     silentChecks = 0;
@@ -604,9 +605,13 @@ function loadState() {
       setTimeout(() => { S.loading = null; }, 0);
     }
     S.authed = true;
+    if (!(Number(j.api) >= API_VERSION)) toast("PC のサーバが古いままです。PC でサーバを止めて(Ctrl+C)、起動し直してください。", 10000);
     $("naviName").textContent = j.name;
     document.title = `${j.name} コントローラー`;
     tts.readings = j.readings || [];
+    tts.setServerVoice(j.voice);
+    S.voiceLabel = j.voice_label || "";
+    renderVoiceInfo();
     S.status = { mood: j.mood, stage: j.stage, level: j.level, busy: j.busy };
     chatEl.replaceChildren();
     S.more = !!j.more;
@@ -663,7 +668,8 @@ function onEvent(ev) {
         S.streamId = ev.id;
       }
       S.streamEl.querySelector(".bubble").textContent += ev.text;
-      if (tts.enabled && tts.unlocked) { S.speaking = true; markReading(S.streamEl); tts.feed(ev.text); }
+      // ほかのアプリ(API)からの会話は表示だけ(声はそのアプリが出す)
+      if (tts.enabled && tts.unlocked && ev.origin !== "api") { S.speaking = true; markReading(S.streamEl); tts.feed(ev.text); }
       scrollDown();
       break;
     case "chat_done": {
@@ -676,7 +682,9 @@ function onEvent(ev) {
       addActions(w);
       S.streamEl = null;
       if (S.set.autoTr) toggleTranslation(w);
-      if (tts.enabled && tts.unlocked) {
+      if (ev.origin === "api") {
+        // 表示だけ
+      } else if (tts.enabled && tts.unlocked) {
         S.speakId = ev.id;
         tts.flush();
         tts.whenIdle(() => spoken(ev.id));
@@ -733,6 +741,7 @@ function onEvent(ev) {
       $("naviName").textContent = ev.name;
       document.title = `${ev.name} コントローラー`;
       if (ev.readings) tts.readings = ev.readings;
+      if (ev.voice) { tts.setServerVoice(ev.voice); S.voiceLabel = ev.voice_label || ""; renderVoiceInfo(); }
       break;
     default: break;
   }
@@ -880,15 +889,32 @@ $("banner").addEventListener("click", () => {
 });
 
 tts.onState = (mode) => { if (mode === "speaking") { S.speaking = true; render(); } };
+tts.onNotice = (text) => toast(text, 6000);
+tts.onCtxState = () => render();           // スマホを裏に回して音が止まったら、タップを促す
+
+/** 声の設定の欄: PC で作る声なら、このスマホの声の選択は使わない */
+function renderVoiceInfo() {
+  const server = !!tts.server;
+  $("serverVoice").hidden = !server;
+  $("voicePick").hidden = server;
+  $("noVoice").hidden = server || tts.voices.length > 0 || !tts.hasSpeech();
+  if (server) {
+    const name = S.voiceLabel ? `「${S.voiceLabel}」` : "PC の設定画面で選んだ声";
+    $("serverVoiceName").textContent = tts.serverFail
+      ? `${name}(いまは使えないので、このスマホの声で読んでいます)`
+      : `ナビの声: ${name}(PC で作って、このスマホで鳴らします)`;
+  }
+}
 
 // 声の設定
 function setupVoice() {
+  tts.ttsPath = "/api/remote/tts";      // スマホは LAN から使える /api/remote/ を通す
   tts.init();
   tts.onVoices = (voices) => {
     const sel = $("voiceSelect");
     sel.replaceChildren(...voices.map((v) => { const o = el("option", "", `${v.name} (${v.lang})`); o.value = v.voiceURI; return o; }));
     if (tts.voice) sel.value = tts.voice.voiceURI;
-    $("noVoice").hidden = voices.length > 0 || !tts.available();
+    $("noVoice").hidden = voices.length > 0 || !tts.hasSpeech() || !!tts.server;
   };
   if (tts.voices.length) tts.onVoices(tts.voices);
   $("voiceSelect").addEventListener("change", (e) => { tts.setVoice(e.target.value); testVoice(); });

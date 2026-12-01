@@ -68,7 +68,10 @@
   <form method="dialog" class="dlg-body">
     <h2 id="settingsTitle">コントローラーの設定 <span class="muted small">このスマホに保存</span></h2>
     <h3>声</h3>
-    <label class="field">読み上げの声 <select id="voiceSelect"></select></label>
+    <p class="small" id="serverVoice" hidden>🎙 <span id="serverVoiceName"></span><br><span class="muted">声の種類・高さは PC の設定画面の「声」で変えられます。ここでは、このスマホでの速さと音量を変えられます。</span></p>
+    <div id="voicePick">
+      <label class="field">読み上げの声 <select id="voiceSelect"></select></label>
+    </div>
     <p class="warn-text small" id="noVoice" hidden>このスマホに英語の声が見つかりません。スマホの設定で英語の音声(読み上げ)を追加してください。</p>
     <label class="field">速さ <output id="rateOut"></output><input type="range" id="rateInput" min="0.6" max="1.4" step="0.05"></label>
     <label class="field">音量 <output id="volOut"></output><input type="range" id="volInput" min="0.2" max="1" step="0.1"></label>

@@ -1054,6 +1054,438 @@ def test_hearing_accuracy(tmp: str) -> None:
     check("スマホの「🎧 直す」で辞書に覚える", r.status_code == 200 and r.json()["learned"] == [["Kyo toe", "Kyoto"]])
 
 
+def test_navi_voice(tmp: str) -> None:
+    print("[navi voice]")
+    import importlib.util
+    import io as _io
+    import threading as _threading
+    import wave as _wave
+
+    import numpy as np
+
+    from talk import persona, tts
+    from talk import voice_catalog as vc
+    from talk.persona import Profile
+    from talk.voice_catalog import VoiceSettings
+
+    # --- カタログ ---
+    packs = {p: sum(1 for v in vc.VOICES.values() if v.pack == p) for p in vc.PACKS}
+    check("カタログ: 163 声(Kokoro 28・VCTK 109・L2-ARCTIC 24・HFC 2)", len(vc.VOICES) == 163
+          and packs == {"kokoro": 28, "vctk": 109, "l2arctic": 24, "hfc_female": 1, "hfc_male": 1}, str(packs))
+    check("カタログ: 性別はすべて F / M、なまりは名前つき", all(v.gender in ("F", "M") and v.accent in vc.ACCENTS_JA
+                                                   for v in vc.VOICES.values()))
+    check("カタログ: Kokoro は品質の目安つき・L2-ARCTIC は母語つき",
+          all(v.grade for v in vc.VOICES.values() if v.pack == "kokoro")
+          and all(v.l1 in vc.L1_JA for v in vc.VOICES.values() if v.pack == "l2arctic"))
+    check("カタログ: 版を固定してダウンロードする", all(len(p.revision) == 40 for p in vc.PACKS.values())
+          and vc.PACKS["kokoro"].size > 300_000_000 and len(vc.PACKS["kokoro"].files) == 30)
+    check("説明: VCTK は地域・性別・年齢", vc.describe(vc.VOICES["piper:vctk:p234"]) == "スコットランド (West Dumfries)・女性・22 歳",
+          vc.describe(vc.VOICES["piper:vctk:p234"]))
+    check("説明: L2-ARCTIC は母語", vc.describe(vc.VOICES["piper:l2arctic:TXHC"]).startswith("母語: 中国語・男性"))
+    check("短い名前", vc.label("kokoro:af_heart") == "Kokoro Heart" and vc.label("browser") == "ブラウザの声"
+          and vc.label("piper:vctk:p239") == "VCTK p239")
+    cat = vc.catalog()
+    check("画面に渡すカタログ(地域の絞り込み・範囲・既定値)", len(cat["voices"]) == 163 and cat["accents"][0]["id"] == "us"
+          and cat["ranges"]["pitch"] == [-4.0, 4.0] and cat["defaults"]["id"] == "browser")
+
+    # --- 声の設定の検証 ---
+    s = VoiceSettings.from_dict({"id": "kokoro:af_heart", "mix": "kokoro:bf_emma", "mix_ratio": 0.33, "pitch": 9,
+                                 "bright": "-0.26", "expr": float("nan"), "mood": True})
+    check("設定: 範囲に収め、刻みにそろえる", (s.mix_ratio, s.pitch, s.bright, s.expr, s.mood) == (0.35, 4.0, -0.3, 1.0, True),
+          str(s))
+    check("設定: 知らない声はブラウザの声", VoiceSettings.from_dict({"id": "kokoro:nobody"}).id == "browser")
+    check("設定: 混ぜられるのは Kokoro どうしだけ",
+          VoiceSettings.from_dict({"id": "piper:vctk:p239", "mix": "kokoro:bf_emma"}).mix == ""
+          and VoiceSettings.from_dict({"id": "kokoro:af_heart", "mix": "piper:vctk:p239"}).mix == ""
+          and VoiceSettings.from_dict({"id": "kokoro:af_heart", "mix": "kokoro:af_heart"}).mix == "")
+    check("設定: エンジン", s.engine == "kokoro" and VoiceSettings().engine == "browser"
+          and VoiceSettings(id="piper:hfc_male").engine == "piper")
+    check("設定: 一行の説明", s.summary() == "Kokoro Heart + Emma 35%・高さ +4・明るさ -0.3・気持ちで変わる", s.summary())
+
+    # --- プロフィールに入る(履歴・書き出し) ---
+    navi = TalkNavi(Config.load(tmp), llm=FakeLLM())
+    q = navi.bus.subscribe()
+    res = navi.set_profile({"voice": {"id": "kokoro:af_heart", "pitch": 1}})
+    check("プロフィールに保存・変更点の要約", navi.profile.voice.id == "kokoro:af_heart"
+          and res["summary"].startswith("ナビの声 ブラウザの声→Kokoro Heart・高さ +1"), res["summary"])
+    ev = [e for e in _drain(q) if e["type"] == "profile"][-1]
+    check("設定の知らせに声を載せる(会話画面・スマホがすぐ切り替える)", ev["voice"]["id"] == "kokoro:af_heart")
+    navi.set_profile({"humor": "lots"})
+    check("ほかの項目を保存しても声は残る(部分更新)", navi.profile.voice.pitch == 1.0)
+    navi.set_profile({"voice": {"pitch": 2}})
+    check("同じ声の調整は「調整」と書く", "ナビの声の調整" in navi.profile_history()[-1]["summary"],
+          navi.profile_history()[-1]["summary"])
+    rev = navi.profile_history()[0]["rev"]
+    navi.restore_profile(rev)
+    check("履歴から戻すと声も戻る", navi.profile.voice.id == "browser")
+    p2 = Profile.from_dict(json.loads(json.dumps(Profile(voice=VoiceSettings(id="piper:vctk:p239")).to_dict())))
+    check("書き出し → 読み込みで声が残る", p2.voice.id == "piper:vctk:p239")
+    check("古い設定ファイル(声なし)はブラウザの声", Profile.from_dict({"name": "Rock"}).voice.id == "browser")
+    check("設定画面のメタに声の範囲", persona.meta()["voice"]["ranges"]["expr"] == [0.3, 1.8]
+          and persona.meta()["defaults"]["voice"]["id"] == "browser")
+
+    # --- 読み上げる文の下ごしらえ ---
+    n = tts.normalize_text
+    check("文: お金・年(1992 → 19 92)", n("It cost $15.50 in 1992.") == "It cost 15 dollars 50 in 19 92.",
+          n("It cost $15.50 in 1992."))
+    check("文: 1 ドル・円・1905・2005・1990s", n("$1 or 1,000円") == "1 dollar or 1,000 yen"
+          and n("In 1905 and 2005 and the 1990s.") == "In 19 oh 5 and 2005 and the 19 90s.",
+          n("In 1905 and 2005 and the 1990s."))
+    check("文: 日本語の注・絵文字・記号を除く", n("Great job (よくできました)! 😊 *really*") == "Great job! really",
+          n("Great job (よくできました)! 😊 *really*"))
+    check("文: 略語", n("Mr. Smith said e.g. this, etc.") == "Mister Smith said for example this, et cetera")
+    check("文: 日本語だけなら読まない", n("こんにちは。") == "" and n("") == "")
+    check("文: 長すぎる文は単語の切れ目で切る", len(n("word " * 400)) <= tts.MAX_CHARS)
+
+    # --- Kokoro の発音記号(misaki と同じ置き換え) ---
+    us = tts.kokoro_phonemes([("həlˈoʊ wˈɜːld", ",", False), ("hˈaʊ ɑːɹ juː", "?", True)], british=False)
+    check("Kokoro: アメリカ英語の置き換え", us == ["həlˈO wˈɜɹld,", "hˈW ɑɹ ju?"], str(us))
+    gb = tts.kokoro_phonemes([("ɡˌəʊ ðˈeə", ".", True)], british=True)
+    check("Kokoro: イギリス英語の置き換え", gb == ["ɡˌQ ðˈɛː."], str(gb))
+    check("Kokoro: 記号のない区切りは「…」・言語の印は消す",
+          tts.kokoro_phonemes([("wˈaʊ", "", False), ("(en)ɡɹˈeɪt(ja)", "!", True)], False) == ["wˈW…", "ɡɹˈAt!"])
+    check("Kokoro: ɚ・はじき音・つながる r", tts.kokoro_phonemes([("wˈɔːɾɚɹ ˈɪz", ".", True)], False) == ["wˈɔTəɹ ˈɪz."],
+          str(tts.kokoro_phonemes([("wˈɔːɾɚɹ ˈɪz", ".", True)], False)))
+    if importlib.util.find_spec("piper") is not None:
+        cl = tts.espeak_clauses("Hello world. How are you?", "en-us")
+        check("espeak-ng: 文と区切りの記号", [c[1] for c in cl] == [".", "?"] and cl[0][2] is True, str(cl))
+    else:
+        print("  skip espeak-ng (piper-tts が入っていません)")
+
+    # --- 音の仕上げ ---
+    sr = 24000
+    t = np.arange(sr) / sr
+    tone = (0.3 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+    up = tts.shape(tone, sr, 2 ** (12 / 12))
+
+    def peak_hz(x):
+        spec = np.abs(np.fft.rfft(x * np.hanning(len(x))))
+        return np.argmax(spec) * sr / len(x)
+
+    check("高さ: 1 オクターブ上げると周波数が 2 倍・長さが半分", abs(peak_hz(up) - 440) < 3 and abs(len(up) - sr / 2) < 50,
+          f"{peak_hz(up):.1f} Hz, {len(up)}")
+    noise = np.random.default_rng(0).standard_normal(sr).astype(np.float32) * 0.1
+
+    def hi_ratio(x):           # 4 kHz より上と 1 kHz より下の強さの比
+        spec = np.abs(np.fft.rfft(x)) ** 2
+        f = np.fft.rfftfreq(len(x), 1 / sr)
+        return spec[f > 4000].sum() / spec[f < 1000].sum()
+
+    check("明るさ: 高い音が強くなる・弱くなる", hi_ratio(tts.shape(noise, sr, 1.0, 1.0)) > hi_ratio(noise) * 2
+          and hi_ratio(tts.shape(noise, sr, 1.0, -1.0)) < hi_ratio(noise) / 2,
+          f"{hi_ratio(noise):.2f} {hi_ratio(tts.shape(noise, sr, 1.0, 1.0)):.2f} {hi_ratio(tts.shape(noise, sr, 1.0, -1.0)):.2f}")
+    check("調整なしなら何もしない", tts.shape(tone, sr) is tone)
+    quiet = np.concatenate([np.zeros(sr // 2, np.float32), tone * 0.05, np.zeros(sr, np.float32)])
+    tr = tts.trim(quiet, sr)
+    check("前後の無音を詰める", len(tr) < len(quiet) * 0.6 and len(tr) >= sr)
+    ending = np.concatenate([np.zeros(sr // 4, np.float32), tone[: sr // 2],            # 大きな声のあとに
+                             tone[: sr // 2] * 10 ** (-40 / 20), np.zeros(sr, np.float32)])  # 40 dB 小さい語尾
+    kept = tts.trim(ending, sr)
+    check("小さい語尾は切らない(問いかけの語尾・息の音)", len(kept) >= sr // 2 + sr // 2 and len(kept) < len(ending),
+          f"{len(kept)} / {len(ending)}")
+    lo = tts.loudness(tone * 0.2, sr)
+    rms = float(np.sqrt(np.mean(lo ** 2)))
+    check("音の大きさをそろえる(-20 dBFS・割れない)", abs(20 * np.log10(rms) + 20) < 1.0 and np.abs(lo).max() <= 0.97,
+          f"{20 * np.log10(rms):.1f} dB")
+    w = _wave.open(_io.BytesIO(tts.to_wav(tone, sr)))
+    check("WAV(16 bit・モノラル)", w.getframerate() == sr and w.getsampwidth() == 2 and w.getnchannels() == 1
+          and w.getnframes() == sr)
+    hi_s, hi_p = tts.mood_shift(1.0, 1.0)
+    lo_s, lo_p = tts.mood_shift(0.15, -1.0)
+    check("気持ち: 元気なら少し速く高く・沈むと少し遅く低く(控えめ)", 1.0 < hi_s <= 1.08 and 0 < hi_p <= 1.0
+          and 0.92 <= lo_s < 1.0 and -1.0 <= lo_p < 0, str((hi_s, hi_p, lo_s, lo_p)))
+
+    # --- 声を作る係: 止める・キャッシュ(モデルなしで中身を差し替えて確かめる) ---
+    st = tts.VoiceStudio(threads=1, cache_dir=os.path.join(tmp, "hf"))
+    if st.engine_ready()[0]:
+        try:
+            st.submit("Hi.", VoiceSettings(id="kokoro:af_heart"))
+            check("モデルがなければ NotDownloaded", False)
+        except tts.NotDownloaded as exc:
+            check("モデルがなければ NotDownloaded", exc.pack == "kokoro")
+        check("足りないモデル", st.needs(VoiceSettings(id="kokoro:af_heart", mix="kokoro:bf_emma")) == ["kokoro"]
+              and st.needs(VoiceSettings()) == [])
+    gate = _threading.Event()
+    rendered = []
+
+    def fake_render(text, s, rate, mood):
+        rendered.append(text)
+        gate.wait(5)
+        return np.zeros(2400, np.float32), 24000
+
+    st._render = fake_render
+    st.needs = lambda s: []
+    st.engine_ready = lambda: (True, "")
+    s1 = VoiceSettings(id="piper:vctk:p239")
+    fa = st.submit("First.", s1, owner="pc-x", gen=1)
+    fb = st.submit("Second.", s1, owner="pc-x", gen=1)
+    fc = st.submit("Other screen.", s1, owner="phone-y", gen=1)
+    wait_for(lambda: rendered == ["First."])
+    st.cancel("pc-x", 2)
+    gate.set()
+    check("作り始めた文は最後まで作る", len(fa.result(5)) > 44)
+    try:
+        fb.result(5)
+        check("止めた画面の、まだ作っていない文は捨てる", False)
+    except tts.Cancelled:
+        check("止めた画面の、まだ作っていない文は捨てる", True)
+    check("ほかの画面の文は捨てない", len(fc.result(5)) > 44 and rendered == ["First.", "Other screen."], str(rendered))
+    again = st.submit("First.", s1, owner="pc-x", gen=3)
+    check("同じ文・同じ設定はキャッシュから", again.done() and st.stats["cached"] == 1 and len(rendered) == 2)
+    check("設定・速さ・気持ちが違えば別の音", len({st.cache_key("a", s1, 1.0, (1.0, 0.0)), st.cache_key("a", s1, 0.8, (1.0, 0.0)),
+                                       st.cache_key("a", VoiceSettings(id="piper:vctk:p239", pitch=1), 1.0, (1.0, 0.0)),
+                                       st.cache_key("a", s1, 1.0, (1.05, 0.5))}) == 4)
+
+    # --- API(声を作る係はテスト用の FakeStudio) ---
+    try:
+        from fastapi.testclient import TestClient
+    except Exception as exc:
+        print(f"  skip API ({exc})")
+        return
+    from talk.remote import COOKIE
+    from talk.server import create_app
+
+    cfg = Config.load(os.path.join(tmp, "api"))
+    cfg.remote_enabled = True
+    navi = TalkNavi(cfg, llm=FakeLLM())
+    fake = tts.FakeStudio(downloaded=("kokoro", "vctk"))
+    app = create_app(navi, studio=fake)
+    pc = TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50061))
+    phone = TestClient(app, base_url="http://192.168.1.20:8765", client=("192.168.1.30", 50062))
+    phone.cookies.set(COOKIE, app.state.remote.token)
+
+    j = pc.get("/api/voices").json()
+    check("声の一覧 API(カタログ・ダウンロードの状態・いまの声)", len(j["voices"]) == 163 and j["status"]["available"]
+          and j["status"]["packs"]["kokoro"]["downloaded"] and not j["status"]["packs"]["l2arctic"]["downloaded"]
+          and j["current"]["id"] == "browser")
+    r = pc.post("/api/tts", json={"text": "Hello!"})
+    check("ブラウザの声のときは 409 (browser)", r.status_code == 409 and r.json()["code"] == "browser")
+    pc.put("/api/profile", json={"voice": {"id": "kokoro:af_heart"}})
+    r = pc.post("/api/tts", json={"text": "It's $5.", "rate": 0.8, "owner": "pc-1", "gen": 4})
+    check("PC で作った声を返す (audio/wav)", r.status_code == 200 and r.headers["content-type"] == "audio/wav"
+          and r.content[:4] == b"RIFF")
+    check("文の下ごしらえ・速さ・止めるための番号を渡す", fake.calls[-1] == {"text": "It's 5 dollars.", "id": "kokoro:af_heart",
+                                                  "rate": 0.8, "mood": (1.0, 0.0), "owner": "pc-1", "gen": 4},
+          str(fake.calls[-1]))
+    r = pc.post("/api/tts", json={"text": "Hi", "voice": {"id": "piper:l2arctic:TXHC"}, "preview": True})
+    check("試聴: まだないモデルは 409 (not_downloaded とパック名)", r.status_code == 409
+          and r.json()["code"] == "not_downloaded" and r.json()["pack"] == "l2arctic")
+    check("知らないパックは 404", pc.post("/api/voices/download", json={"pack": "nope"}).status_code == 404)
+    d = pc.post("/api/voices/download", json={"pack": "l2arctic"}).json()
+    r = pc.post("/api/tts", json={"text": "Hi", "voice": {"id": "piper:l2arctic:TXHC"}, "preview": True})
+    check("ダウンロードすると試聴できる(保存前の設定)", d["state"] == "done" and r.status_code == 200
+          and fake.calls[-1]["id"] == "piper:l2arctic:TXHC" and navi.profile.voice.id == "kokoro:af_heart")
+    pc.post("/api/tts/cancel", json={"owner": "pc-1", "gen": 5})
+    check("止める API", fake.cancels[-1] == ("pc-1", 5))
+    pc.put("/api/profile", json={"voice": {"mood": True}})
+    navi.mood.energy, navi.mood.valence = 1.0, 0.8
+    pc.post("/api/tts", json={"text": "Yay!"})
+    check("気持ちで声を変える(ON のとき)", fake.calls[-1]["mood"][0] > 1.0 and fake.calls[-1]["mood"][1] > 0)
+    pc.post("/api/tts", json={"text": "Yay!", "preview": True})
+    check("試聴では気持ちで変えない", fake.calls[-1]["mood"] == (1.0, 0.0))
+    check("会話画面・スマホの状態に声(スマホには声の名前も)", pc.get("/api/state").json()["voice"]["id"] == "kokoro:af_heart"
+          and phone.get("/api/remote/state").json()["voice"]["id"] == "kokoro:af_heart"
+          and phone.get("/api/remote/state").json()["voice_label"].startswith("Kokoro Heart"))
+    r = phone.post("/api/remote/tts", json={"text": "Hello there.", "voice": {"id": "piper:vctk:p239"}, "owner": "phone-1"})
+    check("スマホも PC と同じ声(声の設定は変えられない)", r.status_code == 200 and fake.calls[-1]["id"] == "kokoro:af_heart"
+          and fake.calls[-1]["owner"] == "phone-1")
+    phone.post("/api/remote/tts/cancel", json={"owner": "phone-1", "gen": 2})
+    check("スマホから止める", fake.cancels[-1] == ("phone-1", 2))
+    check("スマホからは声の一覧・PC 用の API を開けない", phone.get("/api/voices").status_code == 403
+          and phone.post("/api/tts", json={"text": "x"}).status_code == 403
+          and phone.post("/api/voices/download", json={"pack": "vctk"}).status_code == 403)
+    app0 = create_app(TalkNavi(Config.load(os.path.join(tmp, "nostudio")), llm=FakeLLM()), trusted_hosts=["testserver"])
+    c0 = TestClient(app0)
+    check("声を作らない起動では 503(ブラウザの声で読む)", c0.post("/api/tts", json={"text": "x"}).status_code == 503
+          and c0.get("/api/voices").json()["status"]["available"] is False)
+
+    # --- 画面 ---
+    web = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "talk", "web")
+    html = open(os.path.join(web, "settings.html"), encoding="utf-8").read()
+    vjs = open(os.path.join(web, "assets", "voice.js"), encoding="utf-8").read()
+    rjs = open(os.path.join(web, "assets", "remote.js"), encoding="utf-8").read()
+    check("設定画面: 声はプロフィールと一緒に保存する(フォームの中)",
+          html.index('id="sec-voice"') < html.index("</form>") and 'id="voice_id"' in html)
+    check("読み上げ: PC の声を頼み、止めたら PC にも知らせる", "/cancel" in vjs and "setServerVoice" in vjs
+          and "decodeAudioData" in vjs and "giveUp" in vjs)
+    check("スマホは /api/remote/tts を使う", 'tts.ttsPath = "/api/remote/tts"' in rjs and "tts.isSpeaking()" in rjs)
+    from talk import server as srv
+    cjs = open(os.path.join(web, "assets", "common.js"), encoding="utf-8").read()
+    m = re.search(r"const API_VERSION = (\d+);", cjs)
+    check("画面とサーバの API の版がそろっている(古いサーバなら起動し直しを案内)", m is not None
+          and int(m.group(1)) == srv.API_VERSION and pc.get("/api/health").json()["api"] == srv.API_VERSION
+          and phone.get("/api/remote/state").json()["api"] == srv.API_VERSION)
+
+
+def test_character_api(tmp: str) -> None:
+    print("[character api]")
+    try:
+        from fastapi.testclient import TestClient
+    except Exception as exc:
+        print(f"  skip ({exc})")
+        return
+    import base64 as _b64
+
+    from talk import api as capi
+    from talk import tts
+    from talk.remote import COOKIE
+    from talk.server import create_app
+
+    # --- 文の区切り(声をつけるとき)---
+    sp = capi.SentenceSplitter()
+    out = sp.feed("Oh! Wow. That sounds like a lot of fun. Mr. Smith said so. ") + sp.flush()
+    check("文の区切り: 短い文はまとめ、Mr. では切らない", out == ["Oh! Wow. That sounds like a lot of fun.", "Mr. Smith said so."], str(out))
+    sp = capi.SentenceSplitter(min_chars=1)
+    check("文の区切り: 日本語の句点", sp.feed("こんにちは。元気?今日は") + sp.flush() == ["こんにちは。", "元気?今日は"])
+
+    cfg = Config.load(tmp)
+    navi = TalkNavi(cfg, llm=FakeLLM())
+    navi.set_profile({"user_name": "Kyohei", "user_about": "engineer in Saitama", "name": "Rock",
+                      "voice": {"id": "kokoro:af_heart"}})
+    navi.memory.learn_fact("user", "job", "engineer", True, 1)
+    fake = tts.FakeStudio(downloaded=("kokoro", "vctk"))
+    app = create_app(navi, trusted_hosts=["testserver"], studio=fake)
+    c = TestClient(app)
+
+    # --- キー ---
+    k = c.post("/api/apikeys", json={"name": "my bot"}).json()
+    km = c.post("/api/apikeys", json={"name": "me", "main": True}).json()
+    H = {"Authorization": "Bearer " + k["secret"]}
+    HM = {"X-API-Key": km["secret"]}
+    raw = open(cfg.file("api_keys.json"), encoding="utf-8").read()
+    check("キー: 作ったときだけ見せ、保存はハッシュだけ", k["secret"].startswith("nnav-") and k["secret"] not in raw
+          and k["key"]["prefix"] == k["secret"][:10] and k["key"]["scopes"] == ["character"]
+          and km["key"]["scopes"] == ["character", "main"])
+    check("キー: 起動し直しても使える", capi.ApiKeys(cfg.file("api_keys.json")).verify(k["secret"]) is not None
+          and capi.ApiKeys(cfg.file("api_keys.json")).verify("nnav-wrong") is None)
+    r = c.get("/v1/models")
+    check("キーがなければ 401(OpenAI と同じ形のエラー)", r.status_code == 401
+          and r.json()["error"]["code"] == "missing_api_key")
+    check("違うキーは 401", c.get("/v1/models", headers={"Authorization": "Bearer nnav-nope"}).status_code == 401)
+    check("モデルの一覧(OpenAI 互換)", [m["id"] for m in c.get("/v1/models", headers=H).json()["data"]] == ["navi", "navi-character"])
+    ch = c.get("/v1/character", headers=H).json()
+    check("キャラクターの情報(名前・性格・気分・声)", ch["name"] == "Rock" and ch["mood"]["label"] and ch["voice"]["id"] == "kokoro:af_heart"
+          and "Kyohei" not in json.dumps(ch))
+
+    # --- キャラクター(記憶を使わない別の会話)---
+    n_hist = len(navi.history)
+    r = c.post("/v1/chat", headers=H, json={"message": "Hello! My name is Taro.", "session": "discord-1", "speaker": "Taro"})
+    sys_text = "\n".join(b["text"] for b in navi.llm.last_system)
+    check("キャラクター: 返事・気分", r.status_code == 200 and r.json()["reply"].startswith("Nice to meet you, Taro")
+          and r.json()["mood"]["label_ja"])
+    check("キャラクター: あなたの名前・記憶・仕事は渡さない", "Kyohei" not in sys_text and "engineer" not in sys_text
+          and "Saitama" not in sys_text and "Rock" in sys_text and "Taro" in sys_text, sys_text[:300])
+    check("キャラクター: ナビの記憶・会話には残さない", len(navi.history) == n_hist)
+    c.post("/v1/chat", headers=H, json={"message": "What did I tell you?", "session": "discord-1"})
+    check("キャラクター: session ごとに会話が続く(話し手の名前も)", [m["role"] for m in navi.llm.last_messages] == ["user", "assistant", "user"]
+          and "Taro" in navi.llm.last_system[0]["text"])
+    c.post("/v1/chat", headers=H, json={"message": "Hi", "session": "other"})
+    check("キャラクター: 別の session は別の会話", len(navi.llm.last_messages) == 1)
+    c.post("/v1/chat", headers=H, json={"message": "Hi", "session": "jp", "language": "ja"})
+    check("キャラクター: 返事の言語を決められる", "natural Japanese" in navi.llm.last_system[0]["text"])
+    check("session の名前の決まり", c.post("/v1/chat", headers=H, json={"message": "x", "session": "a b/c"}).status_code == 400
+          and c.post("/v1/chat", headers=H, json={"message": "  ", "session": "s"}).status_code == 400)
+    sess = c.get("/v1/sessions", headers=H).json()["sessions"]
+    check("会話の一覧・中身・削除", {s["id"] for s in sess} == {"discord-1", "other", "jp"}
+          and len(c.get("/v1/sessions/discord-1", headers=H).json()["messages"]) == 4
+          and c.delete("/v1/sessions/other", headers=H).json()["ok"]
+          and c.get("/v1/sessions/other", headers=H).status_code == 404)
+
+    # --- ナビ本人(アプリと同じ会話)---
+    check("本人の権限がないキーでは本人と話せない(403)", c.post("/v1/chat", headers=H, json={"message": "hi"}).status_code == 403
+          and c.get("/v1/sessions/main", headers=H).status_code == 403)
+    q = navi.bus.subscribe()
+    r = c.post("/v1/chat", headers=HM, json={"message": "Hi, my name is Kyohei."})
+    evs = _drain(q)
+    check("本人: アプリと同じ会話になる(履歴・会話画面への知らせ)", r.status_code == 200 and len(navi.history) == n_hist + 2
+          and any(e["type"] == "chat_user" and e.get("origin") == "api" for e in evs))
+    check("本人: 会話を読める", c.get("/v1/sessions/main", headers=HM).json()["messages"][-1]["role"] == "assistant"
+          and c.delete("/v1/sessions/main", headers=HM).status_code == 400)
+
+    # --- 声 ---
+    r = c.post("/v1/chat", headers=H, json={"message": "Tell me something.", "session": "v", "voice": True}).json()
+    wav = _b64.b64decode(r["audio"]["base64"])
+    check("返事にナビの声(WAV)", r["audio"]["format"] == "wav" and wav[:4] == b"RIFF" and fake.calls[-1]["id"] == "kokoro:af_heart")
+    r = c.post("/v1/chat", headers=H, json={"message": "Stream it.", "session": "v", "stream": True, "voice": True})
+    types = [json.loads(x[6:])["type"] for x in r.text.split("\n\n") if x.startswith("data: ")]
+    check("少しずつ: 文字 → 文ごとの声 → 完了", types[0] == "start" and "delta" in types and "sentence" in types
+          and types[-1] == "done" and types.index("sentence") < len(types) - 1, str(types))
+    for fmt, head in (("mp3", b"ID3"), ("wav", b"RIFF"), ("flac", b"fLaC"), ("opus", b"OggS")):
+        r = c.post("/v1/audio/speech", headers=H, json={"input": "Hello there.", "response_format": fmt})
+        check(f"読み上げ API (OpenAI 互換): {fmt}", r.status_code == 200 and r.content[:len(head)] == head
+              and r.headers["x-navi-voice"] == "kokoro:af_heart")
+    r = c.post("/v1/audio/speech", headers=H, json={"input": "Hi.", "voice": "piper:vctk:p239", "response_format": "pcm"})
+    check("読み上げ API: 声の指定・pcm は 24 kHz", r.status_code == 200 and fake.calls[-1]["id"] == "piper:vctk:p239"
+          and len(r.content) == int(0.2 * 24000) * 2)
+    r = c.post("/v1/audio/speech", headers=H, json={"input": "Hi.", "voice": "piper:l2arctic:TXHC"})
+    check("読み上げ API: まだない声は 409", r.status_code == 409 and r.json()["error"]["code"] == "voice_not_downloaded")
+    check("読み上げ API: 空は 400", c.post("/v1/audio/speech", headers=H, json={"input": " "}).status_code == 400)
+
+    # --- OpenAI 互換の会話 ---
+    r = c.post("/v1/chat/completions", headers=H, json={"model": "navi-character", "messages": [
+        {"role": "system", "content": "You are on a Discord server."},
+        {"role": "user", "content": "Hi!"}, {"role": "assistant", "content": "Hello!"},
+        {"role": "user", "content": [{"type": "text", "text": "How are you?"}]}]})
+    j = r.json()
+    check("OpenAI 互換: 返事の形", r.status_code == 200 and j["object"] == "chat.completion"
+          and j["choices"][0]["message"]["role"] == "assistant" and j["choices"][0]["finish_reason"] == "stop")
+    check("OpenAI 互換: アプリの指示は性格より弱い注意として渡す・会話の流れも渡す",
+          "Discord" in navi.llm.last_system[1]["text"] and [m["role"] for m in navi.llm.last_messages] == ["user", "assistant", "user"]
+          and navi.llm.last_messages[-1]["content"] == "How are you?")
+    r = c.post("/v1/chat/completions", headers=H, json={"model": "navi-character", "stream": True,
+                                                         "messages": [{"role": "user", "content": "Hey"}]})
+    lines = [x[6:] for x in r.text.split("\n\n") if x.startswith("data: ")]
+    first, last_chunk = json.loads(lines[0]), json.loads(lines[-2])
+    check("OpenAI 互換: stream(chunk → finish_reason → [DONE])", lines[-1] == "[DONE]"
+          and first["choices"][0]["delta"]["role"] == "assistant" and last_chunk["choices"][0]["finish_reason"] == "stop")
+    check("OpenAI 互換: model=navi は本人(権限が要る)", c.post("/v1/chat/completions", headers=H, json={
+        "model": "navi", "messages": [{"role": "user", "content": "hi"}]}).status_code == 403
+          and c.post("/v1/chat/completions", headers=HM, json={
+              "model": "navi", "messages": [{"role": "user", "content": "hi"}]}).status_code == 200)
+    check("OpenAI 互換: 最後が user でなければ 400", c.post("/v1/chat/completions", headers=H, json={
+        "messages": [{"role": "assistant", "content": "hi"}]}).status_code == 400)
+
+    # --- ほかのサイト・ほかの端末から ---
+    pre = c.options("/v1/chat", headers={"Origin": "http://localhost:3000", "Access-Control-Request-Method": "POST",
+                                         "Access-Control-Request-Headers": "authorization"})
+    check("ほかのサイトから呼べる(CORS。キーで確かめる)", pre.status_code == 204 and pre.headers["access-control-allow-origin"] == "*"
+          and "Authorization" in pre.headers["access-control-allow-headers"])
+    check("キーの管理は Cookie や CORS で外から使えない", "access-control-allow-origin" not in c.get(
+        "/api/apikeys", headers={"Origin": "http://evil.example"}).headers)
+    lst = c.get("/api/apikeys").json()
+    check("キーの一覧に秘密は出さない", all("hash" not in x for x in lst["keys"]) and k["secret"] not in json.dumps(lst)
+          and lst["keys"][0]["uses"] > 0)
+    check("キーを消すと使えない", c.post(f"/api/apikeys/{k['key']['id']}/delete").json()["ok"]
+          and c.get("/v1/models", headers=H).status_code == 401
+          and c.post("/api/apikeys/nope/delete").status_code == 404)
+
+    cfg2 = Config.load(os.path.join(tmp, "lan"))
+    cfg2.api_lan = True
+    app2 = create_app(TalkNavi(cfg2, llm=FakeLLM()), studio=fake)
+    key2 = app2.state.character_api.keys.create("lan", ["character"])[1]
+    lan = TestClient(app2, base_url="http://192.168.1.20:8765", client=("192.168.1.40", 50070))
+    check("LAN に公開: キーがあれば /v1 を使える", lan.get("/v1/models", headers={"Authorization": "Bearer " + key2}).status_code == 200
+          and lan.get("/v1/models").status_code == 401)
+    check("LAN に公開: 画面・ほかの API・キーの管理は開けない", lan.get("/api/state").status_code == 403
+          and lan.get("/api/apikeys").status_code == 403 and lan.get("/settings.html").status_code == 403
+          and lan.get("/api/remote/state").status_code == 403)
+    cfg3 = Config.load(os.path.join(tmp, "remote"))
+    cfg3.remote_enabled = True
+    app3 = create_app(TalkNavi(cfg3, llm=FakeLLM()), studio=fake)
+    key3 = app3.state.character_api.keys.create("x", ["character"])[1]
+    phone = TestClient(app3, base_url="http://192.168.1.20:8765", client=("192.168.1.30", 50071))
+    phone.cookies.set(COOKIE, app3.state.remote.token)
+    check("スマホだけ公開のときは、LAN から /v1 は使えない", phone.get("/v1/models", headers={"Authorization": "Bearer " + key3}).status_code == 403
+          and phone.get("/api/remote/state").status_code == 200)
+    r = c.post("/api/apikeys/settings", json={"lan": True}).json()
+    check("LAN の設定は保存し、起動し直すと切り替わる", r == {"lan_saved": True, "lan": False, "restart": True}
+          and json.load(open(cfg.path, encoding="utf-8"))["api_lan"] is True and cfg.api_lan is False)
+    check("記録に API の利用を残す(キーの名前)", any(x["op"] == "api_chat" and x["key"] == "my bot" for x in navi.journal.tail(100)))
+    sett = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "talk", "web", "settings.html"),
+                encoding="utf-8").read()
+    check("設定画面に API の欄", 'id="sec-api"' in sett and 'id="apiKeyCreate"' in sett)
+
+
 def main() -> None:
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -1075,6 +1507,8 @@ def main() -> None:
         test_profile_settings(os.path.join(tmp, "i"))
         test_remote_controller(os.path.join(tmp, "j"))
         test_hearing_accuracy(os.path.join(tmp, "k"))
+        test_navi_voice(os.path.join(tmp, "l"))
+        test_character_api(os.path.join(tmp, "m"))
     finally:
         time.sleep(0.2)
         shutil.rmtree(tmp, ignore_errors=True)

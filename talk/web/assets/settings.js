@@ -1,4 +1,4 @@
-/* 設定画面: プロフィール・しゃべり方・性格はサーバへ、声・接続先はこのブラウザへ保存
+/* 設定画面: プロフィール・しゃべり方・性格・ナビの声はサーバへ、読み上げの速さ・接続先はこのブラウザへ保存
  *
  * - 選択肢・文字数の上限・プリセットはサーバ (/api/profile/meta) から受け取る
  * - 保存は「変えた項目だけ」送る。版番号 (rev) が古ければ 409 → 上書きするか選ぶ
@@ -173,6 +173,7 @@ function fill(p) {
   for (const k of CHOICE_KEYS) $(k).value = p[k];
   $("abc_enabled").checked = !!p.abc_enabled;
   fillPersonality(p.personality);
+  fillVoice(p.voice);
   refreshAll();
 }
 
@@ -196,6 +197,7 @@ function collect() {
   q.subtype_mod = $("subtype_mod").checked;
   q.notes = $("notes").value;
   out.personality = q;
+  out.voice = collectVoice();
   return out;
 }
 
@@ -208,6 +210,7 @@ function changedKeys() {
   for (const k of P_KEYS) {
     if (JSON.stringify(now.personality[k]) !== JSON.stringify(old.personality[k])) keys.push(k);
   }
+  if (voiceKey(now.voice) !== voiceKey(old.voice)) keys.push("voice");
   return keys;
 }
 
@@ -239,6 +242,8 @@ const isDirty = () => S.loaded && changedKeys().length > 0;
 
 function refreshAll() {
   showValues();
+  showVoiceValues();
+  renderVoiceNow();
   updateCounters();
   renderVocab();
   renderCatchphrases();
@@ -358,17 +363,9 @@ $("sampleBtn").addEventListener("click", async () => {
 });
 $("sampleSay").addEventListener("click", () => sayWith($("sampleText").textContent));
 
-/** 画面の読み方の設定(保存前でも)で読み上げる */
+/** 画面の読み方と声の設定(保存前でも)で読み上げる */
 function sayWith(text) {
-  const nv = collect();
-  const navi = nv.name || S.learnedName || "Navi";
-  tts.readings = [[navi, nv.name_reading], [nv.user_name, nv.user_name_reading],
-    [nv.user_nickname, nv.user_name ? "" : nv.user_name_reading]].filter(([a, b]) => a && b);
-  const was = tts.enabled;
-  tts.enabled = true;
-  tts.cancel();
-  tts.say(text);
-  tts.enabled = was;
+  speakAs(text, collectVoice());
 }
 
 for (const b of document.querySelectorAll("[data-say]")) {
@@ -556,6 +553,7 @@ function listenOutside() {
   es.onmessage = async (m) => {
     let ev;
     try { ev = JSON.parse(m.data); } catch { return; }
+    if (ev.type === "voice_download") { onVoiceDownload(ev); return; }
     if (ev.type !== "profile" || ev.rev === undefined || ev.rev === S.rev) return;
     if (!isDirty()) {
       try { applyLoaded(await getJSON("/api/profile")); } catch { return; }
@@ -576,14 +574,396 @@ $("outsideReload").addEventListener("click", async () => {
 });
 
 // ---------------------------------------------------------------------------
-// 声(このブラウザ)
+// 声: ナビの声(プロフィールに保存)と、このブラウザでの読み上げ
 // ---------------------------------------------------------------------------
+const ENGINE_LABEL = { kokoro: "Kokoro", vctk: "Piper・VCTK", l2arctic: "Piper・L2-ARCTIC", hfc_female: "Piper", hfc_male: "Piper", browser: "ブラウザ" };
+const GRADE = { "A": 10, "A-": 9, "B-": 7, "C+": 6, "C": 5, "C-": 4, "D+": 3, "D": 2, "D-": 1, "F+": 0 };
+const BROWSER_VOICE = { id: "browser", pack: "browser", name: "ブラウザの声", gender: "", accent: "",
+  desc: "この端末の読み上げの声(これまでの声)。端末ごとに声が違い、PC では作りません。", traits: null };
+const V = { cat: null, byId: new Map(), shown: 30, med: {}, wpm: [0, 0], wer: [0, 0], polling: 0 };
+
+function voiceById(id) { return id === "browser" ? BROWSER_VOICE : V.byId.get(id) || null; }
+function packReady(pack) {
+  if (pack === "browser") return true;
+  const st = V.cat && V.cat.status;
+  return !!(st && st.available && st.packs[pack] && st.packs[pack].downloaded);
+}
+function packInfo(pack) { return V.cat ? V.cat.packs.find((p) => p.id === pack) : null; }
+function fmtMB(n) { return n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`; }
+const fmtSigned = (x, unit = "") => (x > 0 ? "+" : "") + (Number.isInteger(x) ? x : x.toFixed(1)) + unit;
+
+function fillVoice(v) {
+  const d = (S.meta && S.meta.defaults.voice) || {};
+  v = { ...d, ...(v || {}) };
+  $("voice_id").value = v.id || "browser";
+  $("voiceMixRatio").value = v.mix_ratio;
+  $("voicePitch").value = v.pitch;
+  $("voiceBright").value = v.bright;
+  $("voiceExpr").value = v.expr;
+  $("voiceMood").checked = !!v.mood;
+  fillMixOptions(v.mix || "");
+}
+
+function collectVoice() {
+  const id = $("voice_id").value || "browser";
+  const mix = id.startsWith("kokoro:") && $("voiceMix").value !== id ? $("voiceMix").value : "";
+  return { id, mix, mix_ratio: Number($("voiceMixRatio").value), pitch: Number($("voicePitch").value),
+    bright: Number($("voiceBright").value), expr: Number($("voiceExpr").value), mood: $("voiceMood").checked };
+}
+
+/** 比べるときは、効かない値をそろえる(混ぜる声がなければ割合は関係ない など) */
+function voiceKey(v) {
+  const x = { ...v };
+  if (!x.mix) x.mix_ratio = null;
+  if (!String(x.id).startsWith("piper:")) x.expr = null;
+  return JSON.stringify(x);
+}
+
+function fillMixOptions(keep) {
+  const sel = $("voiceMix");
+  const cur = keep !== undefined ? keep : sel.value;
+  const id = $("voice_id").value;
+  sel.replaceChildren(el("option", "", "混ぜない"));
+  sel.firstElementChild.value = "";
+  if (V.cat) {
+    for (const v of V.cat.voices.filter((x) => x.pack === "kokoro" && x.id !== id)) {
+      const o = el("option", "", `${v.name}(${v.desc.split("・").slice(0, 2).join("・")})`);
+      o.value = v.id;
+      sel.appendChild(o);
+    }
+  } else if (cur) {
+    const o = el("option", "", cur);
+    o.value = cur;
+    sel.appendChild(o);
+  }
+  sel.value = cur && cur !== id ? cur : "";
+}
+
+function showVoiceValues() {
+  const p = Number($("voicePitch").value), b = Number($("voiceBright").value), e = Number($("voiceExpr").value);
+  $("voicePitch_out").textContent = p ? `${fmtSigned(p)} 半音` : "そのまま";
+  $("voiceBright_out").textContent = b ? fmtSigned(b) : "そのまま";
+  $("voiceExpr_out").textContent = e === 1 ? "そのまま" : `${e.toFixed(1)} 倍`;
+  $("voiceMixRatio_out").textContent = `${Math.round(Number($("voiceMixRatio").value) * 100)}%`;
+  const id = $("voice_id").value;
+  $("mixBox").hidden = !id.startsWith("kokoro:");
+  $("mixRatioBox").hidden = !$("voiceMix").value;
+  $("exprBox").hidden = !id.startsWith("piper:");
+}
+
+function renderVoiceNow() {
+  const v = collectVoice();
+  const info = voiceById(v.id);
+  const mix = v.mix ? voiceById(v.mix) : null;
+  $("voiceNowName").textContent = info ? (info.pack === "browser" ? info.name : `${info.name}(${ENGINE_LABEL[info.pack]})`)
+    + (mix ? ` + ${mix.name} ${Math.round(v.mix_ratio * 100)}%` : "") : v.id;
+  const adj = [v.pitch && `高さ ${fmtSigned(v.pitch)}`, v.bright && `明るさ ${fmtSigned(v.bright)}`,
+    v.id.startsWith("piper:") && v.expr !== 1 && `抑揚 ${v.expr.toFixed(1)}`, v.mood && "気持ちで変わる"].filter(Boolean);
+  $("voiceNowDesc").textContent = [info && info.pack !== "browser" ? info.desc : "", adj.join("・")].filter(Boolean).join(" ・ ");
+  const warn = $("voiceWarn");
+  let msg = "";
+  if (v.id !== "browser" && V.cat) {
+    if (!V.cat.status.available) msg = `この PC では声を作れません: ${V.cat.status.reason}。会話ではブラウザの声で読みます。`;
+    else {
+      const need = [...new Set([info, mix].filter(Boolean).map((x) => x.pack))].filter((p) => !packReady(p));
+      if (need.length) {
+        const st = V.cat.status.packs[need[0]] || {};
+        msg = st.state === "downloading"
+          ? `「${packInfo(need[0]).label}」をダウンロードしています… ${Math.round((100 * (st.done || 0)) / (st.total || 1))}%`
+          : `この声を使うには「${packInfo(need[0]).label}」(${fmtMB(packInfo(need[0]).size)})のダウンロードが必要です。下の「声のモデル」からダウンロードできます。それまでは会話でブラウザの声を使います。`;
+      }
+    }
+  }
+  warn.textContent = msg;
+  warn.hidden = !msg;
+  for (const li of $("voiceList").children) {
+    const on = li.dataset.id === v.id;
+    li.classList.toggle("on", on);
+    const b = li.querySelector(".v-pick");
+    if (b) { b.textContent = on ? "選択中" : "選ぶ"; b.setAttribute("aria-pressed", String(on)); }
+  }
+}
+
+function quantile(xs, q) {
+  const s = xs.filter((x) => typeof x === "number").sort((a, b) => a - b);
+  return s.length ? s[Math.min(s.length - 1, Math.max(0, Math.round(q * (s.length - 1))))] : 0;
+}
+
+/** 測った値から、声の一覧に出す短い印を作る(高さは同じ性別の声の中で比べる) */
+function traitTags(v) {
+  const t = v.traits;
+  if (!t) return [];
+  const out = [];
+  const med = V.med[v.gender];
+  if (t.f0 && med) out.push([t.f0 > med * 1.08 ? "高めの声" : t.f0 < med * 0.92 ? "低めの声" : "ふつうの高さ", ""]);
+  if (t.wpm) {
+    if (t.wpm <= V.wpm[0]) out.push(["ゆっくり", ""]);
+    else if (t.wpm >= V.wpm[1]) out.push(["速め", ""]);
+  }
+  if (typeof t.wer === "number") {
+    if (t.wer <= V.wer[0]) out.push(["聞き取りやすい", "good"]);
+    else if (t.wer >= V.wer[1]) out.push(["聞き取りにくめ", ""]);
+  }
+  return out;
+}
+
+function traitTitle(v) {
+  const t = v.traits;
+  if (!t) return "";
+  return [t.f0 && `声の高さ ${t.f0} Hz`, t.wpm && `話す速さ ${t.wpm} 語/分`, t.bright && `明るさ ${t.bright} Hz`,
+    typeof t.wer === "number" && `Whisper の聞き取り誤り ${t.wer}%`].filter(Boolean).join(" ・ ");
+}
+
+function filteredVoices() {
+  if (!V.cat) return [];
+  const eng = $("vfEngine").value, g = $("vfGender").value, acc = $("vfAccent").value;
+  const group = V.cat.accents.find((a) => a.id === acc);
+  let list = V.cat.voices.filter((v) => (!eng || (eng === "kokoro" ? v.pack === "kokoro" : v.pack !== "kokoro"))
+    && (!g || v.gender === g) && (!group || group.members.includes(v.accent)));
+  const t = (v, k) => (v.traits && typeof v.traits[k] === "number" ? v.traits[k] : null);
+  const by = {
+    rec: (v) => -((v.pack === "kokoro" ? GRADE[v.grade] ?? 5 : 6) - (t(v, "wer") ?? 8) * 0.4),
+    clear: (v) => t(v, "wer") ?? 999,
+    high: (v) => -(t(v, "f0") ?? 0),
+    low: (v) => t(v, "f0") ?? 999,
+    slow: (v) => t(v, "wpm") ?? 999,
+    fast: (v) => -(t(v, "wpm") ?? 0),
+  }[$("vfSort").value] || (() => 0);
+  list = list.map((v, i) => [by(v), i, v]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]);
+  if (!eng && !g && !acc) list.unshift(BROWSER_VOICE);
+  return list;
+}
+
+function voiceItem(v) {
+  const li = el("li", "voice-item");
+  li.dataset.id = v.id;
+  const play = el("button", "v-play", "▶");
+  play.type = "button";
+  play.title = "声そのもの(調整なし)で聞く";
+  play.setAttribute("aria-label", `${v.name} を聞く`);
+  play.addEventListener("click", () => previewVoice(v, li));
+  const main = el("div", "v-main");
+  const head = el("div");
+  head.append(el("span", "v-name", v.name), el("span", "v-eng", ENGINE_LABEL[v.pack] || ""));
+  main.append(head, el("div", "v-desc", v.desc));
+  const tags = el("div", "v-tags");
+  for (const [text, cls] of traitTags(v)) tags.appendChild(el("span", "vtag " + cls, text));
+  if (v.pack !== "browser" && !packReady(v.pack)) tags.appendChild(el("span", "vtag dl", "要ダウンロード"));
+  if (tags.children.length) main.appendChild(tags);
+  main.title = traitTitle(v);
+  const pick = el("button", "v-pick", "選ぶ");
+  pick.type = "button";
+  pick.addEventListener("click", () => pickVoice(v.id, true));
+  li.append(play, main, pick);
+  return li;
+}
+
+function renderVoiceList() {
+  const list = filteredVoices();
+  const box = $("voiceList");
+  box.replaceChildren(...list.slice(0, V.shown).map(voiceItem));
+  if (!list.length) box.appendChild(el("li", "empty", "当てはまる声がありません。絞り込みを変えてください。"));
+  const n = list.filter((v) => v.pack !== "browser").length;
+  $("voiceCount").textContent = V.cat ? `${n} 声${n > V.shown ? `(${V.shown} 件まで表示)` : ""}。▶ で声そのものを聞けます。名前にマウスを当てると、測った値が出ます。` : "";
+  $("voiceMore").hidden = list.length <= V.shown;
+  renderVoiceNow();
+}
+
+function renderPacks() {
+  const box = $("packList");
+  if (!V.cat) return;
+  const st = V.cat.status;
+  box.replaceChildren();
+  for (const p of V.cat.packs) {
+    const s = st.packs[p.id] || {};
+    const li = el("li");
+    const head = el("div", "pack-head");
+    head.append(el("strong", "", p.label), el("span", "muted small", `${p.count} 声 ・ ${fmtMB(p.size)} ・ ${p.license}`));
+    if (s.downloaded) head.appendChild(el("span", "pack-state", "✓ ダウンロード済み"));
+    else if (s.state === "downloading") head.appendChild(el("span", "pack-state muted", `ダウンロード中 ${Math.round((100 * (s.done || 0)) / (s.total || p.size))}%`));
+    else if (st.available) {
+      const b = el("button", "chip-btn", s.state === "error" ? "もう一度ダウンロード" : "ダウンロード");
+      b.type = "button";
+      b.addEventListener("click", () => startDownload(p.id));
+      head.appendChild(b);
+    }
+    li.appendChild(head);
+    if (s.state === "downloading") {
+      const bar = el("div", "dl-bar");
+      const fill = el("span");
+      fill.style.width = `${Math.round((100 * (s.done || 0)) / (s.total || p.size))}%`;
+      bar.appendChild(fill);
+      li.appendChild(bar);
+    }
+    if (s.state === "error") li.appendChild(el("div", "warn-text small", `ダウンロードできませんでした: ${s.error || ""}`));
+    li.appendChild(el("div", "pack-desc", p.desc));
+    const credit = el("div", "pack-desc");
+    credit.append(`${p.credit} ・ `);
+    const a = el("a", "", p.license);
+    a.href = p.license_url;
+    a.target = "_blank";
+    a.rel = "noopener";
+    credit.appendChild(a);
+    if (p.note) credit.append(` ・ ${p.note}`);
+    li.appendChild(credit);
+    box.appendChild(li);
+  }
+  $("voiceEngineNote").textContent = st.available
+    ? "モデルは Hugging Face からこの PC にダウンロードします(版は固定)。声はこの PC で作り、外には送りません。"
+    : `この PC では声を作れません: ${st.reason}`;
+}
+
+async function loadVoiceCatalog() {
+  try {
+    V.cat = await getJSON("/api/voices");
+  } catch (e) {
+    $("packList").replaceChildren(el("li", "empty", "声の一覧を読み込めませんでした: " + e.message));
+    return;
+  }
+  V.byId = new Map(V.cat.voices.map((v) => [v.id, v]));
+  const tr = V.cat.voices.map((v) => v.traits).filter(Boolean);
+  for (const g of ["F", "M"]) V.med[g] = quantile(V.cat.voices.filter((v) => v.gender === g && v.traits).map((v) => v.traits.f0), 0.5);
+  V.wpm = [quantile(tr.map((t) => t.wpm), 0.2), quantile(tr.map((t) => t.wpm), 0.8)];
+  // 聞き取りやすさは 8 文(約 65 語)で測った値なので、1 声ずつの差は ±3% ほどぶれる。
+  // 順位ではなく、はっきりした所だけ印を付ける(2 語以下 / 15% 以上)。docs/navi_voice.md
+  V.wer = [3.5, 15];
+  const acc = $("vfAccent");
+  acc.replaceChildren(el("option", "", "どの地域の英語でも"));
+  acc.firstElementChild.value = "";
+  for (const a of V.cat.accents) {
+    const n = V.cat.voices.filter((v) => a.members.includes(v.accent)).length;
+    if (!n) continue;
+    const o = el("option", "", `${a.label}(${n})`);
+    o.value = a.id;
+    acc.appendChild(o);
+  }
+  fillMixOptions();
+  renderPacks();
+  renderVoiceList();
+  showVoiceValues();
+  if (Object.values(V.cat.status.packs).some((s) => s.state === "downloading")) pollDownloads();
+}
+
+async function refreshVoiceStatus() {
+  try { V.cat.status = await getJSON("/api/voices/status"); } catch { return; }
+  renderPacks();
+  renderVoiceList();
+}
+
+function pollDownloads() {
+  clearTimeout(V.polling);
+  V.polling = setTimeout(async () => {
+    await refreshVoiceStatus();
+    const active = Object.values(V.cat.status.packs).some((s) => s.state === "downloading");
+    if (active) pollDownloads();
+  }, 1500);
+}
+
+async function startDownload(pack) {
+  const p = packInfo(pack);
+  if (!p) return;
+  const lic = p.note ? `\n${p.license}: ${p.note}` : "";
+  if (!confirm(`「${p.label}」(${fmtMB(p.size)})を Hugging Face からこの PC にダウンロードします。${lic}\nよろしいですか?`)) return false;
+  try {
+    const st = await sendJSON("POST", "/api/voices/download", { pack });
+    V.cat.status.packs[pack] = { ...(V.cat.status.packs[pack] || {}), ...st, downloaded: st.state === "done" };
+    toast(st.state === "done" ? "ダウンロード済みです" : `「${p.label}」のダウンロードを始めました。終わるまで少し待ってください。`);
+    renderPacks();
+    renderVoiceNow();
+    pollDownloads();
+    return true;
+  } catch (e) {
+    toast("ダウンロードを始められませんでした: " + e.message, 5000);
+    return false;
+  }
+}
+
+function onVoiceDownload(ev) {
+  if (!V.cat) return;
+  const was = V.cat.status.packs[ev.pack] || {};
+  V.cat.status.packs[ev.pack] = { ...was, ...ev, downloaded: ev.state === "done" };
+  if (ev.state === "done" && !was.downloaded) {
+    toast(`「${packInfo(ev.pack).label}」のダウンロードが終わりました`);
+    renderVoiceList();
+  }
+  if (ev.state === "error" && was.state !== "error") toast(`ダウンロードできませんでした: ${ev.error}`, 6000);
+  renderPacks();
+  renderVoiceNow();
+}
+
+function sampleLine() {
+  const nv = collect();
+  return `Hi, I'm ${nv.name || S.learnedName || "Navi"}! It's really nice to talk with you. What did you do today?`;
+}
+
+function clearPlaying() { for (const li of $("voiceList").querySelectorAll(".playing")) li.classList.remove("playing"); }
+
+/** 一覧の ▶: 声そのもの(調整なし)で聞く */
+async function previewVoice(v, li) {
+  if (v.pack === "browser") { clearPlaying(); speakBrowser(sampleLine()); return; }
+  if (!V.cat.status.available) { toast(`この PC では声を作れません: ${V.cat.status.reason}`, 5000); return; }
+  if (!packReady(v.pack)) {
+    const st = V.cat.status.packs[v.pack] || {};
+    if (st.state === "downloading") { toast("ダウンロード中です。終わると聞けます。"); return; }
+    await startDownload(v.pack);
+    return;
+  }
+  clearPlaying();
+  li.classList.add("playing");
+  try {
+    setReadings();
+    await tts.preview(sampleLine(), { id: v.id, mix: "", mix_ratio: 0.3, pitch: 0, bright: 0, expr: 1, mood: false });
+  } catch (e) {
+    li.classList.remove("playing");
+    toast("声を作れませんでした: " + e.message, 5000);
+  }
+}
+
+function pickVoice(id, play) {
+  $("voice_id").value = id;
+  if ($("voiceMix").value === id) $("voiceMix").value = "";
+  fillMixOptions();
+  onInput();
+  showVoiceValues();
+  const info = voiceById(id);
+  if (play && info && (info.pack === "browser" || packReady(info.pack))) speakAs(sampleLine(), collectVoice());
+}
+
+function speakBrowser(text) {
+  const was = tts.enabled;
+  tts.enabled = true;
+  tts.cancel();
+  tts.say(text);
+  tts.enabled = was;
+}
+
+function setReadings() {
+  const nv = collect();
+  const navi = nv.name || S.learnedName || "Navi";
+  tts.readings = [[navi, nv.name_reading], [nv.user_name, nv.user_name_reading],
+    [nv.user_nickname, nv.user_name ? "" : nv.user_name_reading]].filter(([a, b]) => a && b);
+}
+
+/** voice(保存前の設定でもよい)で読む。PC の声が使えなければブラウザの声で読む */
+async function speakAs(text, voice) {
+  setReadings();
+  const info = voice && voice.id !== "browser" ? voiceById(voice.id) : null;
+  if (info) {
+    const need = [info.pack, voice.mix ? "kokoro" : ""].filter(Boolean).filter((p) => !packReady(p));
+    if (V.cat && V.cat.status.available && !need.length) {
+      try { await tts.preview(text, voice); return; }
+      catch (e) { toast(`PC で作る声で読めませんでした(${e.message})。ブラウザの声で読みます。`, 5000); }
+    } else {
+      toast("この声のモデルがまだないので、ブラウザの声で読みます。", 4000);
+    }
+  }
+  speakBrowser(text);
+}
+
 function setupVoice() {
   tts.init();
-  if (!tts.available()) {
-    $("voiceSelect").disabled = true;
-    $("ttsToggle").disabled = true;
-  }
+  tts.onState = (mode) => { if (!mode) clearPlaying(); };
+  if (!tts.hasSpeech()) $("voiceSelect").disabled = true;
   tts.onVoices = (voices) => {
     const sel = $("voiceSelect");
     sel.replaceChildren();
@@ -595,15 +975,148 @@ function setupVoice() {
     if (tts.voice) sel.value = tts.voice.voiceURI;
   };
   if (tts.voices.length) tts.onVoices(tts.voices);
-  $("voiceSelect").addEventListener("change", (e) => { tts.setVoice(e.target.value); sayWith("Hi! This is how I sound now."); });
+  // このブラウザだけの設定と絞り込みは、プロフィールの「変更」に数えない
+  for (const id of ["voiceFilters", "voiceSelect", "rateInput", "volInput", "ttsToggle", "autoTrToggle"]) {
+    for (const t of ["input", "change"]) $(id).addEventListener(t, (e) => e.stopPropagation());
+  }
+  $("voiceSelect").addEventListener("change", (e) => { tts.setVoice(e.target.value); speakBrowser("Hi! This is how I sound now."); });
   $("rateInput").value = tts.rate;
   $("rateLabel").textContent = Number(tts.rate).toFixed(2);
   $("rateInput").addEventListener("input", (e) => { tts.setRate(Number(e.target.value)); $("rateLabel").textContent = tts.rate.toFixed(2); });
+  $("volInput").value = tts.volume;
+  $("volLabel").textContent = `${Math.round(tts.volume * 100)}%`;
+  $("volInput").addEventListener("input", (e) => { tts.setVolume(Number(e.target.value)); $("volLabel").textContent = `${Math.round(tts.volume * 100)}%`; });
   $("ttsToggle").checked = tts.enabled;
   $("ttsToggle").addEventListener("change", (e) => tts.setEnabled(e.target.checked));
   $("autoTrToggle").checked = store.get("autoTr", false);
   $("autoTrToggle").addEventListener("change", (e) => store.set("autoTr", e.target.checked));
-  $("voiceTest").addEventListener("click", () => sayWith("Hi! Nice to talk with you."));
+  $("voiceTry").addEventListener("click", () => speakAs(sampleLine(), collectVoice()));
+  $("voiceAdjReset").addEventListener("click", () => {
+    $("voicePitch").value = 0; $("voiceBright").value = 0; $("voiceExpr").value = 1;
+    onInput();
+  });
+  for (const id of ["vfEngine", "vfGender", "vfAccent", "vfSort"]) $(id).addEventListener("change", () => { V.shown = 30; renderVoiceList(); });
+  $("voiceMore").addEventListener("click", () => { V.shown += 40; renderVoiceList(); });
+  $("vfRandom").addEventListener("click", () => {
+    const list = filteredVoices().filter((v) => v.pack !== "browser" && packReady(v.pack) && v.id !== $("voice_id").value);
+    if (!list.length) { toast("ダウンロード済みの声から選びます。先に声のモデルをダウンロードしてください。", 5000); return; }
+    const v = list[Math.floor(Math.random() * list.length)];
+    pickVoice(v.id, true);
+    const li = $("voiceList").querySelector(`[data-id="${CSS.escape(v.id)}"]`);
+    if (li) li.scrollIntoView({ block: "nearest" });
+    toast(`${v.name}(${v.desc.split("・").slice(0, 2).join("・")})を選びました`);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// キャラクター会話 API: キーの作成・削除、公開範囲(LAN)
+// ---------------------------------------------------------------------------
+const API = { base: "", lanAddrs: [] };
+
+function fmtWhen(ts) {
+  return ts ? new Date(ts * 1000).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "まだ";
+}
+
+function copyText(text, done = "コピーしました") {
+  const ok = () => toast(done);
+  if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(ok, () => fallbackCopy(text, ok));
+  else fallbackCopy(text, ok);
+}
+function fallbackCopy(text, ok) {
+  const t = el("textarea");
+  t.value = text;
+  document.body.appendChild(t);
+  t.select();
+  try { document.execCommand("copy"); ok(); } catch { toast("コピーできませんでした。選んでコピーしてください"); }
+  t.remove();
+}
+
+function renderApi(j) {
+  API.base = j.urls[0];
+  const urls = $("apiUrls");
+  urls.replaceChildren();
+  for (const u of j.urls) {
+    const row = el("div", "api-url");
+    row.append(el("span", "muted small", u === j.urls[0] ? "この PC から" : "LAN から"), el("code", "", u));
+    const b = el("button", "chip-btn", "コピー");
+    b.type = "button";
+    b.addEventListener("click", () => copyText(u));
+    row.appendChild(b);
+    urls.appendChild(row);
+  }
+  const box = $("apiKeys");
+  box.replaceChildren();
+  if (!j.keys.length) box.appendChild(el("li", "empty", "まだキーはありません。下で名前を付けて作ってください。"));
+  for (const k of j.keys) {
+    const li = el("li");
+    const head = el("div", "pack-head");
+    head.append(el("strong", "", k.name), el("code", "muted small", `${k.prefix}…`),
+      el("span", "tag", k.scopes.includes("main") ? "キャラクター・本人" : "キャラクター"));
+    const del = el("button", "chip-btn danger-text", "削除");
+    del.type = "button";
+    del.addEventListener("click", async () => {
+      if (!confirm(`キー「${k.name}」を削除します。このキーを使っているアプリは使えなくなります。よろしいですか?`)) return;
+      try { await sendJSON("POST", `/api/apikeys/${encodeURIComponent(k.id)}/delete`, {}); toast("削除しました"); loadApi(); }
+      catch (e) { toast("削除できませんでした: " + e.message); }
+    });
+    head.appendChild(del);
+    li.append(head, el("div", "pack-desc", `作成 ${fmtWhen(k.created)} ・ 最後に使った日時 ${fmtWhen(k.last_used)} ・ ${k.uses || 0} 回`));
+    box.appendChild(li);
+  }
+  $("apiLan").checked = !!j.lan_saved;
+  $("apiLanNote").textContent = j.lan
+    ? "いまは同じ LAN の端末からも使えます(API キーが必要です)。"
+    : (j.lan_saved ? "次に起動したときから、同じ LAN の端末からも使えるようになります。" : "いまはこの PC からだけ使えます。")
+      + (j.lan_saved !== j.lan ? " サーバを起動し直すと切り替わります。" : "");
+  $("apiExample").textContent = apiExample(API.base);
+}
+
+function apiExample(base) {
+  return `# キャラクターとして話す(session ごとに会話が続きます)
+curl ${base}/chat -H "Authorization: Bearer <API キー>" -H "Content-Type: application/json" \\
+  -d '{"message": "Hi! Who are you?", "session": "my-app", "speaker": "Taro"}'
+
+# 返事にナビの声(WAV)を付ける・少しずつ受け取る
+#   "voice": true  /  "stream": true(文ができるたびに声つきで届きます)
+
+# OpenAI 互換(Python の openai ライブラリ)
+from openai import OpenAI
+client = OpenAI(base_url="${base}", api_key="<API キー>")
+r = client.chat.completions.create(
+    model="navi-character",          # ナビ本人なら "navi"(本人の権限つきのキー)
+    messages=[{"role": "user", "content": "Hello!"}])
+print(r.choices[0].message.content)
+
+# ナビの声で読み上げる(mp3 / wav / opus / aac / flac / pcm)
+curl ${base}/audio/speech -H "Authorization: Bearer <API キー>" -H "Content-Type: application/json" \\
+  -d '{"input": "Hello there!", "response_format": "mp3"}' -o hello.mp3`;
+}
+
+async function loadApi() {
+  try { renderApi(await getJSON("/api/apikeys")); }
+  catch (e) { $("apiKeys").replaceChildren(el("li", "empty", "読み込めませんでした: " + e.message)); }
+}
+
+function setupApi() {
+  $("apiKeyCreate").addEventListener("click", async () => {
+    const name = $("apiKeyName").value.trim();
+    const main = $("apiKeyMain").checked;
+    if (main && !confirm("ナビ本人として話せるキーを作ります。このキーを持つアプリの会話は、ナビの記憶・成長に反映されます。よろしいですか?")) return;
+    try {
+      const j = await sendJSON("POST", "/api/apikeys", { name, main });
+      $("apiSecretText").textContent = j.secret;
+      $("apiSecret").hidden = false;
+      $("apiKeyName").value = "";
+      $("apiKeyMain").checked = false;
+      toast("キーを作りました。今だけ表示されるので、コピーしてください", 6000);
+      loadApi();
+    } catch (e) { toast("作れませんでした: " + e.message); }
+  });
+  $("apiSecretCopy").addEventListener("click", () => copyText($("apiSecretText").textContent, "キーをコピーしました"));
+  $("apiLan").addEventListener("change", async (e) => {
+    try { await sendJSON("POST", "/api/apikeys/settings", { lan: e.target.checked }); loadApi(); toast("保存しました。サーバを起動し直すと切り替わります。"); }
+    catch (err) { toast("保存できませんでした: " + err.message); }
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -805,18 +1318,24 @@ function setupHearing() {
   setupVoice();
   setupConnection();
   setupHearing();
-  if (!(await checkServer())) { $("loading").textContent = "サーバに接続できないため、設定を読み込めません。"; return; }
+  setupApi();
+  const health = await checkServer();
+  if (!health) { $("loading").textContent = "サーバに接続できないため、設定を読み込めません。"; return; }
+  if (health.outdated) { $("loading").textContent = RESTART_HELP; return; }
   try {
     S.meta = await getJSON("/api/profile/meta");
     buildSelects();
     setupPresets();
     await load();
+    await loadVoiceCatalog();
     listenOutside();
     loadHearing();
     loadHearList();
+    loadApi();
     if (location.hash) { const t = document.querySelector(location.hash); if (t) t.scrollIntoView(); }
   } catch (e) {
-    $("loading").textContent = "設定の読み込みに失敗しました: " + e.message;
-    toast("設定の読み込みに失敗しました: " + e.message);
+    const hint = /not found/i.test(e.message) ? ` ${RESTART_HELP}` : "";
+    $("loading").textContent = "設定の読み込みに失敗しました: " + e.message + hint;
+    toast("設定の読み込みに失敗しました: " + e.message, 6000);
   }
 })();
