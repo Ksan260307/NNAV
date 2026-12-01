@@ -437,6 +437,16 @@ class TalkNavi:
         if mem.taught[-5:]:
             lines.append("Expressions you taught recently (reuse them so they stick): "
                          + "; ".join(mem.taught[-5:]))
+        try:                                   # 学習画面の「今日の目標フレーズ」(まだ会話で使っていないもの)
+            targets = [c["back"] for c in self.learning.targets_today() if not c.get("used_today")]
+        except Exception:  # noqa: BLE001 - 学習の記録が読めなくても会話は続ける
+            targets = []
+        if targets:
+            lines.append("\n# Phrases the operator is practicing today (from their study cards)\n"
+                         + "\n".join(f"- {t}" for t in targets)
+                         + "\nWhen it fits naturally, create a chance for them to use one (for example, ask "
+                           "something it answers well). When they use one, notice it with a short, warm reaction. "
+                           "Never force it or turn the chat into a quiz.")
 
         lines.append(f"\n# Now: {datetime.now().strftime('%A %Y-%m-%d %H:%M')} "
                      f"(conversation turn {turn}).")
@@ -499,6 +509,10 @@ class TalkNavi:
                         if a and a.lower() != text.lower() and a not in alt_texts:
                             alt_texts.append(a)
                 uid = self._new_id()
+                try:                           # 今日の目標フレーズを使えたか(学習画面の記録に残す)
+                    used = self.learning.note_used(text)
+                except Exception:  # noqa: BLE001
+                    used = []
                 umsg = {"id": uid, "role": "user", "text": text, "ts": time.time(),
                         "source": source}
                 if fixes:
@@ -512,6 +526,12 @@ class TalkNavi:
                 self.mood.on_input(len(text.split()))
                 self.proactive_streak = 0
                 system = self.system_blocks()
+                if used:
+                    system[-1]["text"] += (
+                        "\n\nThe operator just used today's practice phrase "
+                        + ", ".join(f'"{u["back"]}"' for u in used)
+                        + " naturally. React warmly in a few words, then keep talking.")
+                    self.journal.record("used_phrase", id=uid, phrases=[u["back"] for u in used])
                 if alt_texts:
                     system[-1]["text"] += (
                         "\n\n# Speech recognition for the operator's last message\n"
@@ -536,8 +556,8 @@ class TalkNavi:
                                       + " を追加")
             # スマホのコントローラー(と、ほかの画面)にも会話を流す
             self.bus.publish({"type": "chat_user", "id": uid, "text": text, "source": source,
-                              "origin": origin, "fixed": fixed})
-            yield {"type": "user", "id": uid, "text": text, "fixed": fixed}
+                              "origin": origin, "fixed": fixed, "used": used})
+            yield {"type": "user", "id": uid, "text": text, "fixed": fixed, "used": used}
 
             aid = self._new_id()
             parts: List[str] = []

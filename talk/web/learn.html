@@ -18,8 +18,11 @@
   <nav class="tabs" id="tabs" role="tablist" aria-label="学ぶ">
     <button type="button" role="tab" data-tab="today" aria-selected="true">今日</button>
     <button type="button" role="tab" data-tab="review">復習</button>
+    <button type="button" role="tab" data-tab="lessons">文法</button>
+    <button type="button" role="tab" data-tab="quiz">クイズ</button>
     <button type="button" role="tab" data-tab="speak">発音</button>
     <button type="button" role="tab" data-tab="dictation">書き取り</button>
+    <button type="button" role="tab" data-tab="write">英作文</button>
     <button type="button" role="tab" data-tab="scenes">ロールプレイ</button>
     <button type="button" role="tab" data-tab="cards">カード</button>
     <button type="button" role="tab" data-tab="progress">記録</button>
@@ -28,21 +31,48 @@
   <main class="content">
     <!-- 今日 -->
     <section class="card tab" id="tab-today" role="tabpanel">
-      <h2>今日の学習 <span class="streak" id="streak"></span></h2>
-      <p class="muted small" id="localNote" hidden>ローカル版(Claude を使わない)で動いています。学習画面の機能はすべて使えます。</p>
+      <div class="today-head">
+        <h2>今日の学習 <span class="streak" id="streak"></span></h2>
+        <div class="lv" id="lvBox" title="XP は学習するとたまります">
+          <span class="lv-badge" id="lvBadge">Lv 1</span>
+          <div class="lv-bar"><span id="lvFill"></span></div>
+          <span class="muted small" id="lvText"></span>
+        </div>
+      </div>
+      <p class="muted small" id="localNote" hidden>ローカル版(Claude を使わない)で動いています。英作文は決まりで確かめ、AI のロールプレイは使えません。ほかの機能はすべて使えます。</p>
+      <div class="xp-goal" id="xpGoal"></div>
       <ul class="goals" id="goals"></ul>
       <p class="small" id="todayNote"></p>
+      <h3>おすすめ</h3>
+      <ul class="recs" id="recs"></ul>
+      <h3>🎯 会話で使ってみるフレーズ <span class="muted small">ナビとの会話で使うと、記録されて XP がもらえます</span></h3>
+      <ul class="targets" id="targets"></ul>
+      <div class="row-chips">
+        <button type="button" class="chip-btn" id="tgShuffle">ほかのフレーズにする</button>
+        <a class="chip-btn" href="index.html">会話で使ってみる →</a>
+      </div>
       <h3>あなたがよく間違える形 <span class="muted small">ナビとの会話から</span></h3>
       <ul class="mistakes" id="todayMistakes"><li class="empty">まだありません。ナビと話すと、ここに出てきます。</li></ul>
       <details class="help-box">
         <summary>使い方</summary>
         <ol class="small">
-          <li><strong>カード</strong>で教材(会話を続けるひとこと・旅行・仕事など)を追加します。ナビとの会話で見つかったあなたの間違いや、ナビが教えた表現も、自動でカードになります。会話の「⭐ 覚える」でも追加できます。</li>
-          <li><strong>復習</strong>で、カードを声で(または入力で)答えます。覚えた度合いに合わせて、次に出る日が決まります(間隔反復)。</li>
-          <li><strong>発音</strong>はナビの声をまねして言い、聞き取れた単語を確かめます。<strong>書き取り</strong>は聞いた英語を書きます。</li>
-          <li><strong>ロールプレイ</strong>では、カフェ・ホテル・病院などでナビが相手役になります。</li>
+          <li>はじめての人は<strong>レベル診断</strong>(おすすめに出ます)で、合うレッスンと教材を見つけましょう。</li>
+          <li><strong>カード</strong>で教材(17 種類・348 フレーズ)を追加します。会話で見つかった間違いやナビが教えた表現、会話の「⭐ 覚える」も自動でカードになります。</li>
+          <li><strong>復習</strong>で、カードを声か入力で答えます。覚えた度合いで、次に出る日が決まります(間隔反復)。</li>
+          <li><strong>文法</strong>は日本語を話す人がつまずきやすい 18 のレッスン、<strong>クイズ</strong>は意味・聞き取り・並べ替え・穴埋め・瞬間英作文。</li>
+          <li><strong>発音</strong>ではナビの声のまね(シャドーイング)と、L と R などの聞き分け・言い分け。<strong>英作文</strong>はナビが直してくれます。</li>
+          <li><strong>ロールプレイ</strong>は台本の 24 場面と、AI と自由に話す場面。🎯 のフレーズは、ナビとの会話で使ってみましょう。</li>
         </ol>
       </details>
+    </section>
+
+    <!-- レベル診断(タブには出さない) -->
+    <section class="card tab" id="tab-placement" role="tabpanel" hidden>
+      <div class="scene-head">
+        <h2>レベル診断 <span class="muted small" id="plProgress"></span></h2>
+        <button type="button" class="chip-btn" id="plQuit">やめる</button>
+      </div>
+      <div id="plBody"></div>
     </section>
 
     <!-- 復習 -->
@@ -50,8 +80,15 @@
       <h2>復習 <span class="muted small" id="reviewCount"></span></h2>
       <div class="empty-box" id="reviewEmpty" hidden></div>
       <div class="drill" id="reviewBox" hidden>
-        <div class="q-kind" id="rvKind"></div>
+        <div class="q-head">
+          <div class="q-kind" id="rvKind"></div>
+          <div class="q-tools">
+            <button type="button" class="act" id="rvTarget" title="今日の会話で使ってみるフレーズにする">🎯</button>
+            <button type="button" class="act" id="rvEdit" title="カードを直す">✎ 直す</button>
+          </div>
+        </div>
         <div class="q-front" id="rvFront"></div>
+        <div class="edit-box" id="rvEditBox" hidden></div>
         <div class="row-chips" id="rvListen" hidden>
           <button type="button" class="chip-btn" id="rvPlay">▶ 聞く</button>
           <button type="button" class="chip-btn" id="rvSlow">🐢 ゆっくり</button>
@@ -65,24 +102,67 @@
         </div>
         <div class="result" id="rvResult" hidden></div>
         <div class="grades" id="rvGrades" hidden></div>
+        <p class="muted small kbd-help">キーボード: Enter 確かめる / Space 答えを見る / 1〜4 評価 / R 声で答える / P 聞く</p>
+      </div>
+    </section>
+
+    <!-- 文法 -->
+    <section class="card tab" id="tab-lessons" role="tabpanel" hidden>
+      <h2>文法 <span class="muted small" id="lsCount"></span></h2>
+      <div id="lessonList"></div>
+      <div class="lesson" id="lesson" hidden>
+        <div class="scene-head">
+          <div><strong id="lsTitle"></strong> <span class="tag" id="lsLevel"></span></div>
+          <button type="button" class="chip-btn" id="lsBack">一覧に戻る</button>
+        </div>
+        <div class="lesson-body" id="lsBody"></div>
+        <h3>練習 <span class="muted small" id="lsProgress"></span></h3>
+        <div class="drill-box" id="lsDrill"></div>
+      </div>
+    </section>
+
+    <!-- クイズ -->
+    <section class="card tab" id="tab-quiz" role="tabpanel" hidden>
+      <h2>クイズ <span class="muted small">10 問。間違えた文はカードにできます</span></h2>
+      <div id="quizSetup">
+        <div class="mode-chips" id="qzKinds" role="radiogroup" aria-label="クイズの種類"></div>
+        <p class="muted small" id="qzKindHelp"></p>
+        <label class="field">問題にする文 <select id="qzSource" class="src-select"></select></label>
+        <button type="button" class="primary" id="qzStart">はじめる</button>
+      </div>
+      <div id="quizRun" hidden>
+        <div class="scene-head"><span class="muted small" id="qzProgress"></span><button type="button" class="chip-btn" id="qzQuit">やめる</button></div>
+        <div class="drill-box" id="qzDrill"></div>
       </div>
     </section>
 
     <!-- 発音 -->
     <section class="card tab" id="tab-speak" role="tabpanel" hidden>
-      <h2>発音 <span class="muted small">ナビの声をまねして言う</span></h2>
-      <label class="field">文 <select id="spSource" class="src-select"></select></label>
-      <div class="drill">
-        <div class="q-front en" id="spText">-</div>
-        <div class="muted small" id="spJa"></div>
-        <div class="row-chips">
-          <button type="button" class="chip-btn" id="spPlay">▶ 聞く</button>
-          <button type="button" class="chip-btn" id="spSlow">🐢 ゆっくり</button>
-          <button type="button" class="chip-btn" id="spHide">文字を隠す</button>
+      <h2>発音</h2>
+      <div class="mode-chips" id="spModes" role="radiogroup" aria-label="発音の練習">
+        <button type="button" data-mode="shadow" aria-pressed="true">まねして言う</button>
+        <button type="button" data-mode="listen" aria-pressed="false">聞き分け</button>
+        <button type="button" data-mode="say" aria-pressed="false">言い分け</button>
+      </div>
+      <div id="spShadow">
+        <label class="field">文 <select id="spSource" class="src-select"></select></label>
+        <div class="drill">
+          <div class="q-front en" id="spText">-</div>
+          <div class="muted small" id="spJa"></div>
+          <div class="row-chips">
+            <button type="button" class="chip-btn" id="spPlay">▶ 聞く</button>
+            <button type="button" class="chip-btn" id="spSlow">🐢 ゆっくり</button>
+            <button type="button" class="chip-btn" id="spHide">文字を隠す</button>
+          </div>
+          <button type="button" class="mic-btn big" id="spMic">🎙 まねして言う</button>
+          <div class="result" id="spResult" hidden></div>
+          <button type="button" class="wide-btn" id="spNext">次の文 →</button>
         </div>
-        <button type="button" class="mic-btn big" id="spMic">🎙 まねして言う</button>
-        <div class="result" id="spResult" hidden></div>
-        <button type="button" class="wide-btn" id="spNext">次の文 →</button>
+      </div>
+      <div id="spPairs" hidden>
+        <label class="field">音 <select id="prGroup" class="src-select"></select></label>
+        <p class="tip-box small" id="prTip"></p>
+        <div class="drill-box" id="prDrill"></div>
       </div>
     </section>
 
@@ -105,15 +185,41 @@
       </div>
     </section>
 
+    <!-- 英作文 -->
+    <section class="card tab" id="tab-write" role="tabpanel" hidden>
+      <h2>英作文 <span class="muted small">書いた英語をナビが直します</span></h2>
+      <p class="muted small" id="wrLocal" hidden>ローカル版では、よくある間違いの形(30 種類)だけを確かめます。Claude の版では、すべての文を直し、もっと自然な言い方も教えます。</p>
+      <div class="mode-chips topic-chips" id="wrTopics" role="radiogroup" aria-label="お題"></div>
+      <p class="small" id="wrHint"></p>
+      <textarea id="wrText" rows="6" placeholder="英語で書いてみましょう(3 語以上)" spellcheck="false" aria-label="英作文"></textarea>
+      <div class="write-bar">
+        <span class="muted small" id="wrCount">0 語</span>
+        <button type="button" class="primary" id="wrSend">ナビに直してもらう</button>
+      </div>
+      <div class="result write-result" id="wrResult" hidden></div>
+      <h3>これまでの英作文</h3>
+      <ul class="writings" id="wrHistory"></ul>
+    </section>
+
     <!-- ロールプレイ -->
     <section class="card tab" id="tab-scenes" role="tabpanel" hidden>
       <h2>ロールプレイ <span class="muted small">ナビが相手役</span></h2>
-      <ul class="scene-list" id="sceneList"></ul>
+      <div id="scList">
+        <div class="mode-chips" id="scLevels" role="radiogroup" aria-label="レベル"></div>
+        <details class="custom-scene" id="scCustom">
+          <summary>✨ 自分で場面を作る(AI と自由に)</summary>
+          <label class="field">場面 <input type="text" id="scSituation" placeholder="例: ラーメン屋で注文する / 上司に休みをお願いする" autocomplete="off"></label>
+          <label class="field">ナビの役(空欄ならおまかせ) <input type="text" id="scRoleInput" placeholder="例: 店員 / 上司" autocomplete="off"></label>
+          <button type="button" class="chip-btn primary-chip" id="scCustomStart">AI と始める</button>
+        </details>
+        <ul class="scene-list" id="sceneList"></ul>
+      </div>
       <div class="scene" id="scene" hidden>
         <div class="scene-head">
           <div><strong id="scTitle"></strong> <span class="muted small" id="scRole"></span></div>
           <button type="button" class="chip-btn" id="scQuit">一覧に戻る</button>
         </div>
+        <ul class="goal-list" id="scGoals" hidden></ul>
         <div class="scene-log" id="scLog" aria-live="polite"></div>
         <div class="scene-task" id="scTaskBox"><span class="tag">あなた</span> <span id="scTask"></span></div>
         <div class="answer-row" id="scAnswer">
@@ -121,6 +227,7 @@
           <input type="text" id="scInput" placeholder="英語で入力してもOK" autocomplete="off" spellcheck="false" aria-label="答え">
           <button type="button" class="chip-btn" id="scSend">送る</button>
           <button type="button" class="link-btn" id="scHint">ヒント</button>
+          <button type="button" class="chip-btn" id="scEnd" hidden>終わってふり返る</button>
         </div>
         <div class="result" id="scResult" hidden></div>
       </div>
@@ -130,6 +237,7 @@
     <section class="card tab" id="tab-cards" role="tabpanel" hidden>
       <h2>カード <span class="muted small" id="cardsCount"></span></h2>
       <h3>教材を追加</h3>
+      <div class="mode-chips" id="dkLevels" role="radiogroup" aria-label="教材のレベル"></div>
       <ul class="decks" id="deckList"></ul>
       <h3>自分のカード</h3>
       <div class="filters">
@@ -139,30 +247,54 @@
           <option value="taught">ナビが教えた表現</option>
           <option value="saved">保存した文</option>
           <option value="chat">会話から保存</option>
+          <option value="writing">英作文</option>
+          <option value="lesson">文法・クイズ</option>
           <option value="scenario">ロールプレイ</option>
           <option value="deck">教材</option>
         </select>
         <input type="search" id="cdQuery" placeholder="さがす" aria-label="カードをさがす">
       </div>
       <ul class="card-list" id="cardList"></ul>
+      <details class="io-box">
+        <summary>書き出す・読み込む</summary>
+        <p class="small">書き出すと、Excel やスプレッドシート・Anki で開けるタブ区切りのファイル(navi-cards.tsv)になります。</p>
+        <a class="chip-btn" id="cdExport" href="/api/learn/export" download="navi-cards.tsv">⬇ 書き出す</a>
+        <p class="small">読み込み: 「英語<kbd>Tab</kbd>日本語」の行(表計算ソフトの 2 列をコピーしたもの)を貼り付けてください。英語だけの行は「聞いてまねする」カードになります。</p>
+        <textarea id="cdImport" rows="4" placeholder="Nice to meet you.	はじめまして。" spellcheck="false" aria-label="読み込む文"></textarea>
+        <button type="button" class="chip-btn" id="cdImportBtn">読み込む</button>
+      </details>
       <h3>設定</h3>
       <div class="grid2">
+        <label class="field">1 日の XP の目標 <input type="number" id="setXp" min="10" max="500"></label>
         <label class="field">1 日の復習の目標 <input type="number" id="setReviews" min="1" max="200"></label>
         <label class="field">1 日に出す新しいカード <input type="number" id="setNew" min="0" max="100"></label>
         <label class="field">1 日の発音の目標 <input type="number" id="setShadow" min="0" max="50"></label>
         <label class="field">1 日のロールプレイの目標 <input type="number" id="setScene" min="0" max="10"></label>
       </div>
       <label class="check"><input type="checkbox" id="setAuto"> 会話で見つかった間違い・ナビが教えた表現を、自動でカードにする</label>
+      <label class="check"><input type="checkbox" id="setTargets"> 毎日「会話で使ってみるフレーズ」を選び、ナビにも伝える</label>
     </section>
 
     <!-- 記録 -->
     <section class="card tab" id="tab-progress" role="tabpanel" hidden>
       <h2>学習の記録</h2>
       <div class="tiles" id="pgTiles"></div>
-      <h3>この 2 週間</h3>
+      <h3>この 12 週間 <span class="muted small">1 日の XP</span></h3>
+      <div class="heat-wrap">
+        <div class="heat" id="pgHeat" role="img" aria-label="この 12 週間の学習(1 日の XP)"></div>
+        <div class="heat-legend" id="pgHeatLegend"></div>
+      </div>
+      <details class="table-view"><summary>表で見る</summary><div id="pgHeatTable"></div></details>
+      <h3>この 2 週間 <span class="muted small">やった回数</span></h3>
       <div class="legend" id="pgLegend"></div>
       <div class="bars" id="pgBars" role="img" aria-label="この 2 週間の学習の回数"></div>
       <details class="table-view"><summary>表で見る</summary><div id="pgTable"></div></details>
+      <h3>これから 7 日の復習 <span class="muted small">期限が来るカードの数</span></h3>
+      <ol class="forecast" id="pgForecast"></ol>
+      <h3>バッジ <span class="muted small" id="pgBadgeCount"></span></h3>
+      <ul class="badges" id="pgBadges"></ul>
+      <h3>レベル診断</h3>
+      <div id="pgPlacement"></div>
       <h3>よく間違える形</h3>
       <ul class="mistakes" id="pgMistakes"></ul>
     </section>
@@ -174,5 +306,6 @@
 <script src="assets/voice.js"></script>
 <script src="assets/recorder.js"></script>
 <script src="assets/learn.js"></script>
+<script src="assets/learn-more.js"></script>
 </body>
 </html>

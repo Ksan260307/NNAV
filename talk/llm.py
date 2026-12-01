@@ -124,6 +124,36 @@ class SleepResult(BaseModel):
                                           "traits right now")
 
 
+class CoachFix(BaseModel):
+    original: str = Field(description="the learner's exact words that need fixing, copied exactly "
+                                      "from their text (a short span, not the whole sentence)")
+    corrected: str = Field(description="the corrected words that replace the original span")
+    explanation: str = Field(description="why, in one short sentence a beginner can understand")
+
+
+class CoachTip(BaseModel):
+    original: str = Field(description="a correct but unnatural phrase, copied exactly from the "
+                                      "learner's text")
+    better: str = Field(description="a more natural way a native speaker would say it")
+    explanation: str = Field(description="a short note on the difference")
+
+
+class CoachResult(BaseModel):
+    """英作文の添削と、ロールプレイのふり返り(学習画面)。"""
+    corrected_text: str = Field(description="the learner's whole text with every correction "
+                                            "applied, keeping their meaning, words and style as "
+                                            "much as possible. Empty if not requested.")
+    corrections: List[CoachFix] = Field(description="the real mistakes, most useful first (at "
+                                                    "most 8). Ignore capitalization and "
+                                                    "punctuation. Empty if there are none.")
+    better: List[CoachTip] = Field(description="up to 3 correct but unnatural phrases with a "
+                                               "more natural version")
+    good_points: List[str] = Field(description="up to 2 specific things the learner did well")
+    comment: str = Field(description="the comment described in the instructions")
+    level: Literal["unknown", "A1", "A2", "B1", "B2", "C1", "C2"] = Field(
+        description="CEFR estimate of the learner's English in this text")
+
+
 # ---------------------------------------------------------------------------
 class LLM:
     """Anthropic SDK の薄いラッパ。テストでは同じ形のフェイクに差し替える。"""
@@ -181,6 +211,20 @@ class LLM:
             messages=[{"role": "user", "content": material}],
             output_format=SleepResult,
             output_config={"effort": self.cfg.sleep_effort},
+        )
+        if resp.stop_reason in ("refusal", "max_tokens"):
+            return None
+        return resp.parsed_output
+
+    def coach(self, system: str, text: str) -> Optional[CoachResult]:
+        """学習画面の添削(英作文・ロールプレイのふり返り)。"""
+        resp = self.client.messages.parse(
+            model=self.cfg.model,
+            max_tokens=self.cfg.reflect_max_tokens,
+            system=system,
+            messages=[{"role": "user", "content": text}],
+            output_format=CoachResult,
+            output_config={"effort": self.cfg.reflect_effort},
         )
         if resp.stop_reason in ("refusal", "max_tokens"):
             return None

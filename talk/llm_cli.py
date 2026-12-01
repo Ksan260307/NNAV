@@ -29,7 +29,7 @@ from typing import Any, Dict, Iterator, List, Optional, Type, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from .config import Config
-from .llm import Reflection, SleepResult
+from .llm import CoachResult, Reflection, SleepResult
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -229,6 +229,9 @@ class ClaudeCodeLLM:
 
     def sleep(self, system: str, material: str) -> Optional[SleepResult]:
         return self._parse(SleepResult, system, material, self.cfg.sleep_effort)
+
+    def coach(self, system: str, text: str) -> Optional[CoachResult]:
+        return self._parse(CoachResult, system, text, self.cfg.reflect_effort)
 
     def translate(self, text: str) -> str:
         res = self._run_json(TRANSLATE_SYSTEM, text, "low")
