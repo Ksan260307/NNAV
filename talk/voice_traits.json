@@ -1,0 +1,998 @@
+{
+ "meta": {
+  "date": "2026-12-01",
+  "lines": [
+   "Do you like coffee?",
+   "How long does it take to get to your office?",
+   "That was a bit awkward, wasn't it?",
+   "You can use used to for past habits.",
+   "Well, I was thinking we could talk about your plans for the summer holidays.",
+   "Here is a fun fact: octopuses have three hearts.",
+   "Any good memories from last summer?",
+   "What time do you usually get up?"
+  ],
+  "note": "f0 = 声の高さ (Hz, 中央値)・wpm = 話す速さ (語/分, 前後の無音を除く)・bright = スペクトル重心 (Hz)・wer = Whisper の単語誤り率 (%, 8 文・約 65 語。短縮形と used to / use to の違いは数えない。書き起こす前に 0.6 秒の無音を足す)",
+  "tool": "tools/voice_eval/measure.py",
+  "whisper": "base.en"
+ },
+ "voices": {
+  "kokoro:af_alloy": {
+   "bright": 882,
+   "f0": 150,
+   "wer": 3.0,
+   "wpm": 180
+  },
+  "kokoro:af_aoede": {
+   "bright": 942,
+   "f0": 189,
+   "wer": 0.0,
+   "wpm": 249
+  },
+  "kokoro:af_bella": {
+   "bright": 1250,
+   "f0": 203,
+   "wer": 1.5,
+   "wpm": 240
+  },
+  "kokoro:af_heart": {
+   "bright": 1335,
+   "f0": 207,
+   "wer": 3.0,
+   "wpm": 239
+  },
+  "kokoro:af_jessica": {
+   "bright": 1641,
+   "f0": 214,
+   "wer": 3.0,
+   "wpm": 229
+  },
+  "kokoro:af_kore": {
+   "bright": 1044,
+   "f0": 160,
+   "wer": 1.5,
+   "wpm": 229
+  },
+  "kokoro:af_nicole": {
+   "bright": 1284,
+   "f0": 156,
+   "wer": 3.0,
+   "wpm": 169
+  },
+  "kokoro:af_nova": {
+   "bright": 857,
+   "f0": 170,
+   "wer": 3.0,
+   "wpm": 197
+  },
+  "kokoro:af_river": {
+   "bright": 1640,
+   "f0": 185,
+   "wer": 1.5,
+   "wpm": 232
+  },
+  "kokoro:af_sarah": {
+   "bright": 1719,
+   "f0": 198,
+   "wer": 3.0,
+   "wpm": 240
+  },
+  "kokoro:af_sky": {
+   "bright": 1152,
+   "f0": 169,
+   "wer": 1.5,
+   "wpm": 221
+  },
+  "kokoro:am_adam": {
+   "bright": 1377,
+   "f0": 130,
+   "wer": 3.0,
+   "wpm": 244
+  },
+  "kokoro:am_echo": {
+   "bright": 830,
+   "f0": 113,
+   "wer": 4.5,
+   "wpm": 202
+  },
+  "kokoro:am_eric": {
+   "bright": 1253,
+   "f0": 162,
+   "wer": 3.0,
+   "wpm": 239
+  },
+  "kokoro:am_fenrir": {
+   "bright": 1424,
+   "f0": 149,
+   "wer": 3.0,
+   "wpm": 249
+  },
+  "kokoro:am_liam": {
+   "bright": 1454,
+   "f0": 126,
+   "wer": 1.5,
+   "wpm": 228
+  },
+  "kokoro:am_michael": {
+   "bright": 1365,
+   "f0": 128,
+   "wer": 1.5,
+   "wpm": 217
+  },
+  "kokoro:am_onyx": {
+   "bright": 696,
+   "f0": 95,
+   "wer": 4.5,
+   "wpm": 182
+  },
+  "kokoro:am_puck": {
+   "bright": 1178,
+   "f0": 126,
+   "wer": 3.0,
+   "wpm": 241
+  },
+  "kokoro:am_santa": {
+   "bright": 1540,
+   "f0": 226,
+   "wer": 1.5,
+   "wpm": 201
+  },
+  "kokoro:bf_alice": {
+   "bright": 1455,
+   "f0": 240,
+   "wer": 1.5,
+   "wpm": 205
+  },
+  "kokoro:bf_emma": {
+   "bright": 1798,
+   "f0": 186,
+   "wer": 1.5,
+   "wpm": 232
+  },
+  "kokoro:bf_isabella": {
+   "bright": 1520,
+   "f0": 216,
+   "wer": 0.0,
+   "wpm": 219
+  },
+  "kokoro:bf_lily": {
+   "bright": 1353,
+   "f0": 205,
+   "wer": 1.5,
+   "wpm": 198
+  },
+  "kokoro:bm_daniel": {
+   "bright": 1235,
+   "f0": 131,
+   "wer": 0.0,
+   "wpm": 213
+  },
+  "kokoro:bm_fable": {
+   "bright": 1137,
+   "f0": 145,
+   "wer": 1.5,
+   "wpm": 180
+  },
+  "kokoro:bm_george": {
+   "bright": 1480,
+   "f0": 147,
+   "wer": 0.0,
+   "wpm": 190
+  },
+  "kokoro:bm_lewis": {
+   "bright": 1263,
+   "f0": 114,
+   "wer": 3.0,
+   "wpm": 204
+  },
+  "piper:hfc_female": {
+   "bright": 1312,
+   "f0": 230,
+   "wer": 0.0,
+   "wpm": 197
+  },
+  "piper:hfc_male": {
+   "bright": 1530,
+   "f0": 124,
+   "wer": 0.0,
+   "wpm": 240
+  },
+  "piper:l2arctic:ABA": {
+   "bright": 1050,
+   "f0": 141,
+   "wer": 9.1,
+   "wpm": 183
+  },
+  "piper:l2arctic:ASI": {
+   "bright": 1198,
+   "f0": 168,
+   "wer": 19.7,
+   "wpm": 204
+  },
+  "piper:l2arctic:BWC": {
+   "bright": 905,
+   "f0": 108,
+   "wer": 16.7,
+   "wpm": 177
+  },
+  "piper:l2arctic:EBVS": {
+   "bright": 942,
+   "f0": 123,
+   "wer": 12.1,
+   "wpm": 168
+  },
+  "piper:l2arctic:ERMS": {
+   "bright": 895,
+   "f0": 109,
+   "wer": 13.6,
+   "wpm": 178
+  },
+  "piper:l2arctic:HJK": {
+   "bright": 1615,
+   "f0": 251,
+   "wer": 15.2,
+   "wpm": 209
+  },
+  "piper:l2arctic:HKK": {
+   "bright": 1153,
+   "f0": 123,
+   "wer": 10.6,
+   "wpm": 180
+  },
+  "piper:l2arctic:HQTV": {
+   "bright": 774,
+   "f0": 181,
+   "wer": 15.2,
+   "wpm": 191
+  },
+  "piper:l2arctic:LXC": {
+   "bright": 1631,
+   "f0": 208,
+   "wer": 7.6,
+   "wpm": 172
+  },
+  "piper:l2arctic:MBMPS": {
+   "bright": 1201,
+   "f0": 202,
+   "wer": 15.2,
+   "wpm": 156
+  },
+  "piper:l2arctic:NCC": {
+   "bright": 1121,
+   "f0": 181,
+   "wer": 13.6,
+   "wpm": 186
+  },
+  "piper:l2arctic:NJS": {
+   "bright": 1373,
+   "f0": 197,
+   "wer": 12.1,
+   "wpm": 201
+  },
+  "piper:l2arctic:PNV": {
+   "bright": 1357,
+   "f0": 187,
+   "wer": 10.6,
+   "wpm": 169
+  },
+  "piper:l2arctic:RRBI": {
+   "bright": 699,
+   "f0": 162,
+   "wer": 13.6,
+   "wpm": 196
+  },
+  "piper:l2arctic:SKA": {
+   "bright": 1205,
+   "f0": 200,
+   "wer": 16.7,
+   "wpm": 213
+  },
+  "piper:l2arctic:SVBI": {
+   "bright": 1380,
+   "f0": 223,
+   "wer": 16.7,
+   "wpm": 224
+  },
+  "piper:l2arctic:THV": {
+   "bright": 1178,
+   "f0": 216,
+   "wer": 15.2,
+   "wpm": 180
+  },
+  "piper:l2arctic:TLV": {
+   "bright": 824,
+   "f0": 149,
+   "wer": 12.1,
+   "wpm": 165
+  },
+  "piper:l2arctic:TNI": {
+   "bright": 1141,
+   "f0": 200,
+   "wer": 19.7,
+   "wpm": 192
+  },
+  "piper:l2arctic:TXHC": {
+   "bright": 988,
+   "f0": 145,
+   "wer": 9.1,
+   "wpm": 198
+  },
+  "piper:l2arctic:YBAA": {
+   "bright": 807,
+   "f0": 151,
+   "wer": 10.6,
+   "wpm": 173
+  },
+  "piper:l2arctic:YDCK": {
+   "bright": 1246,
+   "f0": 216,
+   "wer": 12.1,
+   "wpm": 171
+  },
+  "piper:l2arctic:YKWK": {
+   "bright": 1126,
+   "f0": 147,
+   "wer": 9.1,
+   "wpm": 189
+  },
+  "piper:l2arctic:ZHAA": {
+   "bright": 1470,
+   "f0": 212,
+   "wer": 12.1,
+   "wpm": 195
+  },
+  "piper:vctk:p225": {
+   "bright": 1120,
+   "f0": 182,
+   "wer": 4.5,
+   "wpm": 218
+  },
+  "piper:vctk:p226": {
+   "bright": 977,
+   "f0": 117,
+   "wer": 7.6,
+   "wpm": 205
+  },
+  "piper:vctk:p227": {
+   "bright": 1196,
+   "f0": 120,
+   "wer": 6.1,
+   "wpm": 210
+  },
+  "piper:vctk:p228": {
+   "bright": 1003,
+   "f0": 204,
+   "wer": 1.5,
+   "wpm": 203
+  },
+  "piper:vctk:p229": {
+   "bright": 1065,
+   "f0": 182,
+   "wer": 7.6,
+   "wpm": 238
+  },
+  "piper:vctk:p230": {
+   "bright": 1023,
+   "f0": 199,
+   "wer": 6.1,
+   "wpm": 190
+  },
+  "piper:vctk:p231": {
+   "bright": 1110,
+   "f0": 184,
+   "wer": 9.1,
+   "wpm": 260
+  },
+  "piper:vctk:p232": {
+   "bright": 1015,
+   "f0": 122,
+   "wer": 13.6,
+   "wpm": 257
+  },
+  "piper:vctk:p233": {
+   "bright": 1121,
+   "f0": 210,
+   "wer": 12.1,
+   "wpm": 225
+  },
+  "piper:vctk:p234": {
+   "bright": 1265,
+   "f0": 184,
+   "wer": 9.1,
+   "wpm": 218
+  },
+  "piper:vctk:p236": {
+   "bright": 1391,
+   "f0": 245,
+   "wer": 7.6,
+   "wpm": 230
+  },
+  "piper:vctk:p237": {
+   "bright": 778,
+   "f0": 84,
+   "wer": 10.6,
+   "wpm": 218
+  },
+  "piper:vctk:p238": {
+   "bright": 1210,
+   "f0": 214,
+   "wer": 4.5,
+   "wpm": 182
+  },
+  "piper:vctk:p239": {
+   "bright": 1286,
+   "f0": 197,
+   "wer": 10.6,
+   "wpm": 250
+  },
+  "piper:vctk:p240": {
+   "bright": 1297,
+   "f0": 240,
+   "wer": 9.1,
+   "wpm": 224
+  },
+  "piper:vctk:p241": {
+   "bright": 1155,
+   "f0": 118,
+   "wer": 4.5,
+   "wpm": 233
+  },
+  "piper:vctk:p243": {
+   "bright": 1000,
+   "f0": 125,
+   "wer": 6.1,
+   "wpm": 212
+  },
+  "piper:vctk:p244": {
+   "bright": 974,
+   "f0": 212,
+   "wer": 4.5,
+   "wpm": 243
+  },
+  "piper:vctk:p245": {
+   "bright": 954,
+   "f0": 91,
+   "wer": 6.1,
+   "wpm": 203
+  },
+  "piper:vctk:p246": {
+   "bright": 963,
+   "f0": 106,
+   "wer": 10.6,
+   "wpm": 191
+  },
+  "piper:vctk:p247": {
+   "bright": 1185,
+   "f0": 140,
+   "wer": 7.6,
+   "wpm": 224
+  },
+  "piper:vctk:p248": {
+   "bright": 1546,
+   "f0": 253,
+   "wer": 4.5,
+   "wpm": 198
+  },
+  "piper:vctk:p249": {
+   "bright": 984,
+   "f0": 179,
+   "wer": 10.6,
+   "wpm": 205
+  },
+  "piper:vctk:p250": {
+   "bright": 1236,
+   "f0": 210,
+   "wer": 10.6,
+   "wpm": 263
+  },
+  "piper:vctk:p251": {
+   "bright": 1066,
+   "f0": 128,
+   "wer": 6.1,
+   "wpm": 220
+  },
+  "piper:vctk:p252": {
+   "bright": 1204,
+   "f0": 124,
+   "wer": 9.1,
+   "wpm": 220
+  },
+  "piper:vctk:p253": {
+   "bright": 1194,
+   "f0": 235,
+   "wer": 4.5,
+   "wpm": 234
+  },
+  "piper:vctk:p254": {
+   "bright": 905,
+   "f0": 88,
+   "wer": 7.6,
+   "wpm": 251
+  },
+  "piper:vctk:p255": {
+   "bright": 1087,
+   "f0": 150,
+   "wer": 10.6,
+   "wpm": 222
+  },
+  "piper:vctk:p256": {
+   "bright": 1044,
+   "f0": 95,
+   "wer": 6.1,
+   "wpm": 201
+  },
+  "piper:vctk:p257": {
+   "bright": 1063,
+   "f0": 218,
+   "wer": 10.6,
+   "wpm": 262
+  },
+  "piper:vctk:p258": {
+   "bright": 1190,
+   "f0": 119,
+   "wer": 13.6,
+   "wpm": 237
+  },
+  "piper:vctk:p259": {
+   "bright": 1237,
+   "f0": 122,
+   "wer": 6.1,
+   "wpm": 216
+  },
+  "piper:vctk:p260": {
+   "bright": 938,
+   "f0": 115,
+   "wer": 12.1,
+   "wpm": 249
+  },
+  "piper:vctk:p261": {
+   "bright": 1307,
+   "f0": 256,
+   "wer": 6.1,
+   "wpm": 213
+  },
+  "piper:vctk:p262": {
+   "bright": 1147,
+   "f0": 167,
+   "wer": 7.6,
+   "wpm": 206
+  },
+  "piper:vctk:p263": {
+   "bright": 958,
+   "f0": 110,
+   "wer": 6.1,
+   "wpm": 225
+  },
+  "piper:vctk:p264": {
+   "bright": 1164,
+   "f0": 204,
+   "wer": 10.6,
+   "wpm": 211
+  },
+  "piper:vctk:p265": {
+   "bright": 1037,
+   "f0": 201,
+   "wer": 10.6,
+   "wpm": 177
+  },
+  "piper:vctk:p266": {
+   "bright": 1037,
+   "f0": 185,
+   "wer": 15.2,
+   "wpm": 253
+  },
+  "piper:vctk:p267": {
+   "bright": 1086,
+   "f0": 190,
+   "wer": 15.2,
+   "wpm": 226
+  },
+  "piper:vctk:p268": {
+   "bright": 1223,
+   "f0": 214,
+   "wer": 6.1,
+   "wpm": 201
+  },
+  "piper:vctk:p269": {
+   "bright": 982,
+   "f0": 192,
+   "wer": 10.6,
+   "wpm": 231
+  },
+  "piper:vctk:p270": {
+   "bright": 834,
+   "f0": 104,
+   "wer": 3.0,
+   "wpm": 225
+  },
+  "piper:vctk:p271": {
+   "bright": 1066,
+   "f0": 119,
+   "wer": 6.1,
+   "wpm": 210
+  },
+  "piper:vctk:p272": {
+   "bright": 856,
+   "f0": 125,
+   "wer": 7.6,
+   "wpm": 217
+  },
+  "piper:vctk:p273": {
+   "bright": 721,
+   "f0": 155,
+   "wer": 12.1,
+   "wpm": 245
+  },
+  "piper:vctk:p274": {
+   "bright": 1043,
+   "f0": 105,
+   "wer": 3.0,
+   "wpm": 192
+  },
+  "piper:vctk:p275": {
+   "bright": 1037,
+   "f0": 110,
+   "wer": 6.1,
+   "wpm": 245
+  },
+  "piper:vctk:p276": {
+   "bright": 1220,
+   "f0": 225,
+   "wer": 4.5,
+   "wpm": 210
+  },
+  "piper:vctk:p277": {
+   "bright": 1109,
+   "f0": 204,
+   "wer": 6.1,
+   "wpm": 228
+  },
+  "piper:vctk:p278": {
+   "bright": 921,
+   "f0": 115,
+   "wer": 7.6,
+   "wpm": 238
+  },
+  "piper:vctk:p279": {
+   "bright": 1134,
+   "f0": 132,
+   "wer": 9.1,
+   "wpm": 271
+  },
+  "piper:vctk:p280": {
+   "bright": 1111,
+   "f0": 182,
+   "wer": 6.1,
+   "wpm": 225
+  },
+  "piper:vctk:p281": {
+   "bright": 784,
+   "f0": 94,
+   "wer": 6.1,
+   "wpm": 216
+  },
+  "piper:vctk:p282": {
+   "bright": 1137,
+   "f0": 199,
+   "wer": 7.6,
+   "wpm": 235
+  },
+  "piper:vctk:p283": {
+   "bright": 1193,
+   "f0": 216,
+   "wer": 10.6,
+   "wpm": 234
+  },
+  "piper:vctk:p284": {
+   "bright": 1096,
+   "f0": 111,
+   "wer": 9.1,
+   "wpm": 251
+  },
+  "piper:vctk:p285": {
+   "bright": 1216,
+   "f0": 122,
+   "wer": 7.6,
+   "wpm": 249
+  },
+  "piper:vctk:p286": {
+   "bright": 1344,
+   "f0": 148,
+   "wer": 7.6,
+   "wpm": 212
+  },
+  "piper:vctk:p287": {
+   "bright": 837,
+   "f0": 101,
+   "wer": 4.5,
+   "wpm": 230
+  },
+  "piper:vctk:p288": {
+   "bright": 1192,
+   "f0": 197,
+   "wer": 9.1,
+   "wpm": 222
+  },
+  "piper:vctk:p292": {
+   "bright": 1110,
+   "f0": 111,
+   "wer": 10.6,
+   "wpm": 214
+  },
+  "piper:vctk:p293": {
+   "bright": 1158,
+   "f0": 190,
+   "wer": 7.6,
+   "wpm": 205
+  },
+  "piper:vctk:p294": {
+   "bright": 1333,
+   "f0": 176,
+   "wer": 6.1,
+   "wpm": 217
+  },
+  "piper:vctk:p295": {
+   "bright": 1088,
+   "f0": 192,
+   "wer": 9.1,
+   "wpm": 232
+  },
+  "piper:vctk:p297": {
+   "bright": 1079,
+   "f0": 197,
+   "wer": 7.6,
+   "wpm": 201
+  },
+  "piper:vctk:p298": {
+   "bright": 1007,
+   "f0": 124,
+   "wer": 13.6,
+   "wpm": 226
+  },
+  "piper:vctk:p299": {
+   "bright": 1410,
+   "f0": 179,
+   "wer": 6.1,
+   "wpm": 216
+  },
+  "piper:vctk:p300": {
+   "bright": 1581,
+   "f0": 204,
+   "wer": 7.6,
+   "wpm": 201
+  },
+  "piper:vctk:p301": {
+   "bright": 1110,
+   "f0": 175,
+   "wer": 1.5,
+   "wpm": 208
+  },
+  "piper:vctk:p302": {
+   "bright": 1077,
+   "f0": 127,
+   "wer": 12.1,
+   "wpm": 252
+  },
+  "piper:vctk:p303": {
+   "bright": 1057,
+   "f0": 225,
+   "wer": 7.6,
+   "wpm": 199
+  },
+  "piper:vctk:p304": {
+   "bright": 1073,
+   "f0": 119,
+   "wer": 9.1,
+   "wpm": 218
+  },
+  "piper:vctk:p305": {
+   "bright": 1548,
+   "f0": 240,
+   "wer": 3.0,
+   "wpm": 212
+  },
+  "piper:vctk:p306": {
+   "bright": 903,
+   "f0": 190,
+   "wer": 4.5,
+   "wpm": 178
+  },
+  "piper:vctk:p307": {
+   "bright": 1333,
+   "f0": 256,
+   "wer": 6.1,
+   "wpm": 210
+  },
+  "piper:vctk:p308": {
+   "bright": 1045,
+   "f0": 190,
+   "wer": 9.1,
+   "wpm": 228
+  },
+  "piper:vctk:p310": {
+   "bright": 1290,
+   "f0": 251,
+   "wer": 6.1,
+   "wpm": 214
+  },
+  "piper:vctk:p311": {
+   "bright": 1160,
+   "f0": 107,
+   "wer": 6.1,
+   "wpm": 218
+  },
+  "piper:vctk:p312": {
+   "bright": 1274,
+   "f0": 216,
+   "wer": 7.6,
+   "wpm": 212
+  },
+  "piper:vctk:p313": {
+   "bright": 1140,
+   "f0": 184,
+   "wer": 7.6,
+   "wpm": 234
+  },
+  "piper:vctk:p314": {
+   "bright": 1261,
+   "f0": 190,
+   "wer": 6.1,
+   "wpm": 206
+  },
+  "piper:vctk:p316": {
+   "bright": 1034,
+   "f0": 97,
+   "wer": 6.1,
+   "wpm": 212
+  },
+  "piper:vctk:p317": {
+   "bright": 1408,
+   "f0": 253,
+   "wer": 6.1,
+   "wpm": 210
+  },
+  "piper:vctk:p318": {
+   "bright": 1236,
+   "f0": 204,
+   "wer": 6.1,
+   "wpm": 199
+  },
+  "piper:vctk:p323": {
+   "bright": 1385,
+   "f0": 235,
+   "wer": 7.6,
+   "wpm": 184
+  },
+  "piper:vctk:p326": {
+   "bright": 981,
+   "f0": 82,
+   "wer": 10.6,
+   "wpm": 228
+  },
+  "piper:vctk:p329": {
+   "bright": 1029,
+   "f0": 210,
+   "wer": 4.5,
+   "wpm": 204
+  },
+  "piper:vctk:p330": {
+   "bright": 1132,
+   "f0": 192,
+   "wer": 3.0,
+   "wpm": 185
+  },
+  "piper:vctk:p333": {
+   "bright": 1246,
+   "f0": 190,
+   "wer": 6.1,
+   "wpm": 225
+  },
+  "piper:vctk:p334": {
+   "bright": 1221,
+   "f0": 104,
+   "wer": 9.1,
+   "wpm": 234
+  },
+  "piper:vctk:p335": {
+   "bright": 1355,
+   "f0": 214,
+   "wer": 9.1,
+   "wpm": 187
+  },
+  "piper:vctk:p336": {
+   "bright": 1334,
+   "f0": 212,
+   "wer": 9.1,
+   "wpm": 223
+  },
+  "piper:vctk:p339": {
+   "bright": 1238,
+   "f0": 212,
+   "wer": 7.6,
+   "wpm": 223
+  },
+  "piper:vctk:p340": {
+   "bright": 1290,
+   "f0": 210,
+   "wer": 6.1,
+   "wpm": 233
+  },
+  "piper:vctk:p341": {
+   "bright": 1268,
+   "f0": 190,
+   "wer": 4.5,
+   "wpm": 181
+  },
+  "piper:vctk:p343": {
+   "bright": 1105,
+   "f0": 165,
+   "wer": 4.5,
+   "wpm": 199
+  },
+  "piper:vctk:p345": {
+   "bright": 792,
+   "f0": 99,
+   "wer": 3.0,
+   "wpm": 228
+  },
+  "piper:vctk:p347": {
+   "bright": 938,
+   "f0": 92,
+   "wer": 6.1,
+   "wpm": 199
+  },
+  "piper:vctk:p351": {
+   "bright": 1326,
+   "f0": 223,
+   "wer": 6.1,
+   "wpm": 218
+  },
+  "piper:vctk:p360": {
+   "bright": 1123,
+   "f0": 103,
+   "wer": 6.1,
+   "wpm": 227
+  },
+  "piper:vctk:p361": {
+   "bright": 1289,
+   "f0": 197,
+   "wer": 10.6,
+   "wpm": 235
+  },
+  "piper:vctk:p362": {
+   "bright": 1046,
+   "f0": 213,
+   "wer": 1.5,
+   "wpm": 215
+  },
+  "piper:vctk:p363": {
+   "bright": 907,
+   "f0": 137,
+   "wer": 4.5,
+   "wpm": 235
+  },
+  "piper:vctk:p364": {
+   "bright": 1105,
+   "f0": 104,
+   "wer": 4.5,
+   "wpm": 195
+  },
+  "piper:vctk:p374": {
+   "bright": 1111,
+   "f0": 133,
+   "wer": 7.6,
+   "wpm": 202
+  },
+  "piper:vctk:p376": {
+   "bright": 1016,
+   "f0": 116,
+   "wer": 4.5,
+   "wpm": 221
+  },
+  "piper:vctk:s5": {
+   "bright": 1107,
+   "f0": 220,
+   "wer": 10.6,
+   "wpm": 206
+  }
+ }
+}

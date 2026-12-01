@@ -66,6 +66,17 @@ class Config:
     hearing_log: bool = False
     hearing_log_max: int = 200
 
+    # --- ナビの声 ---------------------------------------------------------
+    # PC で声を作る (Kokoro / Piper。talk/tts.py)。どの声にするかは設定画面の「声」で選ぶ
+    # (プロフィールに保存)。モデルは選んだときにダウンロードする
+    tts_enabled: bool = True
+    tts_threads: int = 0               # 0 = CPU のコア数
+
+    # --- キャラクター会話 API (talk/api.py) ----------------------------------
+    # /v1 は API キー(設定画面の「API」で作る)があれば使える。ふだんはこの PC だけ。
+    # true にすると同じ LAN の端末からも使える(起動時の --api-lan でもその回だけ有効)
+    api_lan: bool = False
+
     # ------------------------------------------------------------------
     @property
     def path(self) -> str:
