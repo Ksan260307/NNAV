@@ -14,6 +14,7 @@ const tts = {
   onIdle: null,
   onVoices: null,
   onState: null,     // (mode) => void  "speaking" | ""
+  readings: [],      // [[書き方, 読み方]] 名前などを読み上げるときの綴り(設定画面で決める)
 
   available() { return "speechSynthesis" in window; },
   init() {
@@ -38,8 +39,17 @@ const tts = {
   setRate(r) { this.rate = r; store.set("rate", r); },
   setEnabled(on) { this.enabled = on; store.set("tts", on); if (!on) this.cancel(); },
 
+  /** 読み方の設定を当てる(Kyohei → Kyo-hey)。画面の文字は変えず、読み上げだけ。 */
+  applyReadings(text) {
+    for (const [from, to] of this.readings || []) {
+      if (!from || !to) continue;
+      const esc = from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      text = text.replace(new RegExp(`(^|[^\\w'])${esc}(?![\\w'])`, "gi"), (m, pre) => pre + to);
+    }
+    return text;
+  },
   say(text) {
-    text = (text || "").trim();
+    text = this.applyReadings((text || "").trim());
     if (!this.enabled || !text || !this.available()) return;
     const u = new SpeechSynthesisUtterance(text);
     u.lang = this.voice ? this.voice.lang : "en-US";

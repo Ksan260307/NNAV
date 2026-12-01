@@ -69,6 +69,7 @@ function render(s) {
 // ---------------------------------------------------------------------------
 function renderAbc(s) {
   $("abcOff").hidden = s.abc_enabled;
+  if (s.base_ja) $("baseJa").textContent = s.base_ja;
   const a = s.abc;
   const box = $("channels");
   box.replaceChildren();

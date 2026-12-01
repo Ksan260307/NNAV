@@ -15,6 +15,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 import queue
 import threading
 import time
@@ -29,8 +31,19 @@ from .llm import LLM, Reflection
 from .memory import Memory
 from .mood import Mood
 from .llm import NaviStimulus
+from . import persona
 from .persona import (Profile, Stimulus, build_observation, describe_base, describe_state,
                       new_core, summarize_ja)
+
+PROFILE_HISTORY_MAX = 20
+
+
+class ProfileConflict(Exception):
+    """別の画面・端末で先に設定が保存されていた(上書きしない)。"""
+
+    def __init__(self, current: Profile):
+        super().__init__("profile changed elsewhere")
+        self.current = current
 
 STATE_VERSION = 1
 
@@ -111,7 +124,7 @@ class TalkNavi:
         self.last_sleep = 0.0
         self.translations: Dict[str, str] = {}
         # プロフィール・性格(設定画面で変更)と ABC モデルの内面
-        self.profile = Profile.from_dict(read_json(self.profile_path))
+        self.profile = self._load_profile()
         self.abc = new_core(self.profile)
         self.abc_hist: List[Dict[str, Any]] = []
         self.zero_window: Dict[str, Any] = {"disengaged_streak": 0, "noise_streak": 0,
@@ -122,6 +135,30 @@ class TalkNavi:
     @property
     def profile_path(self) -> str:
         return self.cfg.file("profile.json")
+
+    @property
+    def profile_history_path(self) -> str:
+        return self.cfg.file("profile_history.json")
+
+    def _load_profile(self) -> Profile:
+        """profile.json を読む。壊れていたら .broken に退避してから初期値で始める。"""
+        path = self.profile_path
+        if not os.path.exists(path):
+            return Profile()
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                raise ValueError("not an object")
+        except Exception as exc:
+            backup = path + f".broken-{int(time.time())}"
+            try:
+                os.replace(path, backup)
+            except OSError:
+                backup = "(退避できませんでした)"
+            print(f"[System] profile.json を読めませんでした ({exc})。{backup} に退避し、初期設定で起動します。")
+            return Profile()
+        return Profile.from_dict(data)
 
     # ------------------------------------------------------------------
     # 永続化
@@ -184,19 +221,104 @@ class TalkNavi:
     # ------------------------------------------------------------------
     # プロフィール・性格の設定
     # ------------------------------------------------------------------
-    def set_profile(self, data: Dict[str, Any]) -> Dict[str, Any]:
-        prof = Profile.from_dict(data)
+    def set_profile(self, data: Dict[str, Any], expected_rev: Optional[int] = None,
+                    reset_inner: bool = False, reason: str = "save") -> Dict[str, Any]:
+        """設定を保存する。送られた項目だけ変え、残りは今のまま。
+
+        expected_rev が今の版と違えば ProfileConflict(別の画面が先に保存していた)。
+        戻り値: {"profile", "changes", "summary", "change_size", "inner_reset"}
+        """
         with self._lock:
+            old = self.profile
+            if expected_rev is not None and expected_rev != old.rev:
+                raise ProfileConflict(old)
+            prof = Profile.from_dict(data, base=old)
+            changes = persona.diff(old, prof)
+            summary = persona.diff_text(changes)
+            size = persona.change_size(old, prof)
+            prof.rev = old.rev + 1
             self.profile = prof
             atomic_write_json(prof.to_dict(), self.profile_path)
             # 内面の状態は引き継ぎ、性格(パラメータ)だけ差し替える
             self.abc.p = prof.core_params()
             if prof.user_name and (self.memory.get("user", "name") or "").lower() != prof.user_name.lower():
                 self.memory.learn_fact("user", "name", prof.user_name, True, self.growth.turns)
-            self.journal.record("profile", profile=prof.to_dict())
+            if changes:
+                self._push_history(old, prof, summary, reason)
+            self.journal.record("profile", rev=prof.rev, reason=reason, summary=summary,
+                                changes=[{k: c[k] for k in ("key", "before", "after")}
+                                         for c in changes if c["key"] != "vocab"])
             self.save()
-        self.bus.publish({"type": "profile", "name": self.name})
-        return prof.to_dict()
+        if reset_inner:
+            self.reset_inner_state()
+        self._publish_profile(reason, summary)
+        return {"profile": prof.to_dict(), "changes": changes, "summary": summary,
+                "change_size": size, "inner_reset": bool(reset_inner)}
+
+    def _publish_profile(self, reason: str, summary: str = "") -> None:
+        self.bus.publish({"type": "profile", "name": self.name, "rev": self.profile.rev,
+                          "reason": reason, "summary": summary,
+                          "readings": self.profile.readings(self.name)})
+
+    # 設定の履歴(保存のたびに 1 件。直近 PROFILE_HISTORY_MAX 件)
+    def profile_history(self) -> List[Dict[str, Any]]:
+        d = read_json(self.profile_history_path)
+        items = d.get("items") if isinstance(d, dict) else None
+        return [x for x in (items or []) if isinstance(x, dict) and isinstance(x.get("profile"), dict)]
+
+    def _push_history(self, old: Profile, new: Profile, summary: str, reason: str) -> None:
+        items = self.profile_history()
+        if not items:     # 最初の保存では、保存前の設定も残す(いつでも最初に戻れるように)
+            items.append({"ts": time.time(), "rev": old.rev, "summary": "最初の設定",
+                          "reason": "initial", "profile": old.to_dict()})
+        items.append({"ts": time.time(), "rev": new.rev, "summary": summary or "変更なし",
+                      "reason": reason, "profile": new.to_dict()})
+        atomic_write_json({"items": items[-PROFILE_HISTORY_MAX:]}, self.profile_history_path)
+
+    def restore_profile(self, rev: int) -> Dict[str, Any]:
+        item = next((x for x in reversed(self.profile_history()) if x.get("rev") == rev), None)
+        if item is None:
+            raise KeyError(rev)
+        data = dict(item["profile"])
+        data.pop("rev", None)
+        data.pop("vocab_text", None)
+        data["vocab"] = self.profile.vocab     # 聞き取りの辞書は今のまま(覚えた語を消さない)
+        return self.set_profile(data, reason="restore")
+
+    def reset_profile(self) -> Dict[str, Any]:
+        """初期値に戻す。あなたの名前・呼び方・読み方・聞き取りの辞書は残す。"""
+        data = Profile().to_dict()
+        for k in ("user_name", "user_nickname", "user_name_reading", "vocab"):
+            data[k] = getattr(self.profile, k)
+        data.pop("rev", None)
+        return self.set_profile(data, reason="reset")
+
+    def preview_profile(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """保存前の設定で、ナビへの指示(英文)と性格の説明を作る。保存はしない。"""
+        with self._lock:
+            prof = Profile.from_dict(data, base=self.profile)
+            name = prof.name or self.memory.get("navi", "name") or self.cfg.navi_name
+        prompt = prof.style_prompt()
+        return {"prompt": prompt, "chars": len(prompt),
+                "warn": len(prompt) > persona.PROMPT_WARN_CHARS,
+                "describe_ja": persona.describe_base_ja(prof.personality),
+                "preset": persona.match_preset(prof), "name": name,
+                "change_size": persona.change_size(self.profile, prof)}
+
+    def sample_reply(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """保存前の設定で、ナビに一言しゃべらせてみる(会話の履歴には残さない)。"""
+        with self._lock:
+            saved = self.profile
+            self.profile = Profile.from_dict(data, base=saved)
+            try:
+                system = self.system_blocks()
+            finally:
+                self.profile = saved
+        note = ("[app note, not said by the operator: the operator is trying out your new "
+                "settings. Say hello and introduce yourself in two or three short sentences, "
+                "in your usual way of speaking, then ask one easy question.]")
+        text = "".join(self.llm.stream_reply(system, [{"role": "user", "content": note}])).strip()
+        return {"text": text}
 
     def reset_inner_state(self) -> None:
         with self._lock:
@@ -248,12 +370,17 @@ class TalkNavi:
         mem = self.memory
         turn = self.growth.turns
         lo, hi = st.reply_sentences
+        prof = self.profile
+        if prof.talkative == "short":                  # 話す量の設定と成長段階の目安を合わせる
+            lo, hi = max(1, lo - 1), max(1, hi - 1)
+        elif prof.talkative == "chatty":
+            hi += 1
         lines: List[str] = []
         lines.append(f"# Your growth stage: {st.code} (level {st.level} of {len(STAGES) - 1})")
         lines.append(st.persona)
         lines.append(f"Reply length: usually {lo}-{hi} short spoken sentences.")
         abilities = []
-        if st.inline_correction:
+        if st.inline_correction and prof.correction != "off":
             abilities.append("When the operator makes a clear English mistake, naturally "
                              "use the correct form in your own reply (a recast), without "
                              "pointing it out.")
@@ -261,8 +388,10 @@ class TalkNavi:
             abilities.append("When the conversation slows down, suggest a topic from the "
                              "operator's interests or from your shared memories.")
         if st.teach_expressions:
+            goal = persona.CHOICES["user_goal"][prof.user_goal][1]
             abilities.append("Sometimes casually introduce one natural expression or idiom "
-                             "that fits the moment.")
+                             "that fits the moment"
+                             + (f" (especially ones useful for {goal})." if goal else "."))
         if abilities:
             lines.append("Things you can do at this stage: " + " ".join(abilities))
         lines.append(f"\n# Your current mood: {self.mood.label()} "
@@ -292,7 +421,10 @@ class TalkNavi:
             lines.extend("- " + str(e["summary"]) for e in mem.episodes[-6:])
 
         lines.append("\n# The operator's English")
-        lines.append(f"Estimated level: {mem.level} (CEFR).")
+        if prof.user_level != "auto":
+            lines.append(f"Level: {prof.user_level} (CEFR, set by the operator).")
+        else:
+            lines.append(f"Estimated level: {mem.level} (CEFR).")
         rm = mem.recurring_mistakes(5)
         if rm:
             lines.append("Recurring mistakes (help gently through recasts when natural): "
@@ -422,6 +554,11 @@ class TalkNavi:
             + (" Words the operator often uses: "
                + ", ".join(hearing.hint_words(self.profile.vocab)) + "."
                if self.profile.vocab else "")
+            + (f" The operator says their level is {self.profile.user_level} (CEFR); judge "
+               "corrections for that level." if self.profile.user_level != "auto" else "")
+            + (" The operator is learning English mainly for "
+               + persona.CHOICES["user_goal"][self.profile.user_goal][1] + "."
+               if self.profile.user_goal else "")
         )
 
     def reflect_transcript(self, user_text: str, reply: str, source: str = "text") -> str:
@@ -461,6 +598,7 @@ class TalkNavi:
                     if hearing.learn(self.profile.vocab, m.heard, m.meant):
                         heard_fixes.append([m.heard, m.meant])
                 if heard_fixes:
+                    self.profile.rev += 1
                     atomic_write_json(self.profile.to_dict(), self.profile_path)
                     self.journal.record("learned_hearing", fixes=heard_fixes)
             for f in facts:
@@ -489,6 +627,8 @@ class TalkNavi:
                 self.journal.record("grew", level=up.level, code=up.code, turn=turn)
             self.save()
 
+        if heard_fixes:
+            self._publish_profile("learned", "聞き取りの辞書に " + "、".join(m for _, m in heard_fixes) + " を追加")
         event = {
             "type": "reflection",
             "reply_to": uid,
@@ -594,7 +734,11 @@ class TalkNavi:
                 note = (f"[app note, not said by the operator: the operator has been quiet for "
                         f"about {int(idle_sec // 60)} minutes. Start a conversation in one or "
                         "two sentences: mention something you remember about them or a shared "
-                        "memory, or share a thought of your own, and invite them to talk.]")
+                        "memory, or share a thought of your own, and invite them to talk."
+                        + (f" Topics they like: {self.profile.topics_like}."
+                           if self.profile.topics_like else "")
+                        + (f" Never bring up: {self.profile.topics_avoid}."
+                           if self.profile.topics_avoid else "") + "]")
                 system = self.system_blocks()
                 messages = self.api_messages(extra_user=note)
             text = "".join(self.llm.stream_reply(system, messages)).strip()
@@ -649,10 +793,18 @@ class TalkNavi:
                             "need_turns": s.need_turns, "need_memory": s.need_memory,
                             "need_bond": s.need_bond} for s in STAGES],
                 "abc_enabled": self.profile.abc_enabled,
+                "base_ja": persona.describe_base_ja(self.profile.personality),
+                "preset": persona.match_preset(self.profile),
                 "abc": summarize_ja(self.abc.last_audit),
                 "abc_hist": self.abc_hist[-40:],
                 "abc_evidence": (self.abc.last_audit.get("obs_explain") or {}).get("evidence", []),
             }
+
+    def hint_words(self) -> List[str]:
+        return self.profile.hint_words(self.name)
+
+    def readings(self) -> List[List[str]]:
+        return self.profile.readings(self.name)
 
     def recent_messages(self, n: int = 40) -> List[Dict[str, Any]]:
         with self._lock:

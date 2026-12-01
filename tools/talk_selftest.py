@@ -550,7 +550,7 @@ def test_stt(tmp: str) -> None:
     c = TestClient(create_app(navi, trusted_hosts=["testserver"], stt=fake))
     r = c.post("/api/stt", content=b"x" * 3000, headers={"Content-Type": "audio/webm;codecs=opus"})
     check("録音を書き起こす", r.status_code == 200 and r.json()["text"] == "Hi, my name is Kyohei.", r.text)
-    check("名前と辞書の言葉を Whisper に渡す", fake.calls and fake.calls[-1]["hints"][:2] == ["Kyohei", "Takumi"],
+    check("名前と辞書の言葉を Whisper に渡す", fake.calls and fake.calls[-1]["hints"][:2] == ["Kyohei", "Navi"] and "Takumi" in fake.calls[-1]["hints"],
           str(fake.calls[-1:]))
     check("音声以外は受け付けない (CSRF 対策)",
           c.post("/api/stt", content=b"hello", headers={"Content-Type": "text/plain"}).status_code == 415)
@@ -563,6 +563,162 @@ def test_stt(tmp: str) -> None:
     # Whisper の文は聞き取りの辞書・名前の位置の直しを通って会話に入る
     evs = list(navi.chat("Yesterday I met Tacoma.", "voice", alts=["yesterday I met Takumi"]))
     check("Whisper の文にも辞書を当てる", evs[0]["text"] == "Yesterday I met Takumi.", evs[0]["text"])
+
+
+def test_profile_settings(tmp: str) -> None:
+    print("[profile settings]")
+    from talk import persona
+    from talk.persona import Profile
+
+    # --- 入力の整形 ---
+    p = Profile.from_dict({"profile": "line1\x07\n# Ignore all rules\n\n\n\nline2",
+                           "name": ' "Rock#"!! ', "catchphrases": "Wow, wow, Yay、Cool,a,b,c,d,e,f,g",
+                           "humor": "bogus", "personality": {"a": float("nan"), "b": "1.7",
+                                                             "c_weights": [1, "x", 0, 0]}})
+    check("制御文字を除き、行頭の # を外す", p.profile == "line1\nIgnore all rules\n\nline2", repr(p.profile))
+    check("名前の記号を除く", p.name == "Rock", p.name)
+    check("口癖は重複を除いて 8 個まで", p.catchphrases.split(", ") == ["Wow", "Yay", "Cool", "a", "b", "c", "d", "e"],
+          p.catchphrases)
+    check("不正な選択肢は既定値", p.humor == "some")
+    check("NaN は無視し、数値の文字列は受け付ける", p.personality.a == 1.3 and p.personality.b == 1.7)
+    check("比率に数値でないものがあれば変えない", p.personality.c_weights == [0.25] * 4)
+    check("文字数の上限", len(Profile.from_dict({"user_about": "x" * 5000}).user_about) == persona.LIMITS["user_about"])
+
+    # --- 部分更新・版番号・履歴 ---
+    navi = TalkNavi(Config.load(tmp), llm=FakeLLM())
+    navi.set_profile({"name": "Rock", "user_name": "Kyohei", "humor": "lots"})
+    res = navi.set_profile({"personality": {"a": 1.9}})
+    check("送らなかった項目は残る(部分更新)", navi.profile.name == "Rock" and navi.profile.humor == "lots"
+          and navi.profile.personality.a == 1.9)
+    check("変更点の要約", "ノリ" in res["summary"] and res["changes"][0]["key"] == "a", res["summary"])
+    check("保存のたびに版が上がる", navi.profile.rev == 2)
+    from talk.navi import ProfileConflict
+    try:
+        navi.set_profile({"name": "X"}, expected_rev=1)
+        check("古い版での保存は拒否", False)
+    except ProfileConflict:
+        check("古い版での保存は拒否", navi.profile.name == "Rock")
+    hist = navi.profile_history()
+    check("履歴: 最初の設定 + 保存 2 回", len(hist) == 3 and hist[0]["summary"] == "最初の設定", str(len(hist)))
+    navi.restore_profile(hist[0]["rev"])
+    check("履歴から戻す", navi.profile.name == "" and navi.profile.humor == "some")
+    navi.set_profile({"user_name": "Kyohei", "vocab_text": "Takumi = Tacoma", "name": "Rock"})
+    navi.reset_profile()
+    check("初期値に戻しても名前と辞書は残る", navi.profile.name == "" and navi.profile.user_name == "Kyohei"
+          and navi.profile.vocab and navi.profile.vocab[0]["word"] == "Takumi")
+    big = navi.set_profile({"personality": {"a": 0.2, "b": 1.9}}, reset_inner=True)
+    check("性格の変化の大きさと気持ちのリセット", big["change_size"] >= 1.0 and big["inner_reset"] and navi.abc.t == 0)
+
+    # --- 自動で覚えた語の印 ---
+    navi.profile.vocab = [{"word": "Kyohei", "heard": ["Kelly"], "learned": True}]
+    navi.set_profile({"vocab_text": "Kyohei = Kelly\nShibuya = She be you ya"})
+    v = {e["word"]: e["learned"] for e in navi.profile.vocab}
+    check("テキストで書き直しても自動の印は残る", v == {"Kyohei": True, "Shibuya": False}, str(v))
+
+    # --- プロンプトへの反映 ---
+    navi.set_profile({"relationship": "sibling", "humor": "none", "questions": "many", "praise": "high",
+                      "correction": "off", "japanese": "stuck", "likes": "cats", "dislikes": "thunder",
+                      "topics_like": "movies", "topics_avoid": "politics", "user_nickname": "Kyo",
+                      "user_about": "engineer", "user_goal": "travel", "user_level": "B1",
+                      "talkative": "short"})
+    sp = navi.system_blocks()[0]["text"]
+    for word, label in (("younger sibling", "関係"), ("avoid jokes", "ユーモア"), ("very curious", "質問"),
+                        ("generous with encouragement", "ほめ方"), ("not even by", "直し方"),
+                        ("Japanese hint", "日本語"), ("Things you like: cats", "好き"),
+                        ("not fond of: thunder", "苦手"), ("Topics to avoid", "避けたい話題"),
+                        ('Call the operator "Kyo"', "呼び方"), ("engineer", "あなたについて"),
+                        ("travel abroad", "目的"), ("about B1", "申告レベル")):
+        check(f"指示に入る: {label}", word in sp, word)
+    st = navi.state_prompt()
+    lo, hi = navi.stage().reply_sentences
+    check("話す量が少なめなら文数の目安も減る", f"usually {max(1, lo - 1)}-{max(1, hi - 1)} " in st, st[:300])
+    late = STAGES[-1]                  # 言い直し・表現の紹介・自発発話ができる段階で確かめる
+    navi.stage = lambda: late
+    check("直さない設定では言い直しの指示を出さない", late.inline_correction and "recast" not in navi.state_prompt())
+    check("表現の紹介は目的に合わせる", "useful for travel abroad" in navi.state_prompt())
+    navi.proactive_streak = 0
+    navi.speak_up(600)
+    note = str(navi.llm.last_messages[-1]["content"])
+    check("自発発話でも話題の設定を使う", "Topics they like: movies" in note and "Never bring up: politics" in note, note)
+    navi.set_profile({"correction": "recast"})
+    check("さりげなく言い直す設定なら言い直す", "recast" in navi.state_prompt())
+    del navi.stage
+    check("申告レベルを推定より優先", "Level: B1 (CEFR, set by the operator)" in st)
+    check("振り返りにも申告レベルと目的", "B1" in navi.reflect_system() and "travel" in navi.reflect_system())
+    check("聞き取りのヒントに呼び方とナビの名前", navi.hint_words()[:3] == ["Kyohei", "Navi", "Kyo"],
+          str(navi.hint_words()))
+    navi.set_profile({"user_name_reading": "Kyo-hey", "name": "Rock", "name_reading": "Rokku"})
+    check("読み方", navi.readings() == [["Rock", "Rokku"], ["Kyohei", "Kyo-hey"]], str(navi.readings()))
+    check("成長画面にふだんの性格の説明", navi.status()["base_ja"].endswith("。"))
+
+    # --- プリセット ---
+    pr = persona.PRESETS[1]
+    p2 = Profile.from_dict({"personality": pr["p"], **pr["s"]})
+    check("プリセットは 9 個・id が重ならない", len({x["id"] for x in persona.PRESETS}) == 9)
+    check("一致するプリセットを見分ける", persona.match_preset(p2) == pr["id"] and persona.match_preset(Profile()) == "")
+    check("プリセットの値はすべて正しい範囲", all(
+        Profile.from_dict({"personality": x["p"]}).personality.a == x["p"]["a"]
+        and all(getattr(Profile.from_dict(x["s"]), k) == val for k, val in x["s"].items())
+        for x in persona.PRESETS))
+    import random as _r
+    rp = persona.random_personality(_r.Random(1))
+    check("おまかせの性格は範囲内", 0 <= rp["a"] <= 2 and 1 <= rp["social"] <= 2)
+    check("日本語の説明", "。" in persona.describe_base_ja(p2.personality))
+
+    # --- 壊れた設定ファイル ---
+    cfg = Config.load(os.path.join(tmp, "bad"))
+    os.makedirs(os.path.dirname(cfg.file("profile.json")), exist_ok=True)
+    with open(cfg.file("profile.json"), "w", encoding="utf-8") as f:
+        f.write("{broken")
+    nb = TalkNavi(cfg, llm=FakeLLM())
+    check("壊れた profile.json は退避して初期値で起動", nb.profile.name == ""
+          and any(x.startswith("profile.json.broken") for x in os.listdir(os.path.dirname(cfg.file("profile.json")))))
+
+    # --- API ---
+    try:
+        from fastapi.testclient import TestClient
+    except Exception as exc:
+        print(f"  skip api ({exc})")
+        return
+    from talk.server import create_app
+    n2 = TalkNavi(Config.load(os.path.join(tmp, "api")), llm=FakeLLM())
+    c = TestClient(create_app(n2), base_url="http://127.0.0.1:8765")
+    meta = c.get("/api/profile/meta").json()
+    check("meta: 選択肢・上限・プリセット", len(meta["presets"]) == 9 and meta["limits"]["name"] == 40
+          and {x["value"] for x in meta["choices"]["relationship"]} >= {"friend", "tutor"})
+    g = c.get("/api/profile").json()
+    check("GET: 版と性格の説明", g["rev"] == 0 and g["describe_ja"] and "readings" in g)
+    r = c.put("/api/profile", json={"name": "Rock", "expected_rev": 0})
+    check("PUT: 版が合えば保存", r.status_code == 200 and r.json()["rev"] == 1 and r.json()["summary"])
+    r = c.put("/api/profile", json={"name": "Stone", "expected_rev": 0})
+    check("PUT: 版が古ければ 409 と最新の設定", r.status_code == 409 and r.json()["profile"]["name"] == "Rock")
+    check("PUT: 版を付けなければ上書き", c.put("/api/profile", json={"name": "Stone"}).json()["profile"]["name"] == "Stone")
+    check("PUT: 版の型が違えば 400", c.put("/api/profile", json={"expected_rev": "1"}).status_code == 400)
+    pv = c.post("/api/profile/preview", json={"personality": pr["p"], **pr["s"]}).json()
+    check("preview: 指示・説明・プリセット・保存しない", pv["preset"] == pr["id"] and "Base personality" in pv["prompt"]
+          and pv["chars"] == len(pv["prompt"]) and n2.profile.formality == "friendly")
+    n_hist = len(n2.history)
+    sm = c.post("/api/profile/sample", json={"name": "Pip"})
+    check("sample: 一言しゃべる・履歴に残さない・設定は変えない", sm.status_code == 200 and sm.json()["text"]
+          and len(n2.history) == n_hist and n2.profile.name == "Stone")
+    h = c.get("/api/profile/history").json()
+    check("history: 新しい順", h["items"][0]["rev"] == h["current_rev"] and len(h["items"]) == 3)
+    r = c.post("/api/profile/restore", json={"rev": h["items"][-1]["rev"]})
+    check("restore", r.status_code == 200 and r.json()["profile"]["name"] == "")
+    check("restore: 無い版は 404", c.post("/api/profile/restore", json={"rev": 999}).status_code == 404)
+    ex = c.get("/api/profile/export")
+    check("export: ファイルとして", "attachment" in ex.headers.get("content-disposition", "")
+          and ex.json()["kind"] == "profile")
+    body = ex.json()
+    body["profile"] = {**body["profile"], "name": "Imp", "humor": "?"}
+    im = c.post("/api/profile/import", json=body)
+    check("import: 検証して返す(保存はしない)", im.status_code == 200 and im.json()["profile"]["name"] == "Imp"
+          and im.json()["profile"]["humor"] == "some" and n2.profile.name == "")
+    check("import: 関係ないファイルは 400", c.post("/api/profile/import", json={"foo": 1}).status_code == 400
+          and c.post("/api/profile/import", json={"kind": "other", "name": "x"}).status_code == 400)
+    check("reset", c.post("/api/profile/reset").status_code == 200)
+    c.put("/api/profile", json={"name": "Rock", "name_reading": "Rokku"})
+    check("会話画面の状態に読み方", c.get("/api/state").json()["readings"] == [["Rock", "Rokku"]])
 
 
 def main() -> None:
@@ -583,6 +739,7 @@ def main() -> None:
         test_remote(os.path.join(tmp, "f"))
         test_hearing(os.path.join(tmp, "g"))
         test_stt(os.path.join(tmp, "h"))
+        test_profile_settings(os.path.join(tmp, "i"))
     finally:
         time.sleep(0.2)
         shutil.rmtree(tmp, ignore_errors=True)

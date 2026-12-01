@@ -166,6 +166,7 @@ async function loadState() {
   S.authed = true;
   $("naviName").textContent = j.name;
   document.title = `${j.name} コントローラー`;
+  tts.readings = j.readings || [];
   chatEl.replaceChildren();
   for (const m of j.messages) addMessage(m);
   if (!j.messages.length) chatEl.appendChild(el("div", "sys", "大きなボタンを押して、英語で話しかけてみましょう。"));
@@ -227,6 +228,7 @@ function onEvent(ev) {
       break;
     case "profile":
       $("naviName").textContent = ev.name;
+      if (ev.readings) tts.readings = ev.readings;
       break;
     default: break;
   }

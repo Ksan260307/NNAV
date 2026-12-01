@@ -285,3 +285,56 @@ a { color: var(--accent); }
 .remote.typing .r-mic svg { width: 24px; height: 24px; }
 .remote.typing .r-label { font-size: 16px; }
 .remote.typing .r-sub { display: none; }
+
+/* ---------------------------------------------------------------------------
+   設定画面: 目次・変更の印・プレビュー・履歴
+   --------------------------------------------------------------------------- */
+fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+fieldset.plain[disabled] .card { opacity: .6; }
+.toc { position: sticky; top: 57px; z-index: 2; display: flex; gap: 4px; overflow-x: auto; padding: 8px 16px; background: var(--bg); border-bottom: 1px solid var(--line); max-width: 880px; margin: 0 auto; scrollbar-width: thin; }
+.toc a { flex: none; font-size: 13px; padding: 3px 10px; border-radius: 999px; text-decoration: none; color: var(--text); background: var(--surface-2); border: 1px solid var(--line); }
+.content section[id] { scroll-margin-top: 110px; }
+.outside { margin: 10px auto 0; max-width: 848px; padding: 8px 12px; border-radius: 10px; font-size: 13px; background: var(--note-bg); border: 1px solid var(--note-line); display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.grid3 .field { margin: 4px 0; }
+label[data-key].changed::before,
+[data-key].changed > .slider-head > :first-child::before { content: "● "; color: var(--accent); font-size: 10px; vertical-align: middle; }
+.counter { display: block; text-align: right; }
+.counter.near { color: var(--warn); }
+.warn-text { color: var(--warn); display: block; }
+.link-btn { border: none; background: none; color: var(--accent); padding: 0; font-size: 12px; text-decoration: underline; cursor: pointer; }
+.tag { display: inline-block; font-size: 10px; padding: 0 6px; margin-left: 6px; border-radius: 999px; border: 1px solid var(--accent-2); color: var(--accent-2); vertical-align: middle; }
+.vocab-tools { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.vocab-list { list-style: none; padding: 0; margin: 6px 0 0; font-size: 13px; max-height: 180px; overflow-y: auto; }
+.vocab-list li { padding: 3px 0; border-bottom: 1px dashed var(--line); }
+.chips li.over { opacity: .5; text-decoration: line-through; }
+.describe { background: var(--surface-2); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 8px 0; font-size: 14px; display: flex; flex-direction: column; gap: 2px; }
+.describe .k { font-size: 11px; color: var(--muted); }
+.presets .chip-btn.on { border-color: var(--accent); color: var(--accent); font-weight: 600; background: var(--surface); }
+.row-chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 8px; }
+.help { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.help summary { cursor: pointer; width: fit-content; }
+.advanced { margin: 10px 0; border: 1px solid var(--line); border-radius: 12px; padding: 6px 12px; }
+.advanced > summary { cursor: pointer; font-size: 13px; font-weight: 600; padding: 4px 0; }
+.mini output { float: right; }
+.sample { margin-top: 10px; padding: 10px 12px; border-radius: 12px; background: var(--navi-bubble); border: 1px solid var(--line); }
+.sample p { margin: 0 0 8px; }
+.prompt-view { margin-top: 12px; font-size: 13px; }
+.prompt-view summary { cursor: pointer; }
+.prompt-view pre { white-space: pre-wrap; word-break: break-word; background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px; font-size: 12px; max-height: 320px; overflow-y: auto; }
+.save-bar { flex-wrap: wrap; z-index: 2; }
+.save-bar .muted { margin-right: auto; }
+.ghost { padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text); }
+.ghost[disabled], .primary[disabled] { opacity: .5; cursor: default; }
+.history { list-style: none; padding: 0; margin: 0; font-size: 13px; }
+.history li { display: flex; gap: 10px; align-items: center; padding: 6px 0; border-bottom: 1px dashed var(--line); flex-wrap: wrap; }
+.history .h-sum { flex: 1; min-width: 160px; }
+.row-btns.wrap { flex-wrap: wrap; }
+.row-btns.wrap .wide-btn { flex: 1 1 160px; }
+.wide-btn.danger { color: var(--warn); }
+@media (max-width: 720px) {
+  .grid2 { grid-template-columns: 1fr; }
+  .grid3 { grid-template-columns: 1fr 1fr; }
+  .toc { top: 53px; }
+  .save-bar .primary { flex: 1; }
+}
