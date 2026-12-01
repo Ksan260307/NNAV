@@ -155,6 +155,7 @@ function buildMessage(m) {
   const navi = m.role === "assistant";
   const wrap = el("div", "msg " + (navi ? "navi" : "user") + (m.proactive ? " proactive" : ""));
   wrap.dataset.role = m.role;
+  if (m.source) wrap.dataset.source = m.source;
   if (m.proactive) wrap.appendChild(el("span", "r-from", "ナビから"));
   wrap.appendChild(el("div", "bubble", m.text || ""));
   if (m.id) wrap.dataset.id = m.id;
@@ -258,6 +259,7 @@ function addActions(wrap, rating) {
     );
   } else {
     actions.append(actBtn("📋", "コピー", () => copyText(text())));
+    if (wrap.dataset.source === "voice") actions.append(actBtn("🎧 直す", "聞き間違いを直す", () => fixHearing(wrap)));
   }
   const time = wrap.querySelector(".r-time");
   wrap.insertBefore(actions, time);
@@ -268,6 +270,21 @@ function addActions(wrap, rating) {
 function insertUnder(wrap, node) {
   const anchor = wrap.querySelector(":scope > .actions") || wrap.querySelector(":scope > .r-time");
   wrap.insertBefore(node, anchor);
+}
+
+/** 声で送った発言の聞き間違いを直す(直した言葉は聞き取りの辞書に覚える) */
+async function fixHearing(wrap) {
+  const bubble = wrap.querySelector(".bubble");
+  const text = prompt("本当に言った文に直してください(直した言葉は辞書に覚えます)", bubble.textContent);
+  if (text === null || !text.trim() || text.trim() === bubble.textContent.trim()) return;
+  try {
+    const j = await post("/api/remote/fix", { id: wrap.dataset.id, text: text.trim() });
+    bubble.textContent = j.text;
+    const old = wrap.querySelector(".heard-fix");
+    if (old) old.remove();
+    insertUnder(wrap, el("div", "heard-fix", j.learned.length
+      ? "🎧 覚えました: " + j.learned.map(([h, m]) => `${h} → ${m}`).join("、") : "🎧 直しました"));
+  } catch (e) { toast("直せませんでした: " + e.message); }
 }
 
 function replay(wrap, rate) {
@@ -633,7 +650,7 @@ function onEvent(ev) {
         w.querySelector(".r-time").textContent = fmtTime(Date.now() / 1000);
         addActions(w);
       } else {
-        w = addMessage({ id: ev.id, role: "user", text: ev.text });
+        w = addMessage({ id: ev.id, role: "user", text: ev.text, source: ev.source });
       }
       showHeardFix(w, ev.fixed);
       $("caption").hidden = true;
@@ -700,6 +717,9 @@ function onEvent(ev) {
     case "reflection":
       showReflection(ev);
       refreshStatus();
+      break;
+    case "hearing_advice":
+      if (ev.advice && ev.advice.length) toast("🎙 " + ev.advice[0].text, 6000);
       break;
     case "stage_up":
       toast(`🎉 ナビが成長しました: ${ev.name}`, 6000);

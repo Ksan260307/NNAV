@@ -5,3 +5,4 @@ pydantic>=2.0
 qrcode>=7.4
 # speech recognition on the PC (the model is downloaded on first start)
 faster-whisper>=1.0
+numpy>=1.24          # audio clean-up before Whisper (talk/stt.py)
