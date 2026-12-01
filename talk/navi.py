@@ -258,7 +258,9 @@ class TalkNavi:
     def _publish_profile(self, reason: str, summary: str = "") -> None:
         self.bus.publish({"type": "profile", "name": self.name, "rev": self.profile.rev,
                           "reason": reason, "summary": summary,
-                          "readings": self.profile.readings(self.name)})
+                          "readings": self.profile.readings(self.name),
+                          "voice": self.profile.voice.to_dict(),
+                          "voice_label": self.profile.voice.summary()})
 
     # 設定の履歴(保存のたびに 1 件。直近 PROFILE_HISTORY_MAX 件)
     def profile_history(self) -> List[Dict[str, Any]]:

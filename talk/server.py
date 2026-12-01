@@ -35,6 +35,12 @@ Pages から開いた場合は、画面がこの PC のサーバ (http://127.0.0
   POST /api/hearing/log/{id}               {"ref"} 記録に正しい文を付ける
   GET  /api/hearing/log/{id}/audio         記録の録音
   POST /api/hearing/fix      {"id", "text"} 声で送った発言の聞き間違いを直す(辞書に覚える)
+  GET  /api/voices           ナビの声のカタログ(163 声)・ダウンロードの状態・いまの声
+  GET  /api/voices/status    声を作る係の状態(ダウンロードの進み具合など)
+  POST /api/voices/download  {"pack"} 声のモデルを Hugging Face から落とし始める
+  POST /api/tts              {"text", "rate", "owner", "gen", "voice"?} → audio/wav(ナビの声を PC で作る)
+                             voice = 保存前の設定で試聴するとき。409 = モデルがまだない / ブラウザの声
+  POST /api/tts/cancel       {"owner", "gen"} 読み上げを止めた。まだ作っていない文を捨てる
 
   スマホのコントローラー(remote.py。--remote で起動したときだけ LAN に公開)
   GET  /r/{token}            QR の行き先。合言葉を Cookie に移して /remote.html へ
@@ -53,6 +59,13 @@ Pages から開いた場合は、画面がこの PC のサーバ (http://127.0.0
   POST /api/remote/hello     [スマホ] {"speaker"} 心拍。スマホから声を出すか
   POST /api/remote/bye       [スマホ] 画面を閉じた(PC が読み上げを引き継ぐ)
   POST /api/remote/spoken    [スマホ] {"id"} 返事を読み終えた(PC が聞き取りを再開する)
+  POST /api/remote/tts       [スマホ] {"text", "rate", "owner", "gen"} → audio/wav(PC と同じナビの声)
+  POST /api/remote/tts/cancel [スマホ] {"owner", "gen"}
+
+  キャラクター会話 API(api.py。API キーが必要。--api-lan で LAN にも公開)
+  GET  /v1/models・POST /v1/chat/completions・POST /v1/audio/speech   OpenAI 互換
+  GET  /v1/character・POST /v1/chat・GET /v1/sessions・GET|DELETE /v1/sessions/{id}
+  GET  /api/apikeys・POST /api/apikeys・POST /api/apikeys/{id}/delete・POST /api/apikeys/settings  [PC のみ] キーの管理
   GET  /api/remote/events    [スマホ] 会話とマイク状態の変化を SSE で受け取る
 
 安全のため、別オリジンからの接続は allowed_origins に書いたものだけ許可し、
@@ -74,18 +87,25 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response,
+                               StreamingResponse)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import hearing
 from . import persona
+from . import voice_catalog
+from .api import CharacterAPI
 from .hearlog import HearingLog
 from .stt import MODELS as STT_MODELS
 from .navi import ProfileConflict, TalkNavi, _describe_error
 from .remote import COOKIE, COOKIE_MAX_AGE, RemoteHub, is_loopback
 
+# 画面 (talk/web) が使う API の版。画面が新しい API を使うようにしたら上げる(common.js の API_VERSION と同じ値)。
+# 画面のファイルは毎回ディスクから読まれるので、コードを更新してサーバを起動し直さないと
+# 「新しい画面 + 古いサーバ」になる。画面はこの値を見て「サーバを起動し直して」と案内する。
+API_VERSION = 7
 LOOPBACK_NAMES = {"127.0.0.1", "localhost", "::1"}
 REMOTE_PC_ONLY = {"/api/remote/info", "/api/remote/reissue", "/api/remote/pc", "/api/remote/interim"}
 REMOTE_EVENTS = {"chat_user", "chat_delta", "chat_done", "chat_error", "proactive", "mic_state",
@@ -146,6 +166,24 @@ class InterimIn(BaseModel):
     whisper: bool = False    # Whisper で書き起こし中
 
 
+class TtsIn(BaseModel):
+    text: str
+    rate: float = 1.0
+    owner: str = ""             # 頼んだ画面(止めるときに使う)
+    gen: int = 0                # 画面が読み上げを止めるたびに増える番号
+    voice: Optional[Dict[str, Any]] = None   # 設定画面の試聴(保存前の声の設定)
+    preview: bool = False       # 試聴(気持ちで声を変えない)
+
+
+class TtsCancelIn(BaseModel):
+    owner: str
+    gen: int
+
+
+class PackIn(BaseModel):
+    pack: str
+
+
 class PcStateIn(BaseModel):
     conv: bool
     listening: bool = False
@@ -177,9 +215,13 @@ def hearing_advice(audio: Dict[str, Any]) -> List[Dict[str, str]]:
     return out
 
 
-def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: Any = None) -> FastAPI:
+def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: Any = None,
+               studio: Any = None) -> FastAPI:
+    """studio = ナビの声を作る係 (tts.VoiceStudio)。None なら PC では声を作らない(ブラウザの声だけ)。"""
     cfg = navi.cfg
     app = FastAPI(title="Navi English Talk")
+    if studio is not None and hasattr(studio, "on_event"):
+        studio.on_event = navi.bus.publish        # ダウンロードの進み具合を設定画面へ
 
     app.add_middleware(CORSMiddleware, allow_origins=list(cfg.allowed_origins),
                        allow_methods=["GET", "POST", "PUT"], allow_headers=["Content-Type"])
@@ -200,15 +242,16 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
     remote = RemoteHub(cfg.file("remote_token"), cfg.remote_enabled, cfg.port)
     app.state.remote = remote
 
-    if trusted_hosts is None and not remote.enabled:
+    lan_open = remote.enabled or bool(cfg.api_lan)     # LAN の端末から届く(スマホ・キャラクター API)
+    if trusted_hosts is None and not lan_open:
         trusted_hosts = ["*"] if cfg.host in ("0.0.0.0", "::") else ["127.0.0.1", "localhost"]
     if trusted_hosts is not None:
         app.add_middleware(TrustedHostMiddleware, allowed_hosts=trusted_hosts)
 
     @app.middleware("http")
     async def lan_guard(request: Request, call_next):
-        """--remote のとき: PC 自身は今まで通り、LAN (スマホ) はコントローラーだけ。"""
-        if not remote.enabled:
+        """LAN に公開しているとき: PC 自身は今まで通り、LAN の端末はコントローラーとキャラクター API だけ。"""
+        if not lan_open:
             return await call_next(request)
         path = request.url.path
         if is_loopback(request.client.host if request.client else None):
@@ -216,6 +259,10 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
             if trusted_hosts is None and (request.url.hostname or "") not in LOOPBACK_NAMES:
                 return JSONResponse({"detail": "invalid host"}, status_code=400)
             return await call_next(request)
+        if path.startswith("/v1/") and cfg.api_lan:
+            return await call_next(request)            # API キーは各 API で確かめる
+        if not remote.enabled:
+            return JSONResponse({"detail": "forbidden"}, status_code=403)
         if path == "/":
             return RedirectResponse("/remote.html", status_code=303)
         if path in REMOTE_PAGES or path.startswith("/assets/") or path.startswith("/r/"):
@@ -230,7 +277,7 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
     # ------------------------------------------------------------------
     @app.get("/api/health")
     def health() -> Dict[str, Any]:
-        return {"ok": True, "name": navi.name, "app": "navi-english-talk",
+        return {"ok": True, "name": navi.name, "app": "navi-english-talk", "api": API_VERSION,
                 "remote": remote.enabled,
                 "stt": stt.status() if stt is not None else {"engine": "chrome", "ready": False}}
 
@@ -338,7 +385,87 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
             "readings": navi.readings(),
             "messages": navi.recent_messages(40),
             "speech": {"lang": cfg.speech_lang, "rate": cfg.voice_rate},
+            "voice": navi.profile.voice.to_dict(),
         }
+
+    # ------------------------------------------------------------------
+    # ナビの声 (tts.py)
+    # ------------------------------------------------------------------
+    def studio_status() -> Dict[str, Any]:
+        if studio is None:
+            return {"available": False, "reason": "この起動では PC で声を作りません(config.json の tts_enabled)",
+                    "packs": {p: {"downloaded": False} for p in voice_catalog.PACKS}}
+        return studio.status()
+
+    def voice_error(status: int, code: str, message: str, **extra: Any) -> JSONResponse:
+        return JSONResponse({"detail": message, "code": code, **extra}, status_code=status)
+
+    async def speak(body: TtsIn, allow_override: bool) -> Response:
+        from . import tts as T
+        if studio is None:
+            return voice_error(503, "unavailable", studio_status()["reason"])
+        s = navi.profile.voice
+        if allow_override and isinstance(body.voice, dict):
+            s = voice_catalog.VoiceSettings.from_dict(body.voice, base=s)
+        if s.engine == voice_catalog.BROWSER:
+            return voice_error(409, "browser", "ナビの声はブラウザの声に設定されています")
+        mood = (T.mood_shift(navi.mood.energy, navi.mood.valence) if s.mood and not body.preview
+                else (1.0, 0.0))
+        try:
+            fut = studio.submit(body.text[:2000], s, rate=body.rate, mood=mood, owner=body.owner[:64],
+                                gen=body.gen)
+        except T.NotDownloaded as exc:
+            pack = voice_catalog.PACKS[exc.pack]
+            return voice_error(409, "not_downloaded",
+                               f"声のモデル「{pack.label}」がまだダウンロードされていません", pack=exc.pack)
+        except T.Unavailable as exc:
+            return voice_error(503, "unavailable", str(exc))
+        try:
+            wav = await asyncio.wrap_future(fut)
+        except T.Cancelled:
+            return Response(status_code=204)
+        except Exception as exc:  # noqa: BLE001
+            return voice_error(500, "error", f"声を作れませんでした: {type(exc).__name__}: {exc}"[:300])
+        return Response(wav, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+    def warm_voice() -> None:
+        """保存した声のモデルを先に読み込む(次の返事の 1 文目が遅れないように)。"""
+        if studio is not None:
+            try:
+                studio.preload(navi.profile.voice)
+            except Exception:  # noqa: BLE001 - 読み込みは返事のときにもう一度試す
+                pass
+
+    @app.get("/api/voices")
+    def voices() -> Dict[str, Any]:
+        return {**voice_catalog.catalog(), "status": studio_status(),
+                "current": navi.profile.voice.to_dict()}
+
+    @app.get("/api/voices/status")
+    def voices_status() -> Dict[str, Any]:
+        return studio_status()
+
+    @app.post("/api/voices/download")
+    def voices_download(body: PackIn) -> Any:
+        from . import tts as T
+        if studio is None:
+            return voice_error(503, "unavailable", studio_status()["reason"])
+        if body.pack not in voice_catalog.PACKS:
+            raise HTTPException(404, "unknown pack")
+        try:
+            return studio.download(body.pack)
+        except T.Unavailable as exc:
+            return voice_error(503, "unavailable", str(exc))
+
+    @app.post("/api/tts")
+    async def text_to_speech(body: TtsIn) -> Response:
+        return await speak(body, allow_override=True)
+
+    @app.post("/api/tts/cancel")
+    def tts_cancel(body: TtsCancelIn) -> Dict[str, Any]:
+        if studio is not None:
+            studio.cancel(body.owner[:64], body.gen)
+        return {"ok": True}
 
     @app.post("/api/chat")
     def chat(body: ChatIn) -> StreamingResponse:
@@ -417,6 +544,8 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
         except ProfileConflict:
             return JSONResponse({"detail": "別の画面で設定が更新されています", **profile_out()},
                                 status_code=409)
+        if any(c["key"] == "voice" for c in res["changes"]):
+            warm_voice()
         return profile_out({"changes": res["changes"], "summary": res["summary"],
                             "change_size": res["change_size"], "inner_reset": res["inner_reset"]})
 
@@ -454,6 +583,7 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
             res = navi.restore_profile(data["rev"])
         except KeyError:
             raise HTTPException(404, "history not found")
+        warm_voice()
         return profile_out({"summary": res["summary"]})
 
     @app.post("/api/profile/reset")
@@ -579,7 +709,8 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
         msgs = navi.recent_messages(40)
         return {"name": navi.name, "readings": navi.readings(), "messages": remote_msgs(msgs),
                 "more": len(navi.history) > len(msgs), "mic": remote.pc_state(),
-                **remote_status()}
+                "voice": navi.profile.voice.to_dict(), "voice_label": navi.profile.voice.summary(),
+                "api": API_VERSION, **remote_status()}
 
     @app.get("/api/remote/status")
     def remote_status_api() -> Dict[str, Any]:
@@ -659,9 +790,40 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
         navi.bus.publish({"type": "phone_spoken", "id": body.id})
         return {"ok": True}
 
+    @app.post("/api/remote/tts")
+    async def remote_tts(body: TtsIn) -> Response:
+        """スマホから声を出すときも、PC で作った同じナビの声を使う(声の設定は変えられない)。"""
+        return await speak(body, allow_override=False)
+
+    @app.post("/api/remote/tts/cancel")
+    def remote_tts_cancel(body: TtsCancelIn) -> Dict[str, Any]:
+        return tts_cancel(body)
+
     @app.get("/api/remote/events")
     async def remote_events() -> StreamingResponse:
         return event_stream(REMOTE_EVENTS, who="phone")
+
+    # ------------------------------------------------------------------
+    # キャラクター会話 API (/v1)。ほかのアプリから使うので、どのオリジンからでも呼べる
+    # (Cookie ではなく API キーで確かめるので、知らないサイトがキーなしで使うことはできない)
+    # ------------------------------------------------------------------
+    character_api = CharacterAPI(navi, studio)
+    character_api.mount(app)
+    app.state.character_api = character_api
+
+    @app.middleware("http")
+    async def api_cors(request: Request, call_next):
+        if not request.url.path.startswith("/v1/"):
+            return await call_next(request)
+        response = Response(status_code=204) if request.method == "OPTIONS" else await call_next(request)
+        response.headers["Access-Control-Allow-Origin"] = "*"
+        response.headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type, X-API-Key"
+        response.headers["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS"
+        response.headers["Access-Control-Expose-Headers"] = "X-Navi-Voice"
+        response.headers["Access-Control-Max-Age"] = "600"
+        if request.headers.get("access-control-request-private-network") == "true":
+            response.headers["Access-Control-Allow-Private-Network"] = "true"
+        return response
 
     # 画面(API より後にマウントする)
     app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")

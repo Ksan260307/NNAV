@@ -230,7 +230,8 @@ $("resetAbc").addEventListener("click", async () => {
 });
 
 (async () => {
-  if (!(await checkServer())) return;
+  const health = await checkServer();
+  if (!health || health.outdated) return;
   await load();
   const es = new EventSource(api("/api/events"));
   es.onmessage = (m) => {
