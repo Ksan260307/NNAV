@@ -3,7 +3,7 @@
 画面 (talk/web/) はこのサーバからも、GitHub Pages からも配信できる。
 Pages から開いた場合は、画面がこの PC のサーバ (http://127.0.0.1:8765) に接続する。
 
-  GET  /                     会話画面        /growth.html 成長画面   /settings.html 設定画面
+  GET  /                     会話画面   /learn.html 学ぶ画面   /growth.html 成長画面   /settings.html 設定画面
   GET  /api/health           接続確認
   GET  /api/state            会話画面用(名前・直近の会話)
   POST /api/chat             {"text", "source"} → 返事を SSE で少しずつ返す
@@ -35,6 +35,14 @@ Pages から開いた場合は、画面がこの PC のサーバ (http://127.0.0
   POST /api/hearing/log/{id}               {"ref"} 記録に正しい文を付ける
   GET  /api/hearing/log/{id}/audio         記録の録音
   POST /api/hearing/fix      {"id", "text"} 声で送った発言の聞き間違いを直す(辞書に覚える)
+  GET  /api/learn/home       学習画面: 今日の予定・記録・教材・ロールプレイの一覧(learn.py)
+  GET|POST /api/learn/review  復習するカード / 評価して次の日を決める
+  GET|POST /api/learn/cards  カードの一覧 / 足す(会話の「⭐ 覚える」)。POST /api/learn/cards/{id}/delete
+  POST /api/learn/decks/{id}/add  教材のフレーズをカードにする
+  POST /api/learn/check      言うべき文と言った文を単語ごとに比べる
+  GET  /api/learn/sentences  発音・書き取りの文。POST /api/learn/practice 1 回の記録
+  GET  /api/learn/scenarios/{id}・POST .../check・POST .../done  ロールプレイ
+  POST /api/learn/settings   1 日の目標・新しいカードの数・自動でカードにするか
   GET  /api/voices           ナビの声のカタログ(163 声)・ダウンロードの状態・いまの声
   GET  /api/voices/status    声を作る係の状態(ダウンロードの進み具合など)
   POST /api/voices/download  {"pack"} 声のモデルを Hugging Face から落とし始める
@@ -97,6 +105,7 @@ from . import hearing
 from . import persona
 from . import voice_catalog
 from .api import CharacterAPI
+from .learn import mount_learning
 from .hearlog import HearingLog
 from .stt import MODELS as STT_MODELS
 from .navi import ProfileConflict, TalkNavi, _describe_error
@@ -105,7 +114,7 @@ from .remote import COOKIE, COOKIE_MAX_AGE, RemoteHub, is_loopback
 # 画面 (talk/web) が使う API の版。画面が新しい API を使うようにしたら上げる(common.js の API_VERSION と同じ値)。
 # 画面のファイルは毎回ディスクから読まれるので、コードを更新してサーバを起動し直さないと
 # 「新しい画面 + 古いサーバ」になる。画面はこの値を見て「サーバを起動し直して」と案内する。
-API_VERSION = 7
+API_VERSION = 8
 LOOPBACK_NAMES = {"127.0.0.1", "localhost", "::1"}
 REMOTE_PC_ONLY = {"/api/remote/info", "/api/remote/reissue", "/api/remote/pc", "/api/remote/interim"}
 REMOTE_EVENTS = {"chat_user", "chat_delta", "chat_done", "chat_error", "proactive", "mic_state",
@@ -278,7 +287,7 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
     @app.get("/api/health")
     def health() -> Dict[str, Any]:
         return {"ok": True, "name": navi.name, "app": "navi-english-talk", "api": API_VERSION,
-                "remote": remote.enabled,
+                "remote": remote.enabled, "llm": "local" if getattr(navi.llm, "local", False) else "claude",
                 "stt": stt.status() if stt is not None else {"engine": "chrome", "ready": False}}
 
     hearlog = HearingLog(os.path.join(cfg.data_dir, "hearing_log"), cfg.hearing_log_max)
@@ -807,6 +816,8 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
     # キャラクター会話 API (/v1)。ほかのアプリから使うので、どのオリジンからでも呼べる
     # (Cookie ではなく API キーで確かめるので、知らないサイトがキーなしで使うことはできない)
     # ------------------------------------------------------------------
+    mount_learning(app, navi)                 # 英語の学習(learn.py)
+
     character_api = CharacterAPI(navi, studio)
     character_api.mount(app)
     app.state.character_api = character_api

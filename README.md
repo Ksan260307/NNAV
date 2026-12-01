@@ -16,6 +16,8 @@
 - 🎭 **性格を決められる**: 名前・口調・口癖・性格を設定画面で選べます
 - 📱 **スマホがリモコンになる**: QR コードを読み取ると、スマホが大きなマイクボタン付きのコントローラーになります
 - 🔌 **キャラクター会話 API**: ほかのアプリから、ナビをキャラクター会話 AI として使えます(OpenAI 互換・声つき)
+- 📚 **学ぶ**: 復習カード(間隔反復)・発音・書き取り・ロールプレイ 10 場面。会話で見つかった間違いは自動でカードになります
+- 💻 **ローカル版**: `--local` で、Claude を使わずに起動できます(無料・オフライン。会話は決まった話し方になります)
 
 ---
 
@@ -69,6 +71,10 @@ $env:ANTHROPIC_API_KEY = "sk-ant-..."
 
 `--backend` を省略すると、API キーが設定されていれば B、なければ A を使います。
 
+**C. ローカル版** は Claude を使いません(`python talk_main.py --local`)。お金もインターネットもいりませんが、
+ナビは決まった話し方で話し、間違いの指摘はよくある 30 の形に限られます。学ぶ画面はすべて使えます
+([くわしく](docs/learning.md#ローカル版llm-を使わない))。
+
 ### 3. 起動する
 
 ```powershell
@@ -104,8 +110,9 @@ python talk_main.py --backend cli
   | 日本語訳 | 日本語訳を表示 / 非表示 |
   | 🔊 もう一度 | ナビの返事を読み直す |
   | 👍 / 👎 | 返事を評価する(ナビの機嫌と親密度に効きます) |
+  | ⭐ 覚える | その文(選んだ部分があればその部分)を復習カードにする |
 
-- 右上のボタン: 📱 スマホのコントローラー / 🔊 読み上げ ON・OFF / 成長 / 設定
+- 右上のボタン: 📱 スマホのコントローラー / 🔊 読み上げ ON・OFF / 学ぶ / 成長 / 設定
 
 ### 聞き取りを良くする
 
@@ -148,6 +155,22 @@ python talk_main.py --backend cli
 録音と書き起こしをこの PC に残し、「🎧 直す」で直した文と比べて、**あなた自身の声での正確さ** を表示します。
 合成音声での検証では、単語の誤り率が 静か 12.4% → 8.3%、小さい声 29.5% → 10.0%、周りの話し声 47.6% → 27.1% になりました。
 検証の方法と結果は [asr_eval.md](docs/asr_eval.md)、改善の一覧は [hearing_improvements.md](docs/hearing_improvements.md) にあります。
+
+### 学ぶ画面
+
+英語を身につけるための練習をする画面です。LLM を使わないので、ローカル版でも同じように使えます。
+
+| タブ | すること |
+|---|---|
+| 今日 | 1 日の目標(復習・発音・ロールプレイ)と進み具合、連続日数、よく間違える形 |
+| 復習 | カードに声か入力で答える。単語ごとに採点し、評価で次に出る日が決まる(間隔反復) |
+| 発音 / 書き取り | ナビの声をまねして言う / 聞いた英語を書く。どの単語が違ったかを示す |
+| ロールプレイ | カフェ・ホテル・病院・入国審査など 10 場面で、ナビが相手役になる |
+| カード | 教材(会話を続けるひとこと・毎日のこと・旅行・仕事・気持ち。100 フレーズ)の追加、カードの一覧、目標の設定 |
+| 記録 | 回数・正解率・この 2 週間の学習 |
+
+会話の振り返りで見つかった間違いとナビが教えた表現は、自動でカードになります。
+くわしくは [docs/learning.md](docs/learning.md) にあります。
 
 ### 成長画面
 
@@ -344,6 +367,7 @@ PC の前に座らなくても、スマホを手に持って会話できます�
 
 ```powershell
 python talk_main.py --mock            # Claude を呼ばずに画面だけ試す
+python talk_main.py --local           # LLM を使わないローカル版(決まりで話す・学ぶ画面はすべて使える)
 python talk_main.py --remote          # スマホのコントローラーを有効にする
 python talk_main.py --api-lan         # キャラクター会話 API を同じ LAN の端末からも使えるようにする
 python talk_main.py --data-dir kei2   # 別のナビを育てる
@@ -413,7 +437,11 @@ talk/
   api.py                  キャラクター会話 API(/v1。API キー・OpenAI 互換)
   server.py               ローカル Web サーバ(FastAPI)
   fake.py                 Claude を呼ばないフェイク(自己診断・--mock 用)
-  web/                    画面: index(会話)/ growth(成長)/ settings(設定)/ remote(スマホ)
+  learn.py                英語の学習: 復習カード(間隔反復)・採点・記録と /api/learn
+  learn_content.py        学習の教材(5 つのフレーズ集)とロールプレイの台本(10 場面)
+  grammar.py              よくある英語の間違いを決まりで見つける(ローカル版・ロールプレイ)
+  local_llm.py            ローカル版のナビ(LLM を使わずに話す。--local)
+  web/                    画面: index(会話)/ learn(学ぶ)/ growth(成長)/ settings(設定)/ remote(スマホ)
 tools/talk_selftest.py    自己診断
 tools/voice_js_test.js    読み上げ (voice.js) の確認
 tools/voice_eval/         ナビの声を測る道具
@@ -482,6 +510,7 @@ Core(abc_core.py): 融合 → Runaway/Zero 判定 → EF 投影 → 相互作用
 | `talk_data/state.json` | 成長・気分・記憶・直近の会話・翻訳・気持ちの状態 |
 | `talk_data/profile.json` | プロフィール・しゃべり方・性格・あなたの名前・聞き取りの辞書 |
 | `talk_data/profile_history.json` | 設定の履歴(直近 20 件) |
+| `talk_data/learning.json` | 学習: 復習カード・日ごとの回数・ロールプレイの成績・学習の設定 |
 | `talk_data/hearing_log/` | 聞き取りの記録(設定で ON にしたときだけ。録音と書き起こし。最新 200 件) |
 | `talk_data/journal.jsonl` | 出来事の日記(聞いた / 話した / 覚えた / 育った / 眠った) |
 | `talk_data/config.json` | 設定 |
@@ -493,7 +522,7 @@ Core(abc_core.py): 融合 → Runaway/Zero 判定 → EF 投影 → 相互作用
 
 | キー | 既定値 | 内容 |
 |---|---|---|
-| `backend` | `auto` | `cli`(サブスクリプション)/ `api`(API キー)/ `auto` |
+| `backend` | `auto` | `cli`(サブスクリプション)/ `api`(API キー)/ `auto` / `local`(LLM を使わないローカル版) |
 | `claude_cli_path` | `""` | Claude Code CLI の場所。空なら自動で探す |
 | `model` | `claude-opus-5-5` | 使うモデル |
 | `reply_effort` | `low` | 返事の思考量(`low` / `medium` / `high`) |
