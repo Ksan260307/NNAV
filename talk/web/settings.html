@@ -22,7 +22,7 @@
   <nav class="toc" aria-label="目次">
     <a href="#sec-you">あなた</a><a href="#sec-navi">ナビ</a><a href="#sec-talk">しゃべり方</a>
     <a href="#sec-topics">話題</a><a href="#sec-persona">性格</a><a href="#sec-preview">確認</a>
-    <a href="#sec-history">履歴</a><a href="#sec-voice">声</a><a href="#sec-conn">接続先</a>
+    <a href="#sec-history">履歴</a><a href="#sec-hear">聞き取り</a><a href="#sec-voice">声</a><a href="#sec-conn">接続先</a>
   </nav>
 
   <main class="content">
@@ -243,6 +243,49 @@
       <input type="file" id="importFile" accept="application/json,.json" hidden>
     </section>
 
+    <section class="card" id="sec-hear">
+      <h2>聞き取り</h2>
+      <p class="muted small" id="hearStatus">確認しています…</p>
+      <label class="field">書き起こしのモデル(この PC の Whisper)
+        <select id="hearModel">
+          <option value="small.en">small.en — 正確(1 文 約 3.8 秒)</option>
+          <option value="base.en">base.en — 速い(1 文 約 1.2 秒、少し間違いが増える)</option>
+        </select>
+      </label>
+      <label class="field">使うマイク <span class="muted small">このブラウザに保存</span>
+        <select id="micSelect"><option value="">いつものマイク(ブラウザの設定)</option></select>
+      </label>
+      <label class="field">Chrome の聞き取りの英語 <span class="muted small">このブラウザに保存</span>
+        <select id="speechLang">
+          <option value="">アメリカ英語(既定)</option>
+          <option value="en-GB">イギリス英語</option>
+          <option value="en-AU">オーストラリア英語</option>
+          <option value="en-IN">インド英語</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" id="micRaw"> ブラウザの音の加工(エコー除去・雑音除去・自動音量)を使わない</label>
+      <p class="muted small">ヘッドセットなど、よいマイクを使っているときに試してください。スピーカーで聞いているときは加工を使うほうが安全です。</p>
+      <label class="check"><input type="checkbox" id="confirmVoice"> 聞き取った文を、送る前に入力欄で確かめる</label>
+      <p class="muted small">直してから送ると、直した言葉を聞き取りの辞書に覚えます。</p>
+
+      <h3>マイクのテスト</h3>
+      <div class="mic-test">
+        <button type="button" class="wide-btn" id="micTestBtn">5 秒しゃべってみる</button>
+        <div class="level big" id="testLevel" hidden><span></span></div>
+        <p class="small" id="micTestOut" aria-live="polite"></p>
+      </div>
+
+      <h3>聞き取りの記録 <span class="muted small">この PC に保存</span></h3>
+      <label class="check"><input type="checkbox" id="hearLog"> 声で話した録音と書き起こしを残す(最新 200 件)</label>
+      <p class="muted small">会話画面の「🎧 直す」で正しい文を入れる(または下の一覧で入れる)と、あなたの声での正確さを測れます。</p>
+      <p class="small" id="hearScore"></p>
+      <ul class="hear-log" id="hearList"></ul>
+      <div class="row-btns wrap">
+        <button type="button" class="wide-btn" id="hearRefresh">一覧を読み込み直す</button>
+        <button type="button" class="wide-btn danger" id="hearClear">記録をすべて消す</button>
+      </div>
+    </section>
+
     <section class="card" id="sec-voice">
       <h2>声 <span class="muted small">このブラウザに保存</span></h2>
       <label class="field">読み上げの声 <select id="voiceSelect"></select></label>
@@ -283,6 +326,7 @@
 <div class="toast" id="toast" hidden></div>
 <script src="assets/common.js"></script>
 <script src="assets/voice.js"></script>
+<script src="assets/recorder.js"></script>
 <script src="assets/settings.js"></script>
 </body>
 </html>

@@ -629,9 +629,182 @@ function setupConnection() {
   });
 }
 
+// ---------------------------------------------------------------------------
+// 聞き取り(モデル・マイク・テスト・記録)
+// ---------------------------------------------------------------------------
+const fmtPct = (x) => (x === null || x === undefined ? "-" : `${(x * 100).toFixed(1)}%`);
+let hearPoll = 0;
+
+function renderHearStatus(h) {
+  const st = h.stt || {};
+  let text;
+  if (st.engine !== "whisper") text = "Chrome の音声認識で聞き取っています(Whisper は使っていません)。";
+  else if (st.error) text = `Whisper を使えません: ${st.error}`;
+  else if (st.loading) text = `Whisper (${st.loading_model || st.model}) を準備しています…(初回はダウンロードに数分かかります)`
+    + (st.ready ? `。それまでは ${st.model} で聞き取ります` : "");
+  else if (st.ready) text = `Whisper (${st.model}) で聞き取っています` + (st.count ? `。これまで ${st.count} 回、平均 ${st.avg_sec} 秒` : "") + "。";
+  else text = "Whisper を準備しています…";
+  if (st.switch_error) text += ` (切り替えに失敗: ${st.switch_error})`;
+  $("hearStatus").textContent = text;
+  $("hearModel").disabled = st.engine !== "whisper";
+  if (st.model && document.activeElement !== $("hearModel")) $("hearModel").value = st.model;
+  const log = h.log || {};
+  $("hearLog").checked = !!log.enabled;
+  $("hearScore").textContent = log.count
+    ? `記録 ${log.count} 件(正しい文つき ${log.with_ref} 件)` + (log.with_ref
+      ? ` ・ あなたの声での単語誤り率: Whisper ${fmtPct(log.wer_whisper)} / Chrome ${fmtPct(log.wer_chrome)} / 辞書で直したあと ${fmtPct(log.wer_final)}`
+      : "") : (log.enabled ? "まだ記録はありません。" : "");
+  clearTimeout(hearPoll);
+  if (st.loading) hearPoll = setTimeout(loadHearing, 2000);
+}
+
+async function loadHearing() {
+  try { renderHearStatus(await getJSON("/api/hearing")); } catch { $("hearStatus").textContent = "聞き取りの状態を読み込めませんでした。"; }
+}
+
+async function loadHearList() {
+  const box = $("hearList");
+  try {
+    const j = await getJSON("/api/hearing/log?n=20");
+    box.replaceChildren();
+    for (const it of j.items) {
+      const li = el("li");
+      const when = new Date(it.ts * 1000).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+      li.appendChild(el("div", "muted small", `${when} ・ ${it.model || ""} ${it.sec ? it.sec + " 秒" : ""}`));
+      const audio = el("audio");
+      audio.controls = true;
+      audio.preload = "none";
+      audio.src = api(`/api/hearing/log/${it.id}/audio`);
+      li.appendChild(audio);
+      li.appendChild(el("div", "small", "Whisper: " + (it.whisper || "(なし)")));
+      if (it.chrome) li.appendChild(el("div", "small muted", "Chrome: " + it.chrome));
+      const row = el("div", "hear-ref");
+      const input = el("input");
+      input.type = "text";
+      input.placeholder = "本当に言った文(正解)";
+      input.value = it.ref || "";
+      const save = el("button", "chip-btn", "保存");
+      save.type = "button";
+      save.addEventListener("click", async () => {
+        try {
+          const r = await sendJSON("POST", `/api/hearing/log/${it.id}`, { ref: input.value });
+          toast("正しい文を保存しました");
+          renderHearStatus({ stt: (await getJSON("/api/hearing")).stt, log: { enabled: $("hearLog").checked, ...r } });
+        } catch (e) { toast("保存できませんでした: " + e.message); }
+      });
+      row.append(input, save);
+      li.appendChild(row);
+      box.appendChild(li);
+    }
+    if (!j.items.length) box.appendChild(el("li", "empty", "記録はありません。"));
+  } catch { box.replaceChildren(el("li", "empty", "記録を読み込めませんでした")); }
+}
+
+async function fillMicList() {
+  const sel = $("micSelect");
+  const keep = store.get("micDevice", "");
+  try {
+    const devs = await micRec.devices();
+    sel.replaceChildren(el("option", "", "いつものマイク(ブラウザの設定)"));
+    sel.firstElementChild.value = "";
+    devs.forEach((d, i) => {
+      const o = el("option", "", d.label || `マイク ${i + 1}(名前はマイクのテストのあとに出ます)`);
+      o.value = d.deviceId;
+      sel.appendChild(o);
+    });
+    sel.value = devs.some((d) => d.deviceId === keep) ? keep : "";
+  } catch { /* 一覧が取れないブラウザ */ }
+}
+
+async function micTest() {
+  const btn = $("micTestBtn"), out = $("micTestOut"), meter = $("testLevel");
+  btn.disabled = true;
+  out.textContent = "";
+  let maxDb = -120;
+  try {
+    await micRec.open();
+    await fillMicList();
+    micRec.onLevel = (db, peak) => {
+      maxDb = Math.max(maxDb, db);
+      meter.hidden = false;
+      meter.firstElementChild.style.width = Math.max(0, Math.min(100, (db + 60) * (100 / 54))) + "%";
+      meter.classList.toggle("clip", peak > 0.985);
+      meter.classList.toggle("low", db < -50);
+    };
+    micRec.begin();
+    for (let i = 5; i > 0; i--) {
+      btn.textContent = `英語で話してください… ${i}`;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    const rec = await micRec.end();
+    micRec.onLevel = null;
+    meter.hidden = true;
+    btn.textContent = "書き起こしています…";
+    if (!rec || !rec.blob) throw new Error("録音できませんでした");
+    const r = await fetch(api("/api/stt"), {
+      method: "POST", body: rec.blob,
+      headers: { "Content-Type": rec.blob.type || "audio/wav", "X-No-Context": "1", "X-No-Log": "1" },
+    });
+    if (r.status === 503) {
+      out.textContent = `録音できました(いちばん大きい所 ${maxDb.toFixed(0)} dB)。Whisper はまだ準備中か、使っていません。`;
+    } else if (!r.ok) {
+      throw new Error(await errorText(r));
+    } else {
+      const j = await r.json();
+      const tips = (j.advice || []).map((a) => "🎙 " + a.text).join(" ");
+      out.textContent = `聞き取り: 「${j.text || "(言葉が聞き取れませんでした)"}」 ・ ${j.model} ${j.sec} 秒 ・ 声の大きさ ${j.audio.speech_db} dB` +
+        (tips ? " ・ " + tips : " ・ 音の大きさはちょうどよいです");
+    }
+  } catch (e) {
+    out.textContent = "マイクを使えませんでした: " + e.message + "(アドレスバーからマイクを許可してください)";
+  } finally {
+    micRec.close();
+    btn.disabled = false;
+    btn.textContent = "5 秒しゃべってみる";
+    meter.hidden = true;
+  }
+}
+
+function setupHearing() {
+  $("speechLang").value = store.get("speechLang", "");
+  $("speechLang").addEventListener("change", (e) => {
+    if (e.target.value) store.set("speechLang", e.target.value); else store.del("speechLang");
+    toast("会話画面を開き直すと使われます。");
+  });
+  $("micRaw").checked = store.get("micRaw", false);
+  $("micRaw").addEventListener("change", (e) => store.set("micRaw", e.target.checked));
+  $("confirmVoice").checked = store.get("confirmVoice", false);
+  $("confirmVoice").addEventListener("change", (e) => store.set("confirmVoice", e.target.checked));
+  $("micSelect").addEventListener("change", (e) => {
+    if (e.target.value) store.set("micDevice", e.target.value); else store.del("micDevice");
+    toast("マイクを変えました。会話画面を開き直すと使われます。");
+  });
+  $("micTestBtn").addEventListener("click", micTest);
+  $("hearModel").addEventListener("change", async (e) => {
+    try {
+      const st = await sendJSON("POST", "/api/stt/model", { model: e.target.value });
+      toast(`${e.target.value} に切り替えています。準備ができるまでは今のモデルで聞き取ります。`);
+      renderHearStatus({ stt: st, log: { enabled: $("hearLog").checked } });
+      loadHearing();
+    } catch (err) { toast("切り替えられませんでした: " + err.message); }
+  });
+  $("hearLog").addEventListener("change", async (e) => {
+    try { renderHearStatus(await sendJSON("POST", "/api/hearing/settings", { log: e.target.checked })); loadHearList(); }
+    catch (err) { toast("変えられませんでした: " + err.message); }
+  });
+  $("hearRefresh").addEventListener("click", () => { loadHearing(); loadHearList(); });
+  $("hearClear").addEventListener("click", async () => {
+    if (!confirm("聞き取りの記録(録音と書き起こし)をすべて消します。元に戻せません。よろしいですか?")) return;
+    try { const j = await sendJSON("POST", "/api/hearing/log/clear", {}); toast(`${j.removed} 件消しました`); loadHearing(); loadHearList(); }
+    catch (err) { toast("消せませんでした: " + err.message); }
+  });
+  fillMicList();
+}
+
 (async () => {
   setupVoice();
   setupConnection();
+  setupHearing();
   if (!(await checkServer())) { $("loading").textContent = "サーバに接続できないため、設定を読み込めません。"; return; }
   try {
     S.meta = await getJSON("/api/profile/meta");
@@ -639,6 +812,8 @@ function setupConnection() {
     setupPresets();
     await load();
     listenOutside();
+    loadHearing();
+    loadHearList();
     if (location.hash) { const t = document.querySelector(location.hash); if (t) t.scrollIntoView(); }
   } catch (e) {
     $("loading").textContent = "設定の読み込みに失敗しました: " + e.message;

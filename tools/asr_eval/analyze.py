@@ -125,7 +125,6 @@ def simulate(events: List[dict], final_ms: Optional[int], interim_ms: Optional[i
     results = [e for e in events if e["type"] in ("interim", "final")]
     if not results:
         return "", False, 0
-    last_t = results[-1]["t"]
     if final_ms is None:
         first = next((e for e in results if e["type"] == "final"), None)
         if first is None:
