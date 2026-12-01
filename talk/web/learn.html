@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>学ぶ — Navi English Talk</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="page">
+  <header class="top">
+    <a class="icon-btn" href="index.html">← 会話</a>
+    <div class="who"><strong>学ぶ</strong><span class="sub" id="whoSub"></span></div>
+    <nav class="nav"><a class="icon-btn" href="growth.html">成長</a><a class="icon-btn" href="settings.html">設定</a></nav>
+  </header>
+  <div class="conn" id="conn" hidden></div>
+
+  <nav class="tabs" id="tabs" role="tablist" aria-label="学ぶ">
+    <button type="button" role="tab" data-tab="today" aria-selected="true">今日</button>
+    <button type="button" role="tab" data-tab="review">復習</button>
+    <button type="button" role="tab" data-tab="speak">発音</button>
+    <button type="button" role="tab" data-tab="dictation">書き取り</button>
+    <button type="button" role="tab" data-tab="scenes">ロールプレイ</button>
+    <button type="button" role="tab" data-tab="cards">カード</button>
+    <button type="button" role="tab" data-tab="progress">記録</button>
+  </nav>
+
+  <main class="content">
+    <!-- 今日 -->
+    <section class="card tab" id="tab-today" role="tabpanel">
+      <h2>今日の学習 <span class="streak" id="streak"></span></h2>
+      <p class="muted small" id="localNote" hidden>ローカル版(Claude を使わない)で動いています。学習画面の機能はすべて使えます。</p>
+      <ul class="goals" id="goals"></ul>
+      <p class="small" id="todayNote"></p>
+      <h3>あなたがよく間違える形 <span class="muted small">ナビとの会話から</span></h3>
+      <ul class="mistakes" id="todayMistakes"><li class="empty">まだありません。ナビと話すと、ここに出てきます。</li></ul>
+      <details class="help-box">
+        <summary>使い方</summary>
+        <ol class="small">
+          <li><strong>カード</strong>で教材(会話を続けるひとこと・旅行・仕事など)を追加します。ナビとの会話で見つかったあなたの間違いや、ナビが教えた表現も、自動でカードになります。会話の「⭐ 覚える」でも追加できます。</li>
+          <li><strong>復習</strong>で、カードを声で(または入力で)答えます。覚えた度合いに合わせて、次に出る日が決まります(間隔反復)。</li>
+          <li><strong>発音</strong>はナビの声をまねして言い、聞き取れた単語を確かめます。<strong>書き取り</strong>は聞いた英語を書きます。</li>
+          <li><strong>ロールプレイ</strong>では、カフェ・ホテル・病院などでナビが相手役になります。</li>
+        </ol>
+      </details>
+    </section>
+
+    <!-- 復習 -->
+    <section class="card tab" id="tab-review" role="tabpanel" hidden>
+      <h2>復習 <span class="muted small" id="reviewCount"></span></h2>
+      <div class="empty-box" id="reviewEmpty" hidden></div>
+      <div class="drill" id="reviewBox" hidden>
+        <div class="q-kind" id="rvKind"></div>
+        <div class="q-front" id="rvFront"></div>
+        <div class="row-chips" id="rvListen" hidden>
+          <button type="button" class="chip-btn" id="rvPlay">▶ 聞く</button>
+          <button type="button" class="chip-btn" id="rvSlow">🐢 ゆっくり</button>
+          <button type="button" class="chip-btn" id="rvReveal">文字を見る</button>
+        </div>
+        <div class="answer-row">
+          <button type="button" class="mic-btn" id="rvMic">🎙 言う</button>
+          <input type="text" id="rvInput" placeholder="英語で入力してもOK" autocomplete="off" spellcheck="false" aria-label="答え">
+          <button type="button" class="chip-btn" id="rvCheck">確かめる</button>
+          <button type="button" class="link-btn" id="rvShow">答えを見る</button>
+        </div>
+        <div class="result" id="rvResult" hidden></div>
+        <div class="grades" id="rvGrades" hidden></div>
+      </div>
+    </section>
+
+    <!-- 発音 -->
+    <section class="card tab" id="tab-speak" role="tabpanel" hidden>
+      <h2>発音 <span class="muted small">ナビの声をまねして言う</span></h2>
+      <label class="field">文 <select id="spSource" class="src-select"></select></label>
+      <div class="drill">
+        <div class="q-front en" id="spText">-</div>
+        <div class="muted small" id="spJa"></div>
+        <div class="row-chips">
+          <button type="button" class="chip-btn" id="spPlay">▶ 聞く</button>
+          <button type="button" class="chip-btn" id="spSlow">🐢 ゆっくり</button>
+          <button type="button" class="chip-btn" id="spHide">文字を隠す</button>
+        </div>
+        <button type="button" class="mic-btn big" id="spMic">🎙 まねして言う</button>
+        <div class="result" id="spResult" hidden></div>
+        <button type="button" class="wide-btn" id="spNext">次の文 →</button>
+      </div>
+    </section>
+
+    <!-- 書き取り -->
+    <section class="card tab" id="tab-dictation" role="tabpanel" hidden>
+      <h2>書き取り <span class="muted small">聞いた英語を書く</span></h2>
+      <label class="field">文 <select id="dcSource" class="src-select"></select></label>
+      <div class="drill">
+        <div class="row-chips">
+          <button type="button" class="chip-btn" id="dcPlay">▶ 聞く</button>
+          <button type="button" class="chip-btn" id="dcSlow">🐢 ゆっくり</button>
+          <span class="muted small" id="dcHint"></span>
+        </div>
+        <div class="answer-row">
+          <input type="text" id="dcInput" placeholder="聞こえた英語を書く" autocomplete="off" spellcheck="false" aria-label="書き取り">
+          <button type="button" class="chip-btn" id="dcCheck">確かめる</button>
+        </div>
+        <div class="result" id="dcResult" hidden></div>
+        <button type="button" class="wide-btn" id="dcNext">次の文 →</button>
+      </div>
+    </section>
+
+    <!-- ロールプレイ -->
+    <section class="card tab" id="tab-scenes" role="tabpanel" hidden>
+      <h2>ロールプレイ <span class="muted small">ナビが相手役</span></h2>
+      <ul class="scene-list" id="sceneList"></ul>
+      <div class="scene" id="scene" hidden>
+        <div class="scene-head">
+          <div><strong id="scTitle"></strong> <span class="muted small" id="scRole"></span></div>
+          <button type="button" class="chip-btn" id="scQuit">一覧に戻る</button>
+        </div>
+        <div class="scene-log" id="scLog" aria-live="polite"></div>
+        <div class="scene-task" id="scTaskBox"><span class="tag">あなた</span> <span id="scTask"></span></div>
+        <div class="answer-row" id="scAnswer">
+          <button type="button" class="mic-btn" id="scMic">🎙 答える</button>
+          <input type="text" id="scInput" placeholder="英語で入力してもOK" autocomplete="off" spellcheck="false" aria-label="答え">
+          <button type="button" class="chip-btn" id="scSend">送る</button>
+          <button type="button" class="link-btn" id="scHint">ヒント</button>
+        </div>
+        <div class="result" id="scResult" hidden></div>
+      </div>
+    </section>
+
+    <!-- カード -->
+    <section class="card tab" id="tab-cards" role="tabpanel" hidden>
+      <h2>カード <span class="muted small" id="cardsCount"></span></h2>
+      <h3>教材を追加</h3>
+      <ul class="decks" id="deckList"></ul>
+      <h3>自分のカード</h3>
+      <div class="filters">
+        <select id="cdSource" aria-label="カードの種類">
+          <option value="">すべて</option>
+          <option value="mistake">あなたの間違い</option>
+          <option value="taught">ナビが教えた表現</option>
+          <option value="saved">保存した文</option>
+          <option value="chat">会話から保存</option>
+          <option value="scenario">ロールプレイ</option>
+          <option value="deck">教材</option>
+        </select>
+        <input type="search" id="cdQuery" placeholder="さがす" aria-label="カードをさがす">
+      </div>
+      <ul class="card-list" id="cardList"></ul>
+      <h3>設定</h3>
+      <div class="grid2">
+        <label class="field">1 日の復習の目標 <input type="number" id="setReviews" min="1" max="200"></label>
+        <label class="field">1 日に出す新しいカード <input type="number" id="setNew" min="0" max="100"></label>
+        <label class="field">1 日の発音の目標 <input type="number" id="setShadow" min="0" max="50"></label>
+        <label class="field">1 日のロールプレイの目標 <input type="number" id="setScene" min="0" max="10"></label>
+      </div>
+      <label class="check"><input type="checkbox" id="setAuto"> 会話で見つかった間違い・ナビが教えた表現を、自動でカードにする</label>
+    </section>
+
+    <!-- 記録 -->
+    <section class="card tab" id="tab-progress" role="tabpanel" hidden>
+      <h2>学習の記録</h2>
+      <div class="tiles" id="pgTiles"></div>
+      <h3>この 2 週間</h3>
+      <div class="legend" id="pgLegend"></div>
+      <div class="bars" id="pgBars" role="img" aria-label="この 2 週間の学習の回数"></div>
+      <details class="table-view"><summary>表で見る</summary><div id="pgTable"></div></details>
+      <h3>よく間違える形</h3>
+      <ul class="mistakes" id="pgMistakes"></ul>
+    </section>
+  </main>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+<script src="assets/common.js"></script>
+<script src="assets/voice.js"></script>
+<script src="assets/recorder.js"></script>
+<script src="assets/learn.js"></script>
+</body>
+</html>

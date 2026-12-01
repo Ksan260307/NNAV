@@ -5,6 +5,7 @@
     python talk_main.py --port 9000     # ポートを変える
     python talk_main.py --data-dir me2  # 別の個体を育てる
     python talk_main.py --remote        # スマホをコントローラーにする(同じ Wi-Fi に公開)
+    python talk_main.py --local         # LLM を使わないローカル版(インターネット・サブスクリプション不要)
 """
 
 from __future__ import annotations
@@ -24,6 +25,12 @@ def make_llm(cfg: Config):
     """設定に従って Claude への接続を作る。"""
     has_key = bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
     backend = cfg.backend
+    if backend == "local":
+        from talk.local_llm import LocalLLM
+
+        print("[System] ローカル版: Claude を使わずに起動しました。ナビは決まった話し方で話し、"
+              "間違いは決まりで見つけます。学習画面(学ぶ)はすべて使えます。")
+        return LocalLLM()
     if backend == "auto":
         backend = "api" if has_key else "cli"
 
@@ -59,7 +66,9 @@ def main() -> None:
     ap.add_argument("--host", default=None)
     ap.add_argument("--port", type=int, default=None)
     ap.add_argument("--mock", action="store_true", help="Claude を呼ばないフェイクで起動")
-    ap.add_argument("--backend", choices=["auto", "cli", "api"], default=None,
+    ap.add_argument("--local", action="store_true",
+                    help="LLM を使わないローカル版で起動(--backend local と同じ)")
+    ap.add_argument("--backend", choices=["auto", "cli", "api", "local"], default=None,
                     help="cli = サブスクリプション(Claude Code CLI) / api = API キー")
     ap.add_argument("--no-daemon", action="store_true", help="睡眠・自発発話を無効化")
     ap.add_argument("--no-browser", action="store_true", help="ブラウザを自動で開かない")
@@ -89,6 +98,8 @@ def main() -> None:
     if args.stt:
         cfg.stt = args.stt
     cfg.save()
+    if args.local:                  # その回だけ(いつもローカル版にするなら --backend local)
+        cfg.backend = "local"
     if args.remote:                 # その回だけ有効(常に使うなら config.json の remote_enabled)
         cfg.remote_enabled = True
     if args.api_lan:                # その回だけ有効(常に使うなら config.json の api_lan)
