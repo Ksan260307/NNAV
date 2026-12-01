@@ -21,7 +21,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from . import grammar
 from . import learn_content as lc
-from .llm import Correction, FactItem, NaviStimulus, Reflection, SleepResult
+from .llm import CoachFix, CoachResult, Correction, FactItem, NaviStimulus, Reflection, SleepResult
 
 # 話題: (名前, [(質問, やさしい言い方)])
 TOPICS: List[Tuple[str, List[Tuple[str, str]]]] = [
@@ -94,10 +94,13 @@ def _context(system: List[Dict[str, Any]]) -> Dict[str, Any]:
         return m.group(1).strip() if m else ""
     lo_hi = re.search(r"Reply length: usually (\d+)-(\d+)", text)
     catch = find(r"Catchphrases you like to use now and then \(not every reply\): (.+)")
+    tm = re.search(r"# Phrases the operator is practicing today[^\n]*\n((?:- .+\n?)+)", text)
+    targets = [ln[2:].strip() for ln in tm.group(1).splitlines() if ln.startswith("- ")] if tm else []
     return {"navi": find(r'You are (.+?), a (?:"Navi"|character)') or "Navi",
             "user": find(r'Call the operator "([^"]+)"') or find(r"User — name: ([A-Za-z][\w-]*)"),
             "likes": find(r"Things you like: (.+)"), "catch": [c.strip() for c in catch.split(",") if c.strip()],
-            "mood": find(r"# Your current mood: ([a-z ]+)"),
+            "mood": find(r"# Your current mood: ([a-z ]+)"), "targets": targets,
+            "used": bool(re.search(r"just used today's practice phrase", text)),
             "max": int(lo_hi.group(2)) if lo_hi else 3, "text": text}
 
 
@@ -300,6 +303,10 @@ class LocalLLM:
                     parts[0] = "Oh, " + said + "?"       # 決まり文句の相づちの代わりに
                 else:
                     parts.insert(0, "Oh, " + said + "?")
+        if ctx.get("used"):
+            parts.insert(0, "Nice! You used today's phrase.")   # 学習画面の目標フレーズを会話で使えた
+        elif ctx.get("targets") and self.turn % 3 == 2 and self.turn % 4 != 0:
+            parts.append(f"Here's a little challenge: try using \"{self.rng.choice(ctx['targets'])}\" in our chat!")
         if self.turn % 4 == 0:
             deck = self.rng.choice(lc.DECKS)
             en, _ = self.rng.choice(deck["items"])
@@ -371,6 +378,33 @@ class LocalLLM:
         if m:
             add("family_or_pets", m.group(1).lower(), False)
         return out
+
+    # --- 添削(学習画面の英作文・ロールプレイのふり返り)----------------------------
+    def coach(self, system: str, text: str) -> Optional[CoachResult]:
+        """決まり(grammar.py)で見つかる間違いだけを直す。ひとことは内容に軽く反応する。"""
+        learner = "\n".join(ln.split(":", 1)[1].strip() for ln in text.splitlines()
+                            if ln.lower().startswith("learner:")) or text
+        found = grammar.check(learner, limit=8)
+        low = learner.lower()
+        words = len(learner.split())
+        pos = sum(w in low for w in POSITIVE)
+        neg = sum(w in low for w in NEGATIVE)
+        if "role-play" in system.lower():
+            comment = ("最後まで英語でやりとりできました。" if words >= 8 else "短くても大丈夫。次はもう一言足してみましょう。") + \
+                ("決まりで見つかる間違いはありませんでした。" if not found else "下の直し方を確かめましょう。")
+        elif neg > pos:
+            comment = "Thanks for sharing. That sounds tough. I hope tomorrow is better!"
+        elif pos:
+            comment = "Thanks for sharing! That sounds really nice."
+        else:
+            comment = "Thanks for writing! I enjoyed reading it."
+        good = ["最後まで英語で書けました。"] if words >= 5 else []
+        if words >= 30:
+            good.append("たくさん書けました。")
+        return CoachResult(corrected_text=grammar.fix(learner) if found and "role-play" not in system.lower() else "",
+                           corrections=[CoachFix(original=c["original"], corrected=c["corrected"],
+                                                 explanation=c["explanation"]) for c in found],
+                           better=[], good_points=good[:2], comment=comment, level="unknown")
 
     # --- 睡眠・翻訳 ---------------------------------------------------------
     def sleep(self, system: str, material: str) -> Optional[SleepResult]:
