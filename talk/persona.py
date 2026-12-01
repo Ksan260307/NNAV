@@ -20,6 +20,8 @@
     (画面とサーバで食い違わないように)
   * 保存は「送られた項目だけ」更新する(Profile.from_dict(data, base=今の設定))
   * 自由記述は制御文字を除き、行頭の "#" を外してプロンプトの見出しに化けないようにする
+  * ナビの声(どの声か・混ぜる声・高さ・明るさ・抑揚)も Profile.voice に入れる(voice_catalog.py)。
+    PC とスマホで同じ声になり、履歴から戻せる。読み上げの速さ・音量は聞く人の好みなので端末ごと
 """
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import hearing
+from . import voice_catalog
 from .abc_core import CH, NORMAL, RUNAWAY, ZERO, ABCCore, Observation, Params, band, clamp
 
 SCHEMA_VERSION = 2
@@ -217,6 +220,7 @@ class Profile:
     user_goal: str = ""            # daily / travel / business / exam / hobby
     user_level: str = "auto"       # auto / A1..C2(推定より優先)
     vocab: List[Dict[str, Any]] = field(default_factory=list)   # 聞き取りの辞書 (hearing.py)
+    voice: voice_catalog.VoiceSettings = field(default_factory=voice_catalog.VoiceSettings)  # ナビの声
     version: int = SCHEMA_VERSION
     rev: int = 0                   # 保存のたびに増える(別の画面との上書き事故を防ぐ)
 
@@ -245,6 +249,8 @@ class Profile:
                                     p.vocab)
         elif isinstance(d.get("vocab"), list):
             p.vocab = hearing.normalize(d["vocab"])
+        if isinstance(d.get("voice"), dict):
+            p.voice = voice_catalog.VoiceSettings.from_dict(d["voice"], base=p.voice)
         if isinstance(d.get("rev"), int) and base is None:
             p.rev = max(0, d["rev"])
         raw = d.get("personality")
@@ -377,6 +383,37 @@ class Profile:
         return "\n".join(lines)
 
 
+    def character_prompt(self) -> str:
+        """ほかのアプリで話すとき(キャラクター API)の性格・話し方。あなた(操作する人)のことは入れない。"""
+        def c(k: str) -> str:
+            return (CHOICES[k][getattr(self, k)][1].replace("the operator", "the other person")
+                    .replace("spoken English", "speech"))
+
+        lines = ["# Your profile and way of speaking (set by your operator)"]
+        if self.profile:
+            lines.append("Profile: " + self.profile)
+        lines.append("Tone: " + c("formality") + ".")
+        for k in ("talkative", "humor", "questions", "praise"):
+            if c(k):
+                lines.append(c(k))
+        if self.catchphrases:
+            lines.append("Catchphrases you like to use now and then (not every reply): " + self.catchphrases)
+        if self.speaking_notes:
+            lines.append("Speaking style notes: " + self.speaking_notes)
+        if self.likes:
+            lines.append("Things you like: " + self.likes)
+        if self.dislikes:
+            lines.append("Things you are not fond of: " + self.dislikes)
+        if self.topics_avoid:
+            lines.append("Topics to avoid (never bring these up; if someone raises one, respond briefly "
+                         "and gently move on): " + self.topics_avoid)
+        q = self.personality
+        lines.append("Base personality: " + describe_base(q).replace("the operator", "the other person") + ".")
+        if q.notes:
+            lines.append("Personality notes: " + q.notes)
+        return "\n".join(lines)
+
+
 def _keep_learned(new: List[Dict[str, Any]], old: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """テキストで書き直した辞書でも、ナビが自動で覚えた語の印は残す。"""
     learned = {e["word"].lower(): {h.lower() for h in e.get("heard", [])}
@@ -484,7 +521,7 @@ LABELS_JA = {
     "user_goal": "英語の目的", "user_level": "英語のレベル", "vocab": "聞き取りの辞書",
     "a": "ノリ", "b": "こだわり", "b_inner": "こだわりの向き", "c": "冷静さ",
     "volatility": "揺れやすさ", "social": "人の反応への敏感さ", "c_weights": "冷静さの比率",
-    "subtype_mod": "揺れ方の癖", "notes": "性格のメモ",
+    "subtype_mod": "揺れ方の癖", "notes": "性格のメモ", "voice": "ナビの声",
 }
 
 
@@ -509,6 +546,11 @@ def diff_text(changes: List[Dict[str, Any]]) -> str:
         k, x, y = ch["key"], ch["before"], ch["after"]
         if k in NUM_RANGES:
             parts.append(f"{ch['label']} {x}→{y}")
+        elif k == "voice":
+            a = voice_catalog.VoiceSettings.from_dict(x if isinstance(x, dict) else {})
+            b = voice_catalog.VoiceSettings.from_dict(y if isinstance(y, dict) else {})
+            parts.append(f"{ch['label']} {a.summary()}→{b.summary()}" if a.id != b.id or a.mix != b.mix
+                         else f"{ch['label']}の調整({b.summary()})")
         elif k in CHOICES:
             parts.append(f"{ch['label']} {CHOICES[k][x][0] if x in CHOICES[k] else x}"
                          f"→{CHOICES[k][y][0] if y in CHOICES[k] else y}")
@@ -538,6 +580,8 @@ def meta() -> Dict[str, Any]:
         "defaults": Profile().to_dict(),
         "prompt_warn_chars": PROMPT_WARN_CHARS,
         "max_catchphrases": MAX_CATCHPHRASES,
+        "voice": {"ranges": {k: list(v) for k, v in voice_catalog.RANGES.items()},
+                  "steps": voice_catalog.STEPS},
     }
 
 

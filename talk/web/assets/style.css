@@ -471,3 +471,56 @@ button.r-banner { display: block; text-align: left; font: inherit; font-size: 13
 .hear-ref { display: flex; gap: 6px; }
 .hear-ref input { flex: 1; min-width: 0; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text); font: inherit; font-size: 13px; }
 .mic-test p { margin: 6px 0 0; }
+
+/* ---------------------------------------------------------------------------
+   設定画面: ナビの声
+   --------------------------------------------------------------------------- */
+.voice-now { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 10px 12px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line); }
+.voice-now .k { font-size: 12px; color: var(--muted); }
+.voice-now .chip-btn { margin-left: auto; }
+.voice-filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.voice-filters select { padding: 6px 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text); font: inherit; font-size: 13px; max-width: 100%; }
+.voice-list { list-style: none; padding: 0; margin: 6px 0 0; display: flex; flex-direction: column; gap: 6px; max-height: 460px; overflow-y: auto; overscroll-behavior: contain; }
+.voice-item { display: grid; grid-template-columns: auto 1fr auto; gap: 4px 10px; align-items: center; padding: 8px 10px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); }
+.voice-item.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.voice-item .v-play { width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface-2); color: var(--accent); font-size: 13px; }
+.voice-item .v-main { min-width: 0; }
+.voice-item .v-name { font-weight: 600; font-size: 14px; }
+.voice-item .v-eng { font-size: 11px; color: var(--muted); margin-left: 6px; }
+.voice-item .v-desc { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.voice-item .v-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.vtag { font-size: 11px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface-2); color: var(--muted); white-space: nowrap; }
+.vtag.good { color: var(--good); border-color: color-mix(in srgb, var(--good) 45%, var(--line)); }
+.vtag.dl { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
+.voice-item .v-pick { font-size: 13px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text); }
+.voice-item.on .v-pick { background: var(--accent); border-color: var(--accent); color: #fff; }
+.voice-item.playing .v-play { background: var(--accent); color: #fff; border-color: var(--accent); }
+.packs { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.packs li { padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); font-size: 13px; }
+.pack-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.pack-head strong { font-size: 14px; }
+.pack-head .chip-btn, .pack-head .pack-state { margin-left: auto; }
+.pack-state { font-size: 12px; color: var(--good); white-space: nowrap; }
+.pack-desc { color: var(--muted); font-size: 12px; margin-top: 4px; }
+.dl-bar { height: 6px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line); overflow: hidden; margin-top: 6px; }
+.dl-bar span { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width .4s; }
+@media (max-width: 720px) {
+  .voice-item { grid-template-columns: auto 1fr; }
+  .voice-item .v-pick { grid-column: 1 / -1; justify-self: end; }
+  .voice-list { max-height: 60vh; }
+}
+
+/* 設定画面: キャラクター会話 API */
+.api-urls { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; }
+.api-url { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.api-url code, .api-secret code, .api-modes code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; background: var(--surface-2); padding: 2px 6px; border-radius: 6px; overflow-wrap: anywhere; }
+.api-modes { margin: 4px 0; padding-left: 18px; line-height: 1.7; }
+.api-keys { list-style: none; padding: 0; margin: 0 0 8px; display: flex; flex-direction: column; gap: 8px; }
+.api-keys li { padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); font-size: 13px; }
+.api-keys li.empty { border: none; padding: 0; background: none; }
+.api-new { display: flex; gap: 8px; flex-wrap: wrap; }
+.api-new input { flex: 1 1 200px; min-width: 0; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text); font: inherit; }
+.api-secret { margin-top: 8px; padding: 10px 12px; border-radius: 12px; background: var(--note-bg); border: 1px solid var(--note-line); }
+.api-secret-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.api-secret-row code { flex: 1 1 240px; }
+.danger-text { color: var(--warn); }
