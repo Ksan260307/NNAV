@@ -1,0 +1,13 @@
+{
+  "name": "Navi コントローラー",
+  "short_name": "Navi",
+  "start_url": "/remote.html",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0f1420",
+  "theme_color": "#2f6bff",
+  "lang": "ja",
+  "icons": [
+    { "src": "assets/remote-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

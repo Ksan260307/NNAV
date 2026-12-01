@@ -52,6 +52,33 @@
     color-scheme: dark;
   }
 }
+:root[data-theme="dark"] {
+  --bg: #0f1420;
+  --surface: #171e2d;
+  --surface-2: #1f2839;
+  --text: #e6eaf2;
+  --muted: #98a2b3;
+  --line: #2a3447;
+  --accent: #5b8cff;
+  --accent-2: #2dd4bf;
+  --navi-bubble: #1f2839;
+  --user-bubble: #3d6ff0;
+  --user-text: #ffffff;
+  --warn: #fb923c;
+  --good: #4ade80;
+  --note-bg: #2a1f14;
+  --note-line: #5c3b1a;
+  --ja-bg: #13261b;
+  --ja-line: #1f4d32;
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --series-3: #199e70;
+  --st-runaway: #e66767;
+  --st-zero: #c3c2b7;
+  --shadow: none;
+  color-scheme: dark;
+}
+
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -338,3 +365,95 @@ label[data-key].changed::before,
   .toc { top: 53px; }
   .save-bar .primary { flex: 1; }
 }
+
+/* ---------------------------------------------------------------------------
+   スマホのコントローラー: 設定・字幕・一言・時刻・添削・横向き
+   --------------------------------------------------------------------------- */
+.remote { padding-top: env(safe-area-inset-top); }
+.remote[data-font="s"] { font-size: 13px; }
+.remote[data-font="m"] { font-size: 15px; }
+.remote[data-font="l"] { font-size: 18px; }
+.remote[data-font] .r-chat .bubble { font-size: 1em; }
+.remote[data-font] .r-chat .ja, .remote[data-font] .r-chat .note { font-size: .9em; }
+.r-top { gap: 8px; }
+.r-icon { min-width: 44px; min-height: 40px; padding: 6px 10px; }
+.r-meta { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+button.r-banner { display: block; text-align: left; font: inherit; font-size: 13px; color: var(--text); cursor: pointer; width: calc(100% - 32px); }
+.r-banner.warn { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; border-color: var(--warn); }
+.r-chat-wrap { position: relative; flex: 1.2 1 0; min-height: 0; display: flex; }
+.r-chat-wrap .r-chat { flex: 1 1 auto; }
+.r-chat .bubble { overflow-wrap: anywhere; }
+.r-newer { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); border: 1px solid var(--line); background: var(--surface); color: var(--accent); border-radius: 999px; padding: 6px 14px; min-height: 36px; box-shadow: 0 2px 10px rgba(0, 0, 0, .15); font-size: 13px; }
+.r-time { font-size: 10px; color: var(--muted); margin-top: 2px; }
+.actions .r-time { margin: 0 2px; align-self: center; }
+.msg.user .actions { justify-content: flex-end; }
+.r-day { align-self: center; font-size: 11px; color: var(--muted); padding: 2px 10px; border-radius: 999px; background: var(--surface-2); }
+.r-from { font-size: 10px; color: var(--accent-2); margin-bottom: 2px; }
+.r-more { align-self: center; border: 1px solid var(--line); background: var(--surface-2); color: var(--text); border-radius: 999px; padding: 6px 14px; min-height: 36px; font-size: 13px; }
+.msg.pending .bubble { opacity: .6; }
+.msg.reading .bubble { outline: 2px solid var(--accent-2); outline-offset: 1px; }
+.msg.reading .bubble::after { content: " 🔊"; }
+.r-chat .actions { gap: 6px; }
+.r-chat .act { min-height: 32px; min-width: 36px; padding: 2px 10px; font-size: .8em; }
+.r-chat .act.up.on, .r-chat .act.down.on { border-color: var(--accent); color: var(--accent); background: var(--surface-2); }
+.r-note summary { cursor: pointer; font-weight: 600; }
+.r-note[open] summary { margin-bottom: 4px; }
+.hide-notes .r-note { display: none; }
+.r-caption { margin: 4px 16px 0; padding: 6px 12px; border-radius: 10px; font-size: 14px; font-style: italic; color: var(--text); background: var(--surface-2); border: 1px dashed var(--line); max-height: 4.8em; overflow: hidden; }
+.r-quick { display: flex; gap: 6px; overflow-x: auto; padding: 6px 16px 0; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.r-quick::-webkit-scrollbar { display: none; }
+.r-quick .chip-btn { flex: none; min-height: 36px; white-space: nowrap; }
+.r-quick .chip-btn[disabled] { opacity: .5; }
+.r-input { flex: 1; min-width: 0; position: relative; display: flex; }
+.r-input input { width: 100%; }
+.r-count { position: absolute; right: 10px; bottom: -14px; font-size: 10px; color: var(--warn); }
+.r-form button { min-height: 44px; }
+.r-controls { flex: .9 1 0; min-height: 0; display: flex; flex-direction: column; margin: 4px 16px 16px; gap: 8px; }
+.r-controls .r-mic { flex: 1 1 auto; margin: 0; min-height: 140px; }
+.remote[data-mic="m"] .r-controls { flex: .5 1 0; }
+.remote[data-mic="s"] .r-controls { flex: 0 0 auto; }
+.remote[data-mic="s"] .r-controls .r-mic { min-height: 88px; flex-direction: row; gap: 12px; }
+.remote[data-mic="s"] .r-mic svg { width: 40px; height: 40px; }
+.remote[data-mic="s"] .r-sub { display: none; }
+.remote.typing .r-controls { flex: 0 0 auto; }
+.remote.typing .r-controls .r-mic { min-height: 56px; }
+.r-stop { min-height: 48px; border-radius: 14px; border: 2px solid var(--line); background: var(--surface); color: var(--text); font-weight: 700; font-size: 16px; }
+.remote :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.remote button { -webkit-tap-highlight-color: transparent; }
+.remote .r-mic, .remote .r-stop, .remote .chip-btn { user-select: none; }
+.dlg.sheet { max-height: 88vh; overflow-y: auto; }
+.dlg.sheet h3 { font-size: 13px; color: var(--muted); margin: 8px 0 0; }
+.dlg.sheet .field { margin: 6px 0; }
+.dlg.sheet .field output { float: right; color: var(--muted); }
+.dlg.sheet ul { padding-left: 18px; margin: 0; line-height: 1.7; }
+@media (max-width: 520px) {
+  .dlg.sheet { width: 100%; max-width: 100%; margin: auto 0 0; border-radius: 18px 18px 0 0; padding-bottom: env(safe-area-inset-bottom); }
+  .dlg.sheet .grid3 { grid-template-columns: 1fr 1fr 1fr; }
+}
+/* 横向き・背の低い画面: 会話とボタンを左右に並べる */
+@media (orientation: landscape) and (max-height: 560px) {
+  .remote { max-width: none; display: grid; grid-template-columns: 1fr minmax(220px, 34%); grid-template-rows: auto auto auto 1fr auto auto auto; }
+  .remote > .r-top { grid-column: 1 / -1; grid-row: 1; }
+  .remote > #banner { grid-column: 1 / -1; grid-row: 2; }
+  .remote > #netBanner { grid-column: 1 / -1; grid-row: 3; }
+  .remote > .r-chat-wrap { grid-column: 1; grid-row: 4; }
+  .remote > .r-caption { grid-column: 1; grid-row: 5; }
+  .remote > .r-quick { grid-column: 1; grid-row: 6; }
+  .remote > .r-form { grid-column: 1; grid-row: 7; }
+  .remote > .r-controls { grid-column: 2; grid-row: 4 / -1; margin: 8px 12px 12px 0; }
+  .r-controls .r-mic { min-height: 0; }
+  .r-mic svg { width: 64px; height: 64px; }
+}
+/* タブレット・PC 幅: 会話を広く、ボタンを右に */
+@media (min-width: 900px) and (orientation: landscape) and (min-height: 561px) {
+  .remote { max-width: 1100px; display: grid; grid-template-columns: 1fr 360px; grid-template-rows: auto auto auto 1fr auto auto auto; }
+  .remote > .r-top { grid-column: 1 / -1; grid-row: 1; }
+  .remote > #banner { grid-column: 1 / -1; grid-row: 2; }
+  .remote > #netBanner { grid-column: 1 / -1; grid-row: 3; }
+  .remote > .r-chat-wrap { grid-column: 1; grid-row: 4; }
+  .remote > .r-caption { grid-column: 1; grid-row: 5; }
+  .remote > .r-quick { grid-column: 1; grid-row: 6; }
+  .remote > .r-form { grid-column: 1; grid-row: 7; }
+  .remote > .r-controls { grid-column: 2; grid-row: 4 / -1; }
+}
+@media (prefers-reduced-motion: reduce) { .avatar.speaking { animation: none; } }

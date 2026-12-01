@@ -222,6 +222,7 @@ function setupRecognition() {
     const box = $("interim");
     box.hidden = false;
     box.textContent = (finalText + " " + interim).trim() || "…";
+    reportInterim((finalText + " " + interim).trim());
     // 無音が続いたら話し終えたとみなす
     clearTimeout(silenceTimer);
     silenceTimer = setTimeout(() => { try { rec.stop(); } catch { /* 停止済み */ } },
@@ -241,6 +242,7 @@ function setupRecognition() {
     clearTimeout(silenceTimer);
     state.listening = false;
     $("interim").hidden = true;
+    reportInterim("");
     setAvatar("");
     const text = finalText.trim();
     const alts = [1, 2].map((k) => finalAlts.map((seg) => seg[k]).join("").trim())
@@ -366,10 +368,12 @@ async function finishVoice(text, alts, segments, recording) {
     const box = $("interim");
     box.hidden = false;
     box.textContent = text + "  (Whisper で聞き取り中…)";
+    reportInterim(text, true);
     setAvatar("thinking");
     reportPc();
     const w = await transcribe(blob);
     box.hidden = true;
+    reportInterim("");
     state.busy = false;
     if (w) {
       final = w;
@@ -611,6 +615,21 @@ function reportPc(force = false) {
   sendJSON("POST", "/api/remote/pc", body)
     .then((j) => setPhoneSpeaker(j.phone_speaker))
     .catch(() => { remote.lastReport = ""; });
+}
+
+/** 聞き取り中の文字をスマホへ(字幕)。間引いて送り、空文字で消す。 */
+function reportInterim(text, whisper = false) {
+  if (!remote.enabled) return;
+  const now = Date.now();
+  const send = () => {
+    remote.interimAt = Date.now();
+    sendJSON("POST", "/api/remote/interim", { text: remote.interimText, whisper: remote.interimWhisper }).catch(() => {});
+  };
+  remote.interimText = text;
+  remote.interimWhisper = whisper;
+  clearTimeout(remote.interimTimer);
+  if (!text || whisper || now - (remote.interimAt || 0) > 400) send();
+  else remote.interimTimer = setTimeout(send, 400 - (now - remote.interimAt));
 }
 
 function setPhoneSpeaker(on) {
