@@ -603,6 +603,17 @@ function errorBubble(text) {
 }
 
 /** サーバが聞き取りの辞書で直したとき、直した文に差し替えて小さく知らせる。 */
+/** 学習画面の「今日の目標フレーズ」を会話で使えた */
+function showUsed(wrap, used) {
+  if (!wrap || !used || !used.length) return;
+  const note = el("div", "used-note");
+  note.append("🎯 目標フレーズを使えました: " + used.map((u) => `"${u.back}"`).join("、") + " ");
+  const link = el("a", "", "学ぶ →");
+  link.href = "learn.html#today";
+  note.appendChild(link);
+  wrap.insertBefore(note, wrap.querySelector(".actions"));
+}
+
 function showHeardFix(wrap, text, fixed) {
   if (!fixed || !fixed.length) return;
   wrap.querySelector(".bubble").textContent = text;
@@ -670,6 +681,7 @@ async function send(text, source, alts = [], segments = [], extra = {}) {
           } else if (ev.type === "user") {
             setMsgId(userEl, ev.id);
             showHeardFix(userEl, ev.text, ev.fixed);
+            showUsed(userEl, ev.used);
           } else if (ev.type === "delta") {
             if (!naviEl) {
               naviEl = addMessage({ role: "assistant", text: "" });
@@ -754,7 +766,11 @@ function onPhoneChat(ev) {
       tts.cancel();
       state.busy = true;
       $("sendBtn").disabled = true;
-      setMsgId(addMessage({ role: "user", text: ev.text }), ev.id);
+      {
+        const w = addMessage({ role: "user", text: ev.text });
+        setMsgId(w, ev.id);
+        showUsed(w, ev.used);
+      }
       phoneChat.el = null;
       setAvatar("thinking");
       reportPc();

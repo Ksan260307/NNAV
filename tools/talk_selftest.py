@@ -1568,10 +1568,10 @@ def test_learning(tmp: str) -> None:
     check("台本: 答えの例はどれも確かめに通る", not bad, str(bad))
     bad = [st["model"] for s in lc.SCENARIOS for st in s["steps"] if grammar.check(st["model"]) or grammar.check(st["navi"])]
     check("台本: 台本の英語に文法の指摘が出ない", not bad, str(bad))
-    bad = [en for d in lc.DECKS for en, ja in d["items"] if grammar.check(en) or not ja.strip()]
+    bad = [en for d in lc.DECKS for en, ja, _ in lc.items(d) if grammar.check(en) or not ja.strip()]
     check("教材: フレーズに文法の指摘が出ず、日本語訳がある", not bad, str(bad))
     ids = [d["id"] for d in lc.DECKS] + [s["id"] for s in lc.SCENARIOS]
-    check("教材: 5 つの教材と 10 の場面(ID は重ならない)", len(lc.DECKS) == 5 and len(lc.SCENARIOS) == 10
+    check("教材: 17 の教材と 24 の場面(ID は重ならない)", len(lc.DECKS) == 17 and len(lc.SCENARIOS) == 24
           and len(set(ids)) == len(ids))
 
     # --- 文法の決まり ---
@@ -1626,7 +1626,7 @@ def test_learning(tmp: str) -> None:
     check("記録: 平均と正解率", s["totals"]["shadow_acc"] == 0.8 and s["totals"]["dictation_acc"] == 0.5
           and s["totals"]["review_rate"] == 1.0, str(s["totals"]))
     check("記録: 2 週間分(今日が最後)", len(s["last14"]) == 14 and s["last14"][-1]["reviews"] == 1
-          and s["last14"][-1]["scenario"] == 2)
+          and s["last14"][-1]["talk"] == 2)
     s = st2.set_settings({"daily_reviews": 0, "new_per_day": 500, "auto_add": "yes", "daily_shadow": "x"})
     check("設定: 範囲に収め、形の違う値は無視", s["daily_reviews"] == 1 and s["new_per_day"] == 100
           and s["auto_add"] is True and s["daily_shadow"] == 3, str(s))
@@ -1697,7 +1697,7 @@ def test_learning(tmp: str) -> None:
     check("ローカル版: 名前・住まい・好きなもの・仕事などを文の形から覚える",
           facts == {("name", "Ken"), ("lives_in", "Saitama"), ("likes", "playing the guitar"), ("job", "engineer"),
                     ("family_or_pets", "dog")}, str(facts))
-    en, ja = lc.DECKS[0]["items"][0]
+    en, ja, _ = lc.items(lc.DECKS[0])[0]
     check("ローカル版: 教材の文は訳し、ほかは訳せないと伝える", lo.translate(en) == ja
           and "ローカル版" in lo.translate("Quantum chromodynamics is hard."))
     sr = lo.sleep("", "operator: hi\nnavi: How was your day?\noperator: good")
@@ -1743,7 +1743,7 @@ def test_learning(tmp: str) -> None:
     c = TestClient(create_app(navi, trusted_hosts=["testserver"]))
     check("API: health の llm は claude", c.get("/api/health").json()["llm"] == "claude")
     home = c.get("/api/learn/home").json()
-    check("API: 学習の最初の画面", len(home["decks"]) == 5 and len(home["scenarios"]) == 10
+    check("API: 学習の最初の画面", len(home["decks"]) == 17 and len(home["scenarios"]) == 24
           and home["summary"]["cards"] == 0 and home["mistakes"][0]["right"] == "he goes" and home["local"] is False)
     n = c.post("/api/learn/decks/daily/add", json={}).json()["added"]
     check("API: 教材を追加", n == len(lc.deck_by_id("daily")["items"])
@@ -1799,12 +1799,13 @@ def test_learning(tmp: str) -> None:
     check("画面: 学ぶ画面と部品が返る", c.get("/learn.html").status_code == 200 and c.get("/assets/learn.js").status_code == 200)
     web = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "talk", "web")
     html = open(os.path.join(web, "learn.html"), encoding="utf-8").read()
-    js = open(os.path.join(web, "assets", "learn.js"), encoding="utf-8").read()
+    js = "".join(open(os.path.join(web, "assets", f), encoding="utf-8").read() for f in ("learn.js", "learn-more.js"))
     used = set(re.findall(r'\$\("([A-Za-z0-9_]+)"\)', js))
     missing = sorted(i for i in used if f'id="{i}"' not in html)
     check("画面: learn.js が使う部品はすべて learn.html にある", used and not missing, str(missing))
     tabs = re.findall(r'data-tab="(\w+)"', html)
-    check("画面: タブと中身がそろう", len(tabs) == 7 and all(f'id="tab-{t}"' in html for t in tabs))
+    check("画面: タブと中身がそろう(10 のタブ + レベル診断)", len(tabs) == 10 and all(f'id="tab-{t}"' in html for t in tabs)
+          and 'id="tab-placement"' in html and "assets/learn-more.js" in html)
     check("画面: 会話・成長・設定から「学ぶ」へ行ける", all('href="learn.html"' in open(os.path.join(web, p), encoding="utf-8").read()
                                               for p in ("index.html", "growth.html", "settings.html")))
     chat_js = open(os.path.join(web, "assets", "chat.js"), encoding="utf-8").read()
@@ -1819,6 +1820,284 @@ def test_learning(tmp: str) -> None:
     check("LAN: スマホからは学習の画面・API を使えない", phone.get("/learn.html").status_code == 403
           and phone.get("/api/learn/home").status_code == 403
           and phone.post("/api/learn/cards", json={"back": "hi there"}).status_code == 403)
+
+
+def test_learning_plus(tmp: str) -> None:
+    """学ぶ画面の拡張: 文法レッスン・クイズ・レベル診断・XP とバッジ・目標フレーズ・英作文・AI ロールプレイ。"""
+    print("[learning plus]")
+    import random as _random
+
+    from talk import grammar
+    from talk import learn as lr
+    from talk import learn_content as lc
+    from talk import learn_lessons as ll
+    from talk import learn_quiz as lq
+    from talk.local_llm import LocalLLM
+
+    os.makedirs(tmp, exist_ok=True)
+
+    # --- 教材 ---
+    check("教材: 17 の教材に A1〜B1 のレベル", len(lc.DECKS) == 17 and all(d.get("level") in ("A1", "A2", "B1") for d in lc.DECKS)
+          and all(len(it) in (2, 3) for d in lc.DECKS for it in d["items"]))
+    check("教材: 和製英語・句動詞にはメモがある", all(note for did in ("wasei", "phrasal", "idioms")
+                                             for _, _, note in lc.items(lc.deck_by_id(did))))
+    ens = [en for d in lc.DECKS for en, _, _ in lc.items(d)]
+    check("教材: 同じ英文はない", len(ens) == len(set(ens)), str([e for e in set(ens) if ens.count(e) > 1]))
+
+    # --- 文法レッスン ---
+    ids = [x["id"] for x in ll.LESSONS]
+    check("文法: 18 レッスン(ID は重ならない・会話の間違いと結びつける言葉がある)",
+          len(ll.LESSONS) == 18 and len(set(ids)) == 18 and all(x["match"] for x in ll.LESSONS))
+    bad = []
+    for x in ll.LESSONS:
+        for en, _ in x["examples"]:
+            bad += [en] if grammar.check(en) else []
+        for wrong, right, why in x["mistakes"]:
+            bad += [right] if grammar.check(right) or wrong == right or not why else []
+        for d in x["drills"]:
+            if d["type"] == "choice":
+                ok = 0 <= d["answer"] < len(d["options"]) and "___" in d["q"] and d.get("why") and d.get("ja")
+                bad += [d["q"]] if not ok or grammar.check(ll.drill_sentence(d)) else []
+            elif d["type"] == "order":
+                bad += [d["answer"]] if len(d["answer"].split()) < 3 or grammar.check(d["answer"]) else []
+            else:
+                answers = [d["answer"]] + d.get("alts", [])
+                bad += [a for a in answers if grammar.check(a)]
+                bad += [d["q"]] if d["type"] == "fix" and d["q"] == d["answer"] else []
+    check("文法: 例文・答えに文法の指摘が出ず、問題の形が正しい", not bad, str(bad))
+    check("文法: 「(なし)」を選ぶと空欄ごと消える",
+          ll.drill_sentence({"q": "We need to discuss ___ the schedule.", "options": ["about", "(なし)"], "answer": 1})
+          == "We need to discuss the schedule.")
+    check("文法: 会話の間違いからレッスンを選ぶ",
+          ll.lessons_for_mistakes(["third-person -s", "Article usage (a/an)", "an", "preposition of time", "zzz"])
+          == ["third-s", "articles", "prepositions"])
+    client_lesson = lq.lesson_for_client(ll.lesson_by_id("past"), _random.Random(1))
+    check("文法: 画面に出す形(並べ替えは単語がばらばら・選ぶ問題は答えの文つき)", "match" not in client_lesson
+          and all(sorted(d["tokens"]) == sorted(d["answer"].split()) for d in client_lesson["drills"] if d["type"] == "order")
+          and all(d["full"] and "___" not in d["full"] for d in client_lesson["drills"] if d["type"] == "choice"))
+
+    # --- レベル診断 ---
+    qs = ll.placement_questions(_random.Random(2))
+    check("レベル診断: A1・A2・B1 から 6 問ずつ(答えは送らない)", len(qs) == 18
+          and [q["level"] for q in qs].count("B1") == 6 and all("answer" not in q for q in qs))
+
+    def answers(levels_right):
+        out = {}
+        for q in qs:
+            d = ll.lesson_by_id(q["lesson"])["drills"][int(q["id"].split(":")[1])]
+            out[q["id"]] = d["answer"] if q["level"] in levels_right else (d["answer"] + 1) % len(d["options"])
+        return out
+    check("レベル診断: 全問正解は B2・A1 と A2 だけなら A2・全部まちがいは A1",
+          ll.grade_placement(answers(("A1", "A2", "B1")))["level"] == "B2"
+          and ll.grade_placement(answers(("A1", "A2")))["level"] == "A2"
+          and ll.grade_placement(answers(()))["level"] == "A1")
+    check("レベル診断: 間違えたレッスンを返す", set(ll.grade_placement(answers(("A1", "A2")))["weak"])
+          == {q["lesson"] for q in qs if q["level"] == "B1"})
+
+    # --- クイズ ---
+    rng = _random.Random(5)
+    shapes = True
+    for kind in ("meaning", "listen", "order", "cloze", "instant", "mix"):
+        qz = lq.make_quiz(kind, "deck:travel", 8, rng=rng)
+        shapes &= len(qz) == 8
+        for q in qz:
+            if q["type"] == "choice":
+                shapes &= 0 <= q["answer"] < len(q["options"]) and len(set(q["options"])) == len(q["options"])
+                if q.get("q"):
+                    shapes &= "___" in q["q"] and q["options"][q["answer"]] in q["full"]
+            elif q["type"] == "order":
+                shapes &= sorted(q["tokens"]) == sorted(q["answer"].split()) and q["full"].startswith(q["answer"])
+            elif q["type"] == "speak":
+                shapes &= 5 <= q["seconds"] <= 15 and bool(q["ja"])
+    check("クイズ: 6 種類とも問題の形が正しい", shapes)
+    pq = lq.make_quiz("pairs", "lr", 6, rng=rng)
+    check("クイズ: 発音の聞き分け(2 択・意味つき)", len(pq) == 6 and all(len(q["options"]) == 2 and q["say"] == q["options"][q["answer"]]
+                                                       and q["pair"] and len(q["meanings"]) == 2 for q in pq))
+    check("クイズ: 自分のカードが少ないと作らない", lq.make_quiz("meaning", "cards", 5, []) == [])
+    check("発音の組: 7 種類・43 組(小文字の英単語)", len(ll.PAIRS) == 7 and sum(len(g["pairs"]) for g in ll.PAIRS) == 43
+          and all(re.fullmatch(r"[a-z]+", w) for g in ll.PAIRS for p in g["pairs"] for w in p[:2]))
+
+    # --- XP・レベル・バッジ・記録 ---
+    check("XP: レベルの境目(Lv2 = 50, Lv3 = 150)", lr.level_of(49)["level"] == 1 and lr.level_of(50)["level"] == 2
+          and lr.level_of(150) == {"level": 3, "xp": 150, "from": 150, "to": 300})
+    st = lr.LearningStore(os.path.join(tmp, "plus.json"))
+    st.add_deck("talk")
+    c = st.due(1)[0]
+    st.review(c["id"], "good")
+    rec = st.lesson_done("third-s", 8, 9)
+    check("文法の記録: ベストと回数", rec["plays"] == 1 and rec["best"] == 0.889 and _raises(KeyError, st.lesson_done, "nope", 1, 1))
+    st.quiz_done("pairs", 5, 5)
+    st.quiz_done("meaning", 7, 10)
+    check("クイズの記録: 種類は決まったものだけ", _raises(ValueError, st.quiz_done, "poem", 1, 1))
+    s = st.summary()
+    check("XP: 学習の回数から計算する", s["xp"] == 2 + 15 + 5 + 3 + 7 and s["today"]["xp"] == s["xp"], str(s["xp"]))
+    check("記録: 文法・クイズ・聞き分けの正解率", s["totals"]["lessons"] == 1 and s["totals"]["lessons_done"] == 1
+          and s["totals"]["quiz_acc"] == 0.7 and s["totals"]["pairs_acc"] == 1.0)
+    done = {b["id"] for b in s["badges"] if b["done"]}
+    check("バッジ: 20 個のうち、できたものに印", len(s["badges"]) == 20 and done == {"first", "lesson1", "perfect"}, str(done))
+    from datetime import datetime as _dt
+    start = _dt.strptime(s["heat"]["start"], "%Y-%m-%d")
+    check("記録: 12 週間の草(月曜日から今日まで)・7 日の予定", start.weekday() == 0 and 78 <= len(s["heat"]["xp"]) <= 84
+          and s["heat"]["xp"][-1] == s["xp"] and len(s["forecast"]) == 7 and s["forecast"][1]["due"] == 1)
+    check("記録: 2 週間の棒は 4 種類にまとめる", set(s["last14"][-1]) == {"day", "reviews", "speak", "study", "talk", "xp"}
+          and s["last14"][-1]["study"] == 2 and s["last14"][-1]["speak"] == 1)
+    base, day = time.time(), 86400
+    st3 = lr.LearningStore(os.path.join(tmp, "streak2.json"))
+    for k in (10, 9, 8, 7, 3, 2):
+        st3.practice("shadow", 1.0, now=base - k * day)
+    check("記録: いちばん長く続いた日数", st3.best_streak() == 4 and st3.streak(base) == 0)
+
+    # --- 目標フレーズ ---
+    tg = st.targets_today()
+    check("目標フレーズ: カードから 3 つ選ぶ(2〜10 語)", len(tg) == 3
+          and all(2 <= len(lr.norm_words(t["back"])) <= 10 for t in tg))
+    check("目標フレーズ: 発言の中にあるか(句読点・大文字は無視、1 語だけの言い方は対象外)",
+          lr.phrase_in("What about you?", "and WHAT about you") and not lr.phrase_in("What about you?", "what is about you")
+          and not lr.phrase_in("Hi!", "hi there"))
+    first = tg[0]
+    used = st.note_used(f"Well... {first['back']} Yes.")
+    check("目標フレーズ: 会話で使ったら記録し、期限の来たカードなら復習も 1 回", [u["id"] for u in used] == [first["id"]]
+          and st.note_used(first["back"]) == []
+          and next(x for x in st.targets_today() if x["id"] == first["id"])["used_today"])
+    kept = st.set_targets([tg[1]["id"], "nope"])
+    check("目標フレーズ: 自分で選んだら、そのまま(知らない ID は無視)", [k["id"] for k in kept] == [tg[1]["id"]])
+    st.set_targets([])
+    check("目標フレーズ: 全部外したら、その日は選び直さない", st.targets_today() == [])
+    check("目標フレーズ: 入れ替え", len(st.shuffle_targets()) == 3)
+
+    # --- カードを直す・やり直す・書き出す・読み込む ---
+    cid = st.cards[0]["id"]
+    st.edit(cid, back="Sorry, could you repeat that?", ja="もう一度言ってもらえますか?")
+    check("カードを直す", st.cards[0]["back"] == "Sorry, could you repeat that?" and _raises(ValueError, st.edit, cid, back=" ")
+          and _raises(KeyError, st.edit, "nope", back="x y"))
+    st.reset(cid)
+    check("カードを最初から覚え直す", st.cards[0]["seen"] is False and st.cards[0]["reps"] == 0)
+    tsv = st.export_tsv()
+    st5 = lr.LearningStore(os.path.join(tmp, "import.json"))
+    r = st5.import_text(tsv)
+    check("書き出した TSV を読み込むと同じカードになる", r["added"] == len(st.cards) and r["skipped"] == 0
+          and st5.cards[0]["source"] == st.cards[0]["source"])
+    r = st5.import_text("Nice weather today\t今日はいい天気\nいらっしゃいませ\tWelcome in!\nI like it here\n\n")
+    kinds = [(c["kind"], c["back"]) for c in st5.cards[-3:]]
+    check("表計算ソフトの 2 列を読み込む(日本語が先でもよい・英語だけなら聞いてまねする)", r["added"] == 3
+          and kinds == [("phrase", "Nice weather today"), ("phrase", "Welcome in!"), ("repeat", "I like it here")], str(kinds))
+
+    # --- ローカル版: 目標フレーズを会話にまぜる ---
+    lo = LocalLLM(seed=4)
+    ctx = {"navi": "Rock", "user": "Ken", "likes": "", "catch": [], "mood": "", "max": 3, "text": "",
+           "targets": ["What about you?"], "used": False}
+    lo.respond("I'm fine.", ctx, [])
+    r2 = lo.respond("I like music.", ctx, [])
+    check("ローカル版: ときどき目標フレーズを使うよう誘う", "try using \"What about you?\"" in r2, r2)
+    check("ローカル版: 目標フレーズを使えたら反応する", lo.respond("What about you?", {**ctx, "used": True}, []).startswith(
+        "Nice! You used today's phrase."))
+
+    try:
+        from fastapi.testclient import TestClient
+    except Exception as exc:
+        print(f"  skip api ({exc})")
+        return
+    from talk.server import create_app
+
+    # --- API ---
+    fake = FakeLLM()
+    navi = TalkNavi(Config.load(os.path.join(tmp, "api")), llm=fake)
+    navi.memory.add_mistake("third-person -s", "he go", "he goes", 1)
+    c = TestClient(create_app(navi, trusted_hosts=["testserver"]))
+    lessons = c.get("/api/learn/lessons").json()
+    check("API: 文法レッスンの一覧(会話の間違いに合うものに印)", len(lessons["lessons"]) == 18
+          and [x["id"] for x in lessons["lessons"] if x["weak"]] == ["third-s"])
+    one = c.get("/api/learn/lessons/past").json()
+    check("API: レッスン(説明・例文・練習)と 404", one["title"] and len(one["drills"]) == 9
+          and c.get("/api/learn/lessons/nope").status_code == 404)
+    r = c.post("/api/learn/lessons/past/done", json={"correct": 9, "total": 9}).json()
+    check("API: レッスンの記録", r["record"]["best"] == 1.0 and r["summary"]["totals"]["lessons_done"] == 1)
+    qz = c.get("/api/learn/quiz", params={"kind": "cloze", "source": "level:A1", "n": 5}).json()["questions"]
+    check("API: クイズ(種類の誤りは 400)", len(qz) == 5 and c.get("/api/learn/quiz", params={"kind": "x"}).status_code == 400)
+    r = c.post("/api/learn/quiz/done", json={"kind": "cloze", "correct": 5, "total": 5}).json()
+    check("API: クイズの記録(満点)", r["summary"]["totals"]["quiz"] == 1
+          and any(b["id"] == "perfect" and b["done"] for b in r["summary"]["badges"]))
+    check("API: 発音の組と英作文のお題", len(c.get("/api/learn/pairs").json()["groups"]) == 7
+          and len(c.get("/api/learn/topics").json()["topics"]) == len(ll.TOPICS))
+    pl = c.get("/api/learn/placement").json()["questions"]
+    r = c.post("/api/learn/placement", json={"answers": {q["id"]: 0 for q in pl}}).json()
+    check("API: レベル診断の採点と記録", r["result"]["total"] == 18 and r["summary"]["placement"]["level"] == r["result"]["level"]
+          and c.post("/api/learn/placement", json={"answers": {}}).status_code == 400)
+
+    r = c.post("/api/learn/write", json={"text": "Yesterday I go to there. He like it.", "topic": "today"}).json()
+    e = r["entry"]
+    check("API: 英作文の添削(直した文・直したところ・ひとこと)", e["corrected"] == "Yesterday I go there. He likes it."
+          and sorted(x["corrected"] for x in e["corrections"]) == ["He likes", "go there"] and e["comment"]
+          and e["topic"] == "today" and "今日あったこと" in fake.last_coach[0], str(e))
+    check("API: 英作文は 3 語以上・2000 字まで", c.post("/api/learn/write", json={"text": "Hi there"}).status_code == 400
+          and c.post("/api/learn/write", json={"text": "word " * 500}).status_code == 413)
+    ws = c.get("/api/learn/writings").json()["writings"]
+    check("API: これまでの英作文と削除", len(ws) == 1 and c.post(f"/api/learn/writings/{ws[0]['id']}/delete", json={}).json()["ok"]
+          and c.get("/api/learn/writings").json()["writings"] == [])
+
+    msgs = [{"role": "assistant", "text": "Hi there! What can I get for you today?"},
+            {"role": "user", "text": "Can I get a latte, please?"}]
+    r = c.post("/api/learn/roleplay/reply", json={"scenario": "cafe", "messages": msgs}).json()
+    check("API: AI ロールプレイの返事と、できたこと", r["text"] and r["done"] is False
+          and [g["done"] for g in r["goals"]][:2] == [True, False] and len(r["goals"]) == 6)
+    sysm = fake.last_system[0]["text"]
+    check("API: AI ロールプレイの指示(役・場面・するべきこと・最初の合図)", "カフェの店員" in sysm and "[END]" in sysm
+          and "飲み物を注文する" in sysm and fake.last_messages[0]["content"].startswith("[The role-play starts now")
+          and fake.last_messages[-1]["content"] == "Can I get a latte, please?")
+    r = c.post("/api/learn/roleplay/reply", json={"situation": "ラーメン屋で注文する", "messages": []}).json()
+    check("API: 自分で作った場面(役はおまかせ)", r["text"] and r["goals"] == [] and "ラーメン屋" in fake.last_system[0]["text"])
+    check("API: 場面がなければ 400", c.post("/api/learn/roleplay/reply", json={"messages": []}).status_code == 400)
+    r = c.post("/api/learn/roleplay/review", json={"scenario": "cafe", "messages": msgs + [
+        {"role": "assistant", "text": "Sure."}, {"role": "user", "text": "He like coffee."}]}).json()
+    check("API: AI ロールプレイのふり返り", [x["corrected"] for x in r["result"]["corrections"]] == ["He likes"]
+          and "learner: Can I get a latte" in fake.last_coach[1] and r["summary"]["totals"]["ai"] == 1
+          and navi.learning.scenarios["cafe"]["ai"] == 1)
+    check("API: 何も話していなければふり返らない", c.post("/api/learn/roleplay/review",
+                                                json={"scenario": "cafe", "messages": msgs[:1]}).status_code == 400)
+
+    c.post("/api/learn/decks/greet/add", json={})
+    home = c.get("/api/learn/home").json()
+    check("API: 最初の画面におすすめ・目標フレーズ・レベルの目安", home["recommend"] and len(home["targets"]) == 3
+          and home["user_level"] in ("A1", "A2", "B1", "B2") and home["decks"][0]["level"] == "A1"
+          and home["mistakes"][0]["lesson"] == "third-s")
+    tid = home["targets"][0]["id"]
+    phrase = home["targets"][0]["back"]
+    evs = list(navi.chat("Oh! " + phrase + " Yes."))
+    check("会話: 目標フレーズを使うと知らせ、ナビにも伝える", [u["id"] for u in evs[0]["used"]] == [tid]
+          and "just used today's practice phrase" in fake.last_system[1]["text"])
+    list(navi.chat("Tell me something."))
+    check("会話: まだ使っていない目標フレーズをナビに伝える", "# Phrases the operator is practicing today" in fake.last_system[1]["text"]
+          and phrase not in fake.last_system[1]["text"].split("# Phrases the operator is practicing today", 1)[1])
+    t2 = c.post("/api/learn/targets", json={"ids": [tid]}).json()["targets"]
+    check("API: 目標フレーズを選ぶ・入れ替える", len(t2) == 1 and t2[0]["used_today"]
+          and len(c.post("/api/learn/targets/shuffle", json={}).json()["targets"]) == 3)
+    cid = home["targets"][1]["id"]
+    r = c.post(f"/api/learn/cards/{cid}/edit", json={"note": "メモ"}).json()
+    check("API: カードを直す・やり直す(本文 {} が要る)", r["card"]["note"] == "メモ"
+          and c.post(f"/api/learn/cards/{cid}/reset", json={}).json()["card"]["seen"] is False
+          and c.post(f"/api/learn/cards/{cid}/reset").status_code == 422
+          and c.post("/api/learn/cards/nope/edit", json={"back": "a b"}).status_code == 404)
+    ex = c.get("/api/learn/export")
+    check("API: 書き出し(タブ区切り・ダウンロード)", ex.status_code == 200 and "attachment" in ex.headers["content-disposition"]
+          and ex.text.startswith("front\tback\tja"))
+    r = c.post("/api/learn/import", json={"text": "Good morning, everyone.\tみなさん、おはようございます。"}).json()
+    check("API: 読み込み", r == {"added": 1, "skipped": 0})
+    r = c.post("/api/learn/cards", json={"kind": "fix", "front": "I go there yesterday", "back": "I went there yesterday",
+                                         "source": "writing"}).json()
+    check("API: 英作文・文法から足したカードの出どころ", r["card"]["source"] == "writing")
+    r = c.post("/api/learn/settings", json={"daily_xp": 5, "targets": False}).json()["settings"]
+    check("API: 1 日の XP の目標(10〜500)・目標フレーズをやめる", r["daily_xp"] == 10 and r["targets"] is False
+          and c.get("/api/learn/targets").json()["targets"] == [])
+
+    # --- ローカル版: 英作文は決まりで、AI ロールプレイは使えない ---
+    lnavi = TalkNavi(Config.load(os.path.join(tmp, "local")), llm=LocalLLM(seed=1))
+    lc_ = TestClient(create_app(lnavi, trusted_hosts=["testserver"]))
+    check("ローカル版: AI のロールプレイは 409(台本は使える)",
+          lc_.post("/api/learn/roleplay/reply", json={"scenario": "cafe", "messages": []}).status_code == 409
+          and lc_.get("/api/learn/topics").json()["local"] is True)
+    e = lc_.post("/api/learn/write", json={"text": "My sister like cats. I went to there last year."}).json()["entry"]
+    check("ローカル版: 英作文は決まりで直す", e["corrected"] == "My sister likes cats. I went there last year."
+          and len(e["corrections"]) == 2 and e["comment"])
 
 
 def main() -> None:
@@ -1845,6 +2124,7 @@ def main() -> None:
         test_navi_voice(os.path.join(tmp, "l"))
         test_character_api(os.path.join(tmp, "m"))
         test_learning(os.path.join(tmp, "n"))
+        test_learning_plus(os.path.join(tmp, "o"))
     finally:
         time.sleep(0.2)
         shutil.rmtree(tmp, ignore_errors=True)

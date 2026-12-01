@@ -42,7 +42,14 @@ Pages から開いた場合は、画面がこの PC のサーバ (http://127.0.0
   POST /api/learn/check      言うべき文と言った文を単語ごとに比べる
   GET  /api/learn/sentences  発音・書き取りの文。POST /api/learn/practice 1 回の記録
   GET  /api/learn/scenarios/{id}・POST .../check・POST .../done  ロールプレイ
-  POST /api/learn/settings   1 日の目標・新しいカードの数・自動でカードにするか
+  POST /api/learn/settings   1 日の目標・新しいカードの数・自動でカードにするか・目標フレーズを使うか
+  GET  /api/learn/lessons(/{id})・POST .../{id}/done  文法レッスン(learn_lessons.py)
+  GET  /api/learn/quiz?kind=&source=&n=・POST /api/learn/quiz/done  クイズ・発音の聞き分け(learn_quiz.py)
+  GET|POST /api/learn/placement  レベル診断の問題 / 採点
+  POST /api/learn/write      英作文の添削(Claude。ローカル版は決まりで)。GET /api/learn/writings
+  POST /api/learn/roleplay/reply・/review  AI と自由に話すロールプレイ / ふり返り
+  GET|POST /api/learn/targets(/shuffle)  今日の「会話で使ってみるフレーズ」(会話で使うと記録)
+  POST /api/learn/cards/{id}/edit・/reset・GET /api/learn/export・POST /api/learn/import  カードを直す・書き出す・読み込む
   GET  /api/voices           ナビの声のカタログ(163 声)・ダウンロードの状態・いまの声
   GET  /api/voices/status    声を作る係の状態(ダウンロードの進み具合など)
   POST /api/voices/download  {"pack"} 声のモデルを Hugging Face から落とし始める
@@ -114,7 +121,7 @@ from .remote import COOKIE, COOKIE_MAX_AGE, RemoteHub, is_loopback
 # 画面 (talk/web) が使う API の版。画面が新しい API を使うようにしたら上げる(common.js の API_VERSION と同じ値)。
 # 画面のファイルは毎回ディスクから読まれるので、コードを更新してサーバを起動し直さないと
 # 「新しい画面 + 古いサーバ」になる。画面はこの値を見て「サーバを起動し直して」と案内する。
-API_VERSION = 8
+API_VERSION = 9
 LOOPBACK_NAMES = {"127.0.0.1", "localhost", "::1"}
 REMOTE_PC_ONLY = {"/api/remote/info", "/api/remote/reissue", "/api/remote/pc", "/api/remote/interim"}
 REMOTE_EVENTS = {"chat_user", "chat_delta", "chat_done", "chat_error", "proactive", "mic_state",
