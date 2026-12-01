@@ -69,7 +69,11 @@ function addMessage(m) {
     if (m.rating === -1) down.classList.add("on");
     up.addEventListener("click", () => rate(wrap, true, up, down));
     down.addEventListener("click", () => rate(wrap, false, down, up));
-    actions.append(say, up, down);
+    const keep = el("button", "act keep", "⭐ 覚える");
+    keep.type = "button";
+    keep.title = "この文(選んだ部分があればその部分)を復習カードにする。「学ぶ」画面で練習できます";
+    keep.addEventListener("click", () => keepPhrase(wrap, keep));
+    actions.append(say, up, down, keep);
   }
   wrap.appendChild(actions);
 
@@ -108,6 +112,35 @@ async function fixHearing(wrap) {
     if (confirm("直した文で、もう一度ナビに話しかけますか?")) send(j.text, "text");
   } catch (e) {
     toast("直せませんでした: " + e.message);
+  }
+}
+
+/** ナビの文を復習カード(聞いてまねする)にする。文の一部を選んでいれば、その部分だけ。
+ * 長い返事は最初の 1〜2 文(160 字まで)にする。 */
+async function keepPhrase(wrap, btn) {
+  const bubble = wrap.querySelector(".bubble");
+  const sel = window.getSelection();
+  const picked = sel && !sel.isCollapsed && bubble.contains(sel.anchorNode) ? String(sel).trim() : "";
+  const full = bubble.textContent.trim();
+  let text = picked || full;
+  if (text.length > 160) {
+    const parts = text.match(/[^.!?]+[.!?]+["')\]]*\s*/g) || [text];
+    text = "";
+    for (const p of parts) {
+      if (text && (text + p).length > 160) break;
+      text += p;
+    }
+    text = text.trim().slice(0, 300);
+  }
+  if (!text) return;
+  try {
+    const j = await sendJSON("POST", "/api/learn/cards", {
+      kind: "repeat", front: text, back: text, ja: text === full ? wrap.dataset.ja || "" : "", source: "chat",
+    });
+    btn.classList.add("on");
+    toast(j.created ? `⭐ 復習カードにしました: "${text}"(「学ぶ」で練習できます)` : "⭐ もうカードにあります", 5000);
+  } catch (e) {
+    toast("カードにできませんでした: " + e.message);
   }
 }
 
@@ -173,6 +206,13 @@ function showReflection(ev) {
   for (const t of ev.taught || []) parts.push(el("span", "learned", "📘 覚えたい表現: " + t));
   for (const [heard, meant] of ev.heard_fixes || []) {
     parts.push(el("span", "learned", `🎧 聞き間違いを覚えました: ${heard} → ${meant}(次から自動で直します。設定画面の「聞き取りの辞書」で変えられます)`));
+  }
+  if (ev.cards_added > 0) {
+    const line = el("span", "learned", `⭐ 復習カードに ${ev.cards_added} 枚追加しました `);
+    const link = el("a", "", "学ぶ →");
+    link.href = "learn.html#review";
+    line.appendChild(link);
+    parts.push(line);
   }
   if (!parts.length) return;
   const note = el("div", "note");
@@ -938,6 +978,10 @@ async function init() {
     if (store.get("rate", null) === null) tts.rate = j.speech.rate || 1;
     for (const m of j.messages) addMessage(m);
     if (!j.messages.length) sysLine("はじめまして。マイクを押して、英語で話しかけてみましょう。例: \"Hi! My name is ...\"");
+    if (ok.llm === "local") {
+      sysLine("ローカル版で動いています(Claude を使いません)。ナビは決まった話し方で話し、間違いは決まりで見つけます。"
+        + "単語・発音・ロールプレイの練習は「学ぶ」画面でできます。");
+    }
   } catch (e) {
     sysLine("読み込みに失敗しました: " + e.message);
   }

@@ -32,6 +32,7 @@ from .memory import Memory
 from .mood import Mood
 from .llm import NaviStimulus
 from . import persona
+from .learn import LearningStore
 from .persona import (Profile, Stimulus, build_observation, describe_base, describe_state,
                       new_core, summarize_ja)
 
@@ -130,6 +131,8 @@ class TalkNavi:
         self.zero_window: Dict[str, Any] = {"disengaged_streak": 0, "noise_streak": 0,
                                             "thumbs": []}
         self.pending_down = 0
+        # 英語の学習(復習カード・発音・書き取り・ロールプレイ)。振り返りで見つかった間違いをカードにする
+        self.learning = LearningStore(cfg.file("learning.json"))
         self._load()
 
     @property
@@ -648,6 +651,11 @@ class TalkNavi:
                 learned.append(label)
             for c in r.corrections:
                 self.memory.add_mistake(c.pattern, c.original, c.corrected, turn)
+            try:
+                cards_added = self.learning.add_from_reflection([c.model_dump() for c in r.corrections],
+                                                                list(r.taught_expressions))
+            except Exception:  # noqa: BLE001 - カードにできなくても会話は続ける
+                cards_added = []
             for e in r.good_expressions:
                 self.memory.add_expression(e)
             for e in r.taught_expressions:
@@ -678,6 +686,7 @@ class TalkNavi:
             "changed": changed,
             "traits": r.navi_traits,
             "heard_fixes": heard_fixes,
+            "cards_added": len(cards_added),
         }
         self.bus.publish(event)
         if up:

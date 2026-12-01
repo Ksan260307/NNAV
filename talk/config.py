@@ -20,6 +20,7 @@ class Config:
     # 接続方法: "cli" = Claude Code CLI 経由(サブスクリプションの使用量)
     #           "api" = API キー(Claude Console の従量課金)
     #           "auto" = ANTHROPIC_API_KEY があれば api、なければ cli
+    #           "local" = LLM を使わないローカル版(決まりで話す。起動時の --local でも)
     backend: str = "auto"
     claude_cli_path: str = ""          # 空なら PATH とデスクトップアプリ同梱から探す
     model: str = "claude-opus-5-5"

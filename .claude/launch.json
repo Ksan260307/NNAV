@@ -32,6 +32,23 @@
       "port": 8767
     },
     {
+      "name": "talk-local",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "talk_main.py",
+        "--local",
+        "--no-browser",
+        "--no-daemon",
+        "--stt",
+        "chrome",
+        "--data-dir",
+        "talk_data_local",
+        "--port",
+        "8768"
+      ],
+      "port": 8768
+    },
+    {
       "name": "talk",
       "runtimeExecutable": "python",
       "runtimeArgs": [
