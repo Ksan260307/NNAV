@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterator, List, Optional
 
-from .llm import Correction, FactItem, Misheard, NaviStimulus, Reflection, SleepResult
+from .llm import CoachFix, CoachResult, Correction, FactItem, Misheard, NaviStimulus, Reflection, SleepResult
 
 
 class FakeLLM:
@@ -70,6 +70,19 @@ class FakeLLM:
                           taught_expressions=[], navi_traits=["curious about people"],
                           estimated_level="A2", user_sentiment=0.4, new_topic=bool(facts),
                           misheard=misheard, navi_stimulus=stim)
+
+    def coach(self, system: str, text: str) -> Optional[CoachResult]:
+        """添削のフェイク: 決まり(grammar.py)で見つけた間違いと、決まったひとこと。"""
+        from . import grammar
+
+        self.calls.append("coach")
+        self.last_coach = (system, text)
+        found = grammar.check(text, limit=8)
+        return CoachResult(corrected_text=grammar.fix(text) if found else "",
+                           corrections=[CoachFix(original=c["original"], corrected=c["corrected"],
+                                                 explanation=c["explanation"]) for c in found],
+                           better=[], good_points=["最後まで英語で書けました。"],
+                           comment="Thanks for sharing! I enjoyed reading it.", level="A2")
 
     def sleep(self, system: str, material: str) -> Optional[SleepResult]:
         self.calls.append("sleep")
