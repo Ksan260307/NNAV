@@ -10,8 +10,17 @@ Pages から開いた場合は、画面がこの PC のサーバ (http://127.0.0
   POST /api/feedback         {"id", "positive"}
   POST /api/translate        {"id"} → {"ja"}
   GET  /api/growth           成長画面用(段階・記憶・ABC の内面状態)
-  GET  /api/profile          プロフィール・しゃべり方・性格
-  PUT  /api/profile          保存
+  GET  /api/profile          プロフィール・しゃべり方・性格(rev = 版番号)
+  PUT  /api/profile          保存。送った項目だけ変わる。{"expected_rev"} が今の版と違えば 409
+                             {"reset_inner": true} なら保存後に気持ちを性格の基準値へ戻す
+  GET  /api/profile/meta     選択肢・文字数の上限・プリセット(画面とサーバで共有)
+  POST /api/profile/preview  保存前の設定 → ナビへの指示(英文)・性格の説明・一致するプリセット
+  POST /api/profile/sample   保存前の設定でナビに一言しゃべらせる(履歴には残さない)
+  GET  /api/profile/history  保存の履歴(直近 20 件)
+  POST /api/profile/restore  {"rev"} 履歴の設定に戻す(聞き取りの辞書は今のまま)
+  POST /api/profile/reset    初期値に戻す(あなたの名前・聞き取りの辞書は残す)
+  GET  /api/profile/export   設定を JSON ファイルで書き出す
+  POST /api/profile/import   JSON を検証して返す(保存はしない。画面で確かめてから保存)
   POST /api/abc/reset        内面状態を性格の基準値に戻す
   POST /api/sleep            いま記憶を整理させる
   GET  /api/events           裏で起きたこと(添削・成長・自発発話)を SSE で受け取る
@@ -44,6 +53,7 @@ import json
 import os
 import queue
 import threading
+import time
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Request
@@ -54,7 +64,8 @@ from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import hearing
-from .navi import TalkNavi, _describe_error
+from . import persona
+from .navi import ProfileConflict, TalkNavi, _describe_error
 from .remote import COOKIE, COOKIE_MAX_AGE, RemoteHub, is_loopback
 
 LOOPBACK_NAMES = {"127.0.0.1", "localhost", "::1"}
@@ -174,7 +185,7 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
             raise HTTPException(400, "empty audio")
         if len(data) > MAX_AUDIO_BYTES:
             raise HTTPException(413, "audio too long")
-        hints = hearing.hint_words(navi.profile.vocab, navi.profile.user_name)
+        hints = navi.hint_words()
         try:
             return await asyncio.to_thread(stt.transcribe, data, hints)
         except Exception as exc:
@@ -184,6 +195,7 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
     def state() -> Dict[str, Any]:
         return {
             "name": navi.name,
+            "readings": navi.readings(),
             "messages": navi.recent_messages(40),
             "speech": {"lang": cfg.speech_lang, "rate": cfg.voice_rate},
         }
@@ -225,20 +237,105 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
     def growth() -> Dict[str, Any]:
         return navi.status()
 
-    @app.get("/api/profile")
-    def get_profile() -> Dict[str, Any]:
-        return {"profile": navi.profile.to_dict(), "effective_name": navi.name,
-                "learned_name": navi.memory.get("navi", "name")}
+    def profile_out(extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        p = navi.profile
+        out = {"profile": p.to_dict(), "rev": p.rev, "effective_name": navi.name,
+               "learned_name": navi.memory.get("navi", "name"),
+               "describe_ja": persona.describe_base_ja(p.personality),
+               "preset": persona.match_preset(p), "readings": navi.readings()}
+        out.update(extra or {})
+        return out
 
-    @app.put("/api/profile")
-    async def put_profile(request: Request) -> Dict[str, Any]:
+    async def json_body(request: Request) -> Dict[str, Any]:
         try:
             data = await request.json()
         except Exception:
             raise HTTPException(400, "invalid json")
         if not isinstance(data, dict):
             raise HTTPException(400, "invalid profile")
-        return {"profile": navi.set_profile(data), "effective_name": navi.name}
+        return data
+
+    @app.get("/api/profile")
+    def get_profile() -> Dict[str, Any]:
+        return profile_out()
+
+    @app.put("/api/profile")
+    async def put_profile(request: Request) -> Any:
+        data = await json_body(request)
+        expected = data.pop("expected_rev", None)
+        if expected is not None and not isinstance(expected, int):
+            raise HTTPException(400, "invalid expected_rev")
+        reset_inner = data.pop("reset_inner", False) is True
+        try:
+            res = navi.set_profile(data, expected_rev=expected, reset_inner=reset_inner)
+        except ProfileConflict:
+            return JSONResponse({"detail": "別の画面で設定が更新されています", **profile_out()},
+                                status_code=409)
+        return profile_out({"changes": res["changes"], "summary": res["summary"],
+                            "change_size": res["change_size"], "inner_reset": res["inner_reset"]})
+
+    @app.get("/api/profile/meta")
+    def profile_meta() -> Dict[str, Any]:
+        return persona.meta()
+
+    @app.post("/api/profile/preview")
+    async def profile_preview(request: Request) -> Dict[str, Any]:
+        data = await json_body(request)
+        data.pop("expected_rev", None)
+        return navi.preview_profile(data)
+
+    @app.post("/api/profile/sample")
+    async def profile_sample(request: Request) -> Dict[str, Any]:
+        data = await json_body(request)
+        data.pop("expected_rev", None)
+        try:
+            return await asyncio.to_thread(navi.sample_reply, data)
+        except Exception as exc:
+            raise HTTPException(502, _describe_error(exc))
+
+    @app.get("/api/profile/history")
+    def profile_history() -> Dict[str, Any]:
+        items = [{"rev": x.get("rev"), "ts": x.get("ts"), "summary": x.get("summary", ""),
+                  "reason": x.get("reason", "")} for x in navi.profile_history()]
+        return {"items": list(reversed(items)), "current_rev": navi.profile.rev}
+
+    @app.post("/api/profile/restore")
+    async def profile_restore(request: Request) -> Dict[str, Any]:
+        data = await json_body(request)
+        if not isinstance(data.get("rev"), int):
+            raise HTTPException(400, "rev required")
+        try:
+            res = navi.restore_profile(data["rev"])
+        except KeyError:
+            raise HTTPException(404, "history not found")
+        return profile_out({"summary": res["summary"]})
+
+    @app.post("/api/profile/reset")
+    def profile_reset() -> Dict[str, Any]:
+        res = navi.reset_profile()
+        return profile_out({"summary": res["summary"]})
+
+    @app.get("/api/profile/export")
+    def profile_export() -> JSONResponse:
+        body = {"app": "navi-english-talk", "kind": "profile", "exported_at": int(time.time()),
+                "profile": navi.profile.to_dict()}
+        stamp = time.strftime("%Y%m%d")
+        return JSONResponse(body, headers={
+            "Content-Disposition": f'attachment; filename="navi-profile-{stamp}.json"'})
+
+    @app.post("/api/profile/import")
+    async def profile_import(request: Request) -> Dict[str, Any]:
+        data = await json_body(request)
+        raw = data.get("profile") if isinstance(data.get("profile"), dict) else data
+        if data.get("kind") not in (None, "profile"):
+            raise HTTPException(400, "設定のファイルではありません")
+        known = set(persona.Profile().to_dict()) | {"vocab_text"}
+        if not (set(raw) & known):
+            raise HTTPException(400, "設定の項目が見つかりません")
+        p = persona.Profile.from_dict(raw, base=persona.Profile())
+        d = p.to_dict()
+        d.pop("rev", None)
+        return {"profile": d, "describe_ja": persona.describe_base_ja(p.personality)}
 
     @app.post("/api/abc/reset")
     def abc_reset() -> Dict[str, Any]:
@@ -327,7 +424,8 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
     def remote_state() -> Dict[str, Any]:
         msgs = [{k: m.get(k) for k in ("id", "role", "text", "proactive", "ja")}
                 for m in navi.recent_messages(30)]
-        return {"name": navi.name, "messages": msgs, "mic": remote.pc_state()}
+        return {"name": navi.name, "readings": navi.readings(), "messages": msgs,
+                "mic": remote.pc_state()}
 
     @app.post("/api/remote/mic")
     def remote_mic(body: MicIn) -> Dict[str, Any]:
