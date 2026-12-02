@@ -233,6 +233,9 @@ class ClaudeCodeLLM:
     def coach(self, system: str, text: str) -> Optional[CoachResult]:
         return self._parse(CoachResult, system, text, self.cfg.reflect_effort)
 
+    def structured(self, system: str, text: str, schema: Type[T]) -> Optional[T]:
+        return self._parse(schema, system, text, self.cfg.reflect_effort)
+
     def translate(self, text: str) -> str:
         res = self._run_json(TRANSLATE_SYSTEM, text, "low")
         return (res.get("result") or "").strip() or "(翻訳できませんでした)"

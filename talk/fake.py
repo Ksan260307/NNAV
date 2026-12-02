@@ -8,7 +8,9 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterator, List, Optional
 
-from .llm import CoachFix, CoachResult, Correction, FactItem, Misheard, NaviStimulus, Reflection, SleepResult
+from .llm import (AskAnswer, AskExample, CoachFix, CoachResult, CoachTip, Correction, DebriefResult, DrillItem,
+                  DrillSet, FactItem, Gloss, Misheard, NaviStimulus, ReadingPassage, ReadingQuestion, Reflection,
+                  RetellResult, SleepResult)
 
 
 class FakeLLM:
@@ -83,6 +85,64 @@ class FakeLLM:
                                                  explanation=c["explanation"]) for c in found],
                            better=[], good_points=["最後まで英語で書けました。"],
                            comment="Thanks for sharing! I enjoyed reading it.", level="A2")
+
+    def structured(self, system: str, text: str, schema: Any) -> Any:
+        """AI 先生のフェイク: 形ごとに決まった答え。添削は決まり(grammar.py)で。"""
+        from . import grammar
+
+        self.calls.append("structured:" + schema.__name__)
+        self.last_structured = (system, text, schema.__name__)
+        learner = " ".join(ln.split(":", 1)[1] for ln in text.splitlines() if ln.lower().startswith(("learner:", "operator:")))
+        fixes = [CoachFix(original=c["original"], corrected=c["corrected"], explanation=c["explanation"])
+                 for c in grammar.check(learner or text, limit=6)]
+        if schema is ReadingPassage:
+            return ReadingPassage(
+                title="Mika's Rainy Saturday",
+                sentences=["Mika wanted to go hiking on Saturday.", "But it rained all morning.",
+                           "So she stayed home and baked cookies.", "In the evening, she shared them with her neighbor."],
+                translations=["ミカは土曜日にハイキングに行きたかった。", "でも午前中ずっと雨だった。",
+                              "それで家にいてクッキーを焼いた。", "夕方、近所の人にクッキーを分けた。"],
+                glossary=[Gloss(word="baked", meaning="焼いた"), Gloss(word="neighbor", meaning="近所の人")],
+                questions=[ReadingQuestion(question="Why did Mika stay home?", options=["It rained.", "She was sick.",
+                                                                                       "She was busy."],
+                                           answer=0, explanation="2 文目に雨だったとあります。"),
+                           ReadingQuestion(question="What did she make?", options=["Bread", "Cookies", "Soup"], answer=1,
+                                           explanation="3 文目にクッキーを焼いたとあります。")],
+                key_points=["Mika wanted to go hiking", "it rained", "she baked cookies", "she shared them"],
+                used_targets=[])
+        if schema is RetellResult:
+            points = [ln[2:].strip() for ln in text.split("Key points:", 1)[-1].splitlines() if ln.startswith("- ")]
+            said = text.split("Retelling:", 1)[-1].lower()
+            covered = [p for p in points if any(w in said for w in p.lower().split() if len(w) > 3)]
+            return RetellResult(covered=covered, missed=[p for p in points if p not in covered], corrections=fixes,
+                                model="Mika wanted to go hiking, but it rained. She baked cookies at home.",
+                                comment="よく話せました。抜けたところも入れて、もう一度言ってみましょう。")
+        if schema is DrillSet:
+            return DrillSet(title="三人称単数の -s", items=[
+                DrillItem(type="choice", ja="姉は毎朝走ります。", question="My sister ___ every morning.",
+                          options=["run", "runs", "running"], answer="runs", alts=[], explanation="主語が 1 人なので -s。"),
+                DrillItem(type="fix", ja="彼は大阪に住んでいます。", question="He live in Osaka.", options=[],
+                          answer="He lives in Osaka.", alts=[], explanation="he のときは lives。"),
+                DrillItem(type="speak", ja="父は野球が好きです。", question="", options=[],
+                          answer="My father likes baseball.", alts=["My dad likes baseball."], explanation="likes に -s。"),
+                DrillItem(type="order", ja="彼女は毎日英語を勉強します。", question="", options=[],
+                          answer="She studies English every day.", alts=[], explanation="study → studies。"),
+            ])
+        if schema is AskAnswer:
+            return AskAnswer(answer="look は「目を向ける」、see は「自然に見える」、watch は「動くものをじっと見る」です。",
+                             examples=[AskExample(en="Look at this picture.", ja="この写真を見て。"),
+                                       AskExample(en="I watched a movie last night.", ja="昨夜、映画を見ました。")],
+                             phrases=[AskExample(en="Look at this.", ja="これを見て。")],
+                             followups=["hear と listen の違いは?", "notice はどう使う?"])
+        if schema is DebriefResult:
+            return DebriefResult(summary="週末のことと好きな食べ物について話しました。",
+                                 strengths=["質問にすぐ答えられました。", "自分から質問を返せました。"],
+                                 corrections=fixes[:5],
+                                 upgrades=[CoachTip(original="It was very fun.", better="It was a lot of fun.",
+                                                    explanation="fun には very より a lot of が自然です。")],
+                                 useful=[AskExample(en="I'm into cooking these days.", ja="最近、料理にはまっています。")],
+                                 next_goal="次は、自分から 1 つ質問してみましょう。", level="A2")
+        return None
 
     def sleep(self, system: str, material: str) -> Optional[SleepResult]:
         self.calls.append("sleep")

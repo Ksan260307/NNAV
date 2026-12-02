@@ -50,6 +50,9 @@ Pages から開いた場合は、画面がこの PC のサーバ (http://127.0.0
   POST /api/learn/roleplay/reply・/review  AI と自由に話すロールプレイ / ふり返り
   GET|POST /api/learn/targets(/shuffle)  今日の「会話で使ってみるフレーズ」(会話で使うと記録)
   POST /api/learn/cards/{id}/edit・/reset・GET /api/learn/export・POST /api/learn/import  カードを直す・書き出す・読み込む
+  AI 先生(learn_ai.py): POST /api/learn/reading・GET /api/learn/readings(/{id})・POST .../{id}/retell  あなた専用の読み物
+    POST /api/learn/ask・GET /api/learn/asks  質問箱 / POST /api/learn/aidrills  弱点ドリル
+    POST /api/learn/debrief・GET /api/learn/debriefs  会話のふり返り
   GET  /api/voices           ナビの声のカタログ(163 声)・ダウンロードの状態・いまの声
   GET  /api/voices/status    声を作る係の状態(ダウンロードの進み具合など)
   POST /api/voices/download  {"pack"} 声のモデルを Hugging Face から落とし始める
@@ -121,7 +124,7 @@ from .remote import COOKIE, COOKIE_MAX_AGE, RemoteHub, is_loopback
 # 画面 (talk/web) が使う API の版。画面が新しい API を使うようにしたら上げる(common.js の API_VERSION と同じ値)。
 # 画面のファイルは毎回ディスクから読まれるので、コードを更新してサーバを起動し直さないと
 # 「新しい画面 + 古いサーバ」になる。画面はこの値を見て「サーバを起動し直して」と案内する。
-API_VERSION = 9
+API_VERSION = 10
 LOOPBACK_NAMES = {"127.0.0.1", "localhost", "::1"}
 REMOTE_PC_ONLY = {"/api/remote/info", "/api/remote/reissue", "/api/remote/pc", "/api/remote/interim"}
 REMOTE_EVENTS = {"chat_user", "chat_delta", "chat_done", "chat_error", "proactive", "mic_state",

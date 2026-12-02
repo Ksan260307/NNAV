@@ -74,6 +74,13 @@ function addMessage(m) {
     keep.title = "この文(選んだ部分があればその部分)を復習カードにする。「学ぶ」画面で練習できます";
     keep.addEventListener("click", () => keepPhrase(wrap, keep));
     actions.append(say, up, down, keep);
+    if (!state.local) {                         // AI 先生の質問箱(Claude の版だけ)
+      const look = el("button", "act look", "📖 調べる");
+      look.type = "button";
+      look.title = "選んだ語(選んでいなければ、この文)の意味と使い方をナビに聞く";
+      look.addEventListener("click", () => lookUp(wrap, look));
+      actions.appendChild(look);
+    }
   }
   wrap.appendChild(actions);
 
@@ -113,6 +120,65 @@ async function fixHearing(wrap) {
   } catch (e) {
     toast("直せませんでした: " + e.message);
   }
+}
+
+/** 選んだ語(選んでいなければ文全体)の意味と使い方を、AI 先生の質問箱で調べて、返事の下に出す */
+async function lookUp(wrap, button) {
+  const bubble = wrap.querySelector(".bubble");
+  const sel = window.getSelection();
+  const picked = sel && !sel.isCollapsed && bubble.contains(sel.anchorNode) ? String(sel).trim().slice(0, 80) : "";
+  const old = wrap.querySelector(".ask-note");
+  if (old && !picked) { old.remove(); return; }
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = "調べています…";
+  try {
+    const j = await sendJSON("POST", "/api/learn/ask", {
+      question: picked ? `「${picked}」の意味と使い方` : "この文の意味と、覚えておくといい表現",
+      context: bubble.textContent.slice(0, 800),
+    });
+    const a = j.entry;
+    const note = el("div", "ask-note");
+    note.appendChild(el("div", "ask-text", a.answer));
+    for (const x of [...a.examples, ...a.phrases].slice(0, 5)) {
+      const row = el("div", "ask-ex");
+      const play = el("button", "act", "▶");
+      play.type = "button";
+      play.addEventListener("click", () => { tts.cancel(); tts.say(x.en); });
+      const star = el("button", "act", "⭐");
+      star.type = "button";
+      star.title = "カードにする";
+      star.addEventListener("click", async () => {
+        try {
+          const r = await sendJSON("POST", "/api/learn/cards", x.ja ? { kind: "phrase", front: x.ja, back: x.en, ja: x.ja, source: "ask" }
+            : { kind: "repeat", back: x.en, source: "ask" });
+          star.classList.add("on");
+          toast(r.created ? "⭐ カードにしました" : "もうカードにあります");
+        } catch (e) { toast(e.message); }
+      });
+      row.append(play, el("strong", "", x.en), " ", el("span", "", x.ja || ""), star);
+      note.appendChild(row);
+    }
+    if (old) old.remove();
+    wrap.insertBefore(note, wrap.querySelector(".actions").nextSibling);
+    if (wrap === chatEl.lastElementChild) scrollDown();
+  } catch (e) {
+    toast("調べられませんでした: " + e.message, 5000);
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
+  }
+}
+
+/** たくさん話したら、会話のふり返り(学ぶ → AI 先生)をすすめる */
+function suggestDebrief() {
+  const line = el("div", "sys");
+  const a = el("a", "", "📝 ここまでの会話をふり返る →");
+  a.href = "learn.html#ai";
+  a.addEventListener("click", () => store.set("learn.aiMode", "debrief"));
+  line.append("たくさん話しましたね。直し・言い換え・次の目標を AI 先生がまとめます。", a);
+  chatEl.appendChild(line);
+  scrollDown();
 }
 
 /** ナビの文を復習カード(聞いてまねする)にする。文の一部を選んでいれば、その部分だけ。
@@ -700,6 +766,8 @@ async function send(text, source, alts = [], segments = [], extra = {}) {
             replyLen = ev.text.length;
             if (pcSpeaks()) tts.flush();
             if (store.get("autoTr", false)) toggleTranslation(naviEl);
+            state.turnsHere = (state.turnsHere || 0) + 1;
+            if (state.turnsHere === 8) suggestDebrief();
           } else if (ev.type === "error") {
             errorBubble(ev.message);
           }
@@ -980,6 +1048,7 @@ async function init() {
   const ok = await checkServer();
   if (!ok) return;
   remote.enabled = !!ok.remote;
+  state.local = ok.llm === "local";
   // Whisper が使えるサーバなら録音する(準備中でも録音し、届かなければ Chrome の結果を使う)
   whisper.on = !!(ok.stt && ok.stt.engine === "whisper" && !ok.stt.error
     && navigator.mediaDevices && (micRec.supported || window.MediaRecorder));
