@@ -30,10 +30,12 @@ from typing import Any, Dict, List, Optional, Tuple
 from pydantic import BaseModel
 
 from . import hearing
+from . import learn_ai as la
 from . import learn_content as lc
 from . import learn_lessons as ll
 from . import learn_quiz as lq
 from .journal import atomic_write_json, read_json
+from .llm import AskAnswer, DebriefResult, DrillSet, ReadingPassage, RetellResult
 
 KINDS = ("fix", "phrase", "repeat")
 GRADES = ("again", "hard", "good", "easy")
@@ -42,14 +44,19 @@ DEFAULT_SETTINGS = {"daily_reviews": 10, "daily_shadow": 3, "daily_scenario": 1,
 MAX_CARDS = 2000
 MAX_TEXT = 300
 MAX_WRITINGS = 100
+MAX_READINGS = 30
+MAX_ASKS = 50
+MAX_DEBRIEFS = 20
 # 1 回あたりの XP(日ごとの回数から計算する)
 XP_RULES = {"reviews": 1, "correct": 1, "shadow": 2, "dictation": 2, "scenario": 10, "lesson": 10, "lesson_good": 5,
             "quiz_correct": 1, "pairs_correct": 1, "quiz_perfect": 3, "writing": 10, "used": 5, "ai": 15,
-            "placement": 10}
+            "placement": 10, "reading": 10, "reading_correct": 1, "retell": 15, "ask": 2, "debrief": 10}
 # 学習した日として数える回数
-ACTIVE = ("reviews", "shadow", "dictation", "scenario", "lesson", "quiz", "pairs", "writing", "used", "ai", "placement")
-SOURCES = ("saved", "chat", "scenario", "mistake", "taught", "writing", "lesson")
-CLIENT_SOURCES = ("saved", "chat", "scenario", "writing", "lesson")   # 画面から足せる出どころ
+ACTIVE = ("reviews", "shadow", "dictation", "scenario", "lesson", "quiz", "pairs", "writing", "used", "ai", "placement",
+          "reading", "retell", "ask", "debrief")
+RECORD_KINDS = lq.KINDS + ("ai",)          # クイズの記録の種類(ai = AI 先生の弱点ドリル)
+SOURCES = ("saved", "chat", "scenario", "mistake", "taught", "writing", "lesson", "reading", "ask", "review")
+CLIENT_SOURCES = ("saved", "chat", "scenario", "writing", "lesson", "reading", "ask", "review")   # 画面から足せる出どころ
 
 
 def day_xp(v: Dict[str, Any]) -> int:
@@ -198,13 +205,17 @@ class LearningStore:
         self.writings: List[Dict[str, Any]] = [w for w in d.get("writings", []) if isinstance(w, dict)][-MAX_WRITINGS:]
         self.targets: Dict[str, Any] = d.get("targets") if isinstance(d.get("targets"), dict) else {}
         self.placement: List[Dict[str, Any]] = [x for x in d.get("placement", []) if isinstance(x, dict)][-10:]
+        self.readings: List[Dict[str, Any]] = [x for x in d.get("readings", []) if isinstance(x, dict)][-MAX_READINGS:]
+        self.asks: List[Dict[str, Any]] = [x for x in d.get("asks", []) if isinstance(x, dict)][-MAX_ASKS:]
+        self.debriefs: List[Dict[str, Any]] = [x for x in d.get("debriefs", []) if isinstance(x, dict)][-MAX_DEBRIEFS:]
         self.recent: List[str] = []           # 発音・書き取りで最近出した文(続けて同じ文を出さない)
         self.rng = random.Random()
 
     def _save(self) -> None:
         atomic_write_json({"cards": self.cards, "days": self.days, "scenarios": self.scenarios,
                            "settings": self.settings, "lessons": self.lessons, "writings": self.writings,
-                           "targets": self.targets, "placement": self.placement, "version": 2}, self.path)
+                           "targets": self.targets, "placement": self.placement, "readings": self.readings,
+                           "asks": self.asks, "debriefs": self.debriefs, "version": 3}, self.path)
 
     # --- カード --------------------------------------------------------
     @staticmethod
@@ -409,12 +420,14 @@ class LearningStore:
                 v = self.days.get(k, {})
                 last14.append({"day": k, "reviews": int(v.get("reviews", 0)),
                                "speak": int(v.get("shadow", 0) + v.get("dictation", 0) + v.get("pairs", 0)),
-                               "study": int(v.get("lesson", 0) + v.get("quiz", 0)),
-                               "talk": int(v.get("scenario", 0) + v.get("ai", 0) + v.get("writing", 0) + v.get("used", 0)),
+                               "study": int(v.get("lesson", 0) + v.get("quiz", 0) + v.get("reading", 0) + v.get("ask", 0)),
+                               "talk": int(v.get("scenario", 0) + v.get("ai", 0) + v.get("writing", 0) + v.get("used", 0)
+                                           + v.get("retell", 0) + v.get("debrief", 0)),
                                "xp": day_xp(v)})
             keys = ("reviews", "correct", "shadow", "shadow_acc", "dictation", "dictation_acc", "scenario", "lesson",
                     "lesson_good", "quiz", "quiz_correct", "quiz_total", "quiz_perfect", "pairs", "pairs_correct",
-                    "pairs_total", "writing", "used", "ai", "placement")
+                    "pairs_total", "writing", "used", "ai", "placement", "reading", "reading_correct", "retell", "ask",
+                    "debrief")
             tot = {k: sum(float(v.get(k, 0)) for v in self.days.values()) for k in keys}
             xp = sum(day_xp(v) for v in self.days.values())
             best = self.best_streak()
@@ -430,7 +443,8 @@ class LearningStore:
             scenes = sum(1 for sid, r in self.scenarios.items() if r.get("plays", 0) and lc.scenario_by_id(sid))
             return {
                 "today": {**{k: today.get(k, 0) for k in ("reviews", "correct", "new", "shadow", "dictation", "scenario",
-                                                          "lesson", "quiz", "pairs", "writing", "used", "ai")},
+                                                          "lesson", "quiz", "pairs", "writing", "used", "ai", "reading",
+                                                          "retell", "ask", "debrief")},
                           "xp": day_xp(today)},
                 "goals": {k: self.settings[k] for k in ("daily_reviews", "daily_shadow", "daily_scenario", "daily_xp")},
                 "due": due_now, "new_left": new_left, "cards": len(self.cards), "by_source": by_source,
@@ -444,7 +458,8 @@ class LearningStore:
                            "lessons": int(tot["lesson"]), "lessons_done": lessons_done, "lessons_total": len(ll.LESSONS),
                            "quiz": int(tot["quiz"]), "quiz_acc": rate("quiz_correct", "quiz_total"),
                            "pairs": int(tot["pairs"]), "pairs_acc": rate("pairs_correct", "pairs_total"),
-                           "writing": int(tot["writing"]), "used": int(tot["used"])},
+                           "writing": int(tot["writing"]), "used": int(tot["used"]), "reading": int(tot["reading"]),
+                           "retell": int(tot["retell"]), "ask": int(tot["ask"]), "debrief": int(tot["debrief"])},
                 "badges": self._badges(tot, xp, best, lessons_done, scenes),
                 "heat": self.heat(now), "forecast": self.forecast(now),
                 "placement": self.placement[-1] if self.placement else None,
@@ -473,6 +488,9 @@ class LearningStore:
             ("perfect", "💯", "満点", "5 問以上のクイズで満点を取った", tot["quiz_perfect"], 1),
             ("ears", "👂", "聞き分け 10 回", "発音の聞き分けを 10 回やった", tot["pairs"], 10),
             ("placement", "🧭", "レベル診断", "レベル診断を受けた", tot["placement"], 1),
+            ("reader5", "📖", "読書家", "AI 先生の読み物を 5 本読んだ", tot["reading"], 5),
+            ("curious10", "❓", "質問好き", "質問箱で 10 回質問した", tot["ask"], 10),
+            ("debrief3", "📝", "ふり返り上手", "会話のふり返りを 3 回した", tot["debrief"], 3),
             ("xp1000", "⭐", "1000 XP", "XP を 1000 ためた", xp, 1000),
         ]
         return [{"id": i, "icon": ic, "title": t, "desc": desc, "done": cur >= goal, "cur": int(min(cur, goal)), "goal": goal}
@@ -568,7 +586,7 @@ class LearningStore:
             return dict(r)
 
     def quiz_done(self, kind: str, correct: int, total: int, now: Optional[float] = None) -> None:
-        if kind not in lq.KINDS:
+        if kind not in RECORD_KINDS:
             raise ValueError("kind")
         total = max(0, min(int(total), 50))
         correct = max(0, min(int(correct), total))
@@ -616,6 +634,78 @@ class LearningStore:
             self._count(now, placement=1)
             self._save()
         return entry
+
+    # --- AI 先生の記録(読み物・リテリング・質問箱・会話のふり返り)---------------------------
+    def _new_id(self, salt: str) -> str:
+        return hashlib.sha1(f"{time.time()}:{salt}:{self.rng.random()}".encode("utf-8")).hexdigest()[:10]
+
+    def add_reading(self, entry: Dict[str, Any], now: Optional[float] = None) -> Dict[str, Any]:
+        now = now or time.time()
+        e = {"id": self._new_id(entry.get("title", "")), "ts": now, "answers": None, "retells": [], **entry}
+        with self._lock:
+            self.readings = (self.readings + [e])[-MAX_READINGS:]
+            self._count(now, reading=1)
+            self._save()
+        return e
+
+    def reading(self, rid: str) -> Dict[str, Any]:
+        r = next((x for x in self.readings if x.get("id") == rid), None)
+        if r is None:
+            raise KeyError(rid)
+        return r
+
+    def reading_answers(self, rid: str, correct: int, total: int, now: Optional[float] = None) -> Dict[str, int]:
+        """内容の質問の結果。XP は最初の 1 回だけ。"""
+        now = now or time.time()
+        with self._lock:
+            r = self.reading(rid)
+            total = max(0, min(int(total), 10))
+            correct = max(0, min(int(correct), total))
+            if r.get("answers") is None:
+                self._count(now, reading_correct=correct)
+            r["answers"] = {"correct": correct, "total": total}
+            self._save()
+            return r["answers"]
+
+    def add_retell(self, rid: str, result: Dict[str, Any], now: Optional[float] = None) -> Dict[str, Any]:
+        now = now or time.time()
+        with self._lock:
+            r = self.reading(rid)
+            entry = {"ts": now, **result}
+            r["retells"] = (r.get("retells", []) + [entry])[-5:]
+            self._count(now, retell=1)
+            self._save()
+            return entry
+
+    def delete_reading(self, rid: str) -> bool:
+        with self._lock:
+            n = len(self.readings)
+            self.readings = [x for x in self.readings if x.get("id") != rid]
+            if len(self.readings) != n:
+                self._save()
+                return True
+            return False
+
+    def add_ask(self, entry: Dict[str, Any], now: Optional[float] = None) -> Dict[str, Any]:
+        now = now or time.time()
+        e = {"id": self._new_id(entry.get("question", "")), "ts": now, **entry}
+        with self._lock:
+            self.asks = (self.asks + [e])[-MAX_ASKS:]
+            self._count(now, ask=1)
+            self._save()
+        return e
+
+    def add_debrief(self, entry: Dict[str, Any], now: Optional[float] = None) -> Dict[str, Any]:
+        now = now or time.time()
+        e = {"id": self._new_id("debrief"), "ts": now, **entry}
+        with self._lock:
+            self.debriefs = (self.debriefs + [e])[-MAX_DEBRIEFS:]
+            self._count(now, debrief=1)
+            self._save()
+        return e
+
+    def last_debrief_ts(self) -> float:
+        return float(self.debriefs[-1]["ts"]) if self.debriefs else 0.0
 
     # --- カードを直す・やり直す・書き出す・読み込む -------------------------------------
     def _card(self, cid: str) -> Dict[str, Any]:
@@ -864,6 +954,28 @@ class PlacementIn(BaseModel):
     answers: Dict[str, int] = {}
 
 
+class ReadingIn(BaseModel):
+    topic: str = ""
+    kind: str = "story"
+    longer: bool = False
+
+
+class TextIn(BaseModel):
+    text: str
+
+
+class AskIn(BaseModel):
+    question: str
+    context: str = ""
+
+
+class AiDrillIn(BaseModel):
+    focus: str = "mistakes"        # mistakes / lesson / topic
+    lesson: str = ""
+    text: str = ""
+    n: int = 8
+
+
 # ---------------------------------------------------------------------------
 # 添削・ロールプレイの指示(Claude に渡す。ローカル版は決まりで同じ形を返す)
 # ---------------------------------------------------------------------------
@@ -970,6 +1082,11 @@ def mount_learning(app: Any, navi: Any) -> None:
         if not store.placement and s["xp"] < 30:
             out.append({"kind": "placement", "title": "レベル診断を受ける",
                         "desc": "18 問・5 分ほど。あなたに合うレッスンと教材がわかります"})
+        since = max(store.last_debrief_ts(), time.time() - 24 * 3600)
+        pending = sum(1 for ln in la.transcript_of(navi.recent_messages(160), since) if ln.startswith("learner:"))
+        if pending >= 5:                          # 話したあとのふり返りがいちばん効く
+            out.append({"kind": "debrief", "title": "AI 先生: 会話のふり返り",
+                        "desc": f"最近の会話(あなたの発言 {pending} 回)の直し・言い換え・次の目標"})
         weak = ll.lessons_for_mistakes([m.pattern for m in mistakes])
         if store.placement:
             weak += [w for w in store.placement[-1].get("weak", []) if w not in weak]
@@ -986,11 +1103,14 @@ def mount_learning(app: Any, navi: Any) -> None:
         if scenes:
             sc = scenes[0]
             out.append({"kind": "scene", "id": sc["id"], "title": "ロールプレイ: " + sc["title"], "desc": sc["desc"]})
+        if not local() and not s["today"]["reading"]:
+            out.append({"kind": "reading", "title": "AI 先生: あなた専用の読み物",
+                        "desc": "好きな話題で、少しだけ背伸びした英文を読む・聞く・自分の言葉で言い直す"})
         if not s["today"]["writing"]:
             out.append({"kind": "write", "title": "英作文: 今日あったこと", "desc": "3 文くらいで。ナビが直してくれます"})
         if not s["totals"]["pairs"]:
             out.append({"kind": "pairs", "title": "発音: L と R の聞き分け", "desc": "日本語にない音を耳で区別する練習"})
-        return out[:4]
+        return out[:5]
 
     # --- 最初の画面・カード ---------------------------------------------------
     @app.get("/api/learn/home")
@@ -1281,6 +1401,173 @@ def mount_learning(app: Any, navi: Any) -> None:
             raise HTTPException(502, "ふり返りを作れませんでした。もう一度試してください")
         store.ai_done(scene["id"])
         return {"result": coach_out(r), "goals": goals_of(scene, msgs), "summary": store.summary()}
+
+    # --- AI 先生(Claude を使う。ローカル版はふり返りと弱点ドリルだけ、決まり・用意した問題で)-------------
+    def need_llm(what: str) -> None:
+        if local():
+            raise HTTPException(409, f"ローカル版では{what}は使えません(Claude の版で使えます)")
+
+    def reading_targets() -> List[str]:
+        """読み物に入れてもらう表現: 今日の目標フレーズと、覚えている途中のカード。"""
+        out = [c["back"] for c in store.targets_today()]
+        learning = sorted((c for c in store.cards if c["seen"] and c["interval"] < 21 and c["kind"] in ("phrase", "repeat")
+                           and 2 <= len(norm_words(c["back"])) <= 10), key=lambda c: -c["last"])
+        out += [c["back"] for c in learning if c["back"] not in out]
+        return out[:6]
+
+    @app.post("/api/learn/reading")
+    def learn_make_reading(body: ReadingIn) -> Dict[str, Any]:
+        need_llm("AI の読み物")
+        kind = body.kind if body.kind in la.READING_KINDS else "story"
+        level, targets, topic = user_level(), reading_targets(), _clean(body.topic, 200)
+        try:
+            r = navi.llm.structured(la.reading_system(navi.name, level, kind, body.longer, lang()),
+                                    la.reading_prompt(topic, kind, la.interests_of(navi), targets), ReadingPassage)
+        except Exception as exc:  # noqa: BLE001
+            raise llm_error(exc)
+        out = la.reading_out(r, targets) if r is not None else None
+        if not out:
+            raise HTTPException(502, "読み物を作れませんでした。もう一度試してください")
+        entry = store.add_reading({**out, "kind": kind, "topic": topic, "level": level})
+        return {"reading": entry, "summary": store.summary()}
+
+    @app.get("/api/learn/readings")
+    def learn_readings() -> Dict[str, Any]:
+        keys = ("id", "ts", "title", "kind", "level", "topic", "answers")
+        return {"readings": [{**{k: r.get(k) for k in keys}, "retells": len(r.get("retells", []))}
+                             for r in reversed(store.readings)], "kinds": {k: v[0] for k, v in la.READING_KINDS.items()},
+                "level": user_level(), "local": local()}
+
+    @app.get("/api/learn/readings/{rid}")
+    def learn_reading(rid: str) -> Dict[str, Any]:
+        try:
+            return store.reading(rid)
+        except KeyError:
+            raise HTTPException(404, "reading not found")
+
+    @app.post("/api/learn/readings/{rid}/answers")
+    def learn_reading_answers(rid: str, body: ScoreIn) -> Dict[str, Any]:
+        try:
+            return {"answers": store.reading_answers(rid, body.correct, body.total), "summary": store.summary()}
+        except KeyError:
+            raise HTTPException(404, "reading not found")
+
+    @app.post("/api/learn/readings/{rid}/retell")
+    def learn_retell(rid: str, body: TextIn) -> Dict[str, Any]:
+        need_llm("リテリングの確認")
+        try:
+            r = store.reading(rid)
+        except KeyError:
+            raise HTTPException(404, "reading not found")
+        said = str(body.text or "").strip()
+        if len(said.split()) < 3:
+            raise HTTPException(400, "3 語以上で言い直してください")
+        if len(said) > 2000:
+            raise HTTPException(413, "2000 字までです")
+        try:
+            res = navi.llm.structured(la.retell_system(user_level(), lang()),
+                                      la.retell_prompt(" ".join(r["sentences"]), r.get("key_points", []), said), RetellResult)
+        except Exception as exc:  # noqa: BLE001
+            raise llm_error(exc)
+        if res is None:
+            raise HTTPException(502, "確かめられませんでした。もう一度試してください")
+        entry = store.add_retell(rid, {**la.retell_out(res, r.get("key_points", [])), "text": said})
+        return {"result": entry, "summary": store.summary()}
+
+    @app.post("/api/learn/readings/{rid}/delete")
+    def learn_reading_delete(rid: str, body: Confirm) -> Dict[str, Any]:
+        if not store.delete_reading(rid):
+            raise HTTPException(404, "reading not found")
+        return {"ok": True}
+
+    @app.post("/api/learn/ask")
+    def learn_ask(body: AskIn) -> Dict[str, Any]:
+        need_llm("質問箱")
+        q, ctx = _clean(body.question, 500), _clean(body.context, 800)
+        if len(q) < 2:
+            raise HTTPException(400, "質問を書いてください")
+        try:
+            r = navi.llm.structured(la.ask_system(navi.name, user_level(), lang()), la.ask_prompt(q, ctx), AskAnswer)
+        except Exception as exc:  # noqa: BLE001
+            raise llm_error(exc)
+        out = la.ask_out(r) if r is not None else None
+        if not out or not out["answer"]:
+            raise HTTPException(502, "答えを作れませんでした。もう一度試してください")
+        entry = store.add_ask({"question": q, "context": ctx, **out})
+        return {"entry": entry, "summary": store.summary()}
+
+    @app.get("/api/learn/asks")
+    def learn_asks() -> Dict[str, Any]:
+        return {"asks": list(reversed(store.asks)), "local": local()}
+
+    @app.post("/api/learn/aidrills")
+    def learn_ai_drills(body: AiDrillIn) -> Dict[str, Any]:
+        n = max(4, min(int(body.n), 12))
+        mistakes = navi.memory.recurring_mistakes(8)
+        patterns = [m.pattern for m in mistakes]
+        avoid: List[str] = []
+        if body.focus == "lesson":
+            lesson = ll.lesson_by_id(body.lesson)
+            if not lesson:
+                raise HTTPException(404, "lesson not found")
+            focus = f"{lesson['title']}: {lesson['summary']} " + " ".join(lesson["points"])
+            avoid = [en for en, _ in lesson["examples"]] + [d.get("answer", "") for d in lesson["drills"]
+                                                           if d["type"] != "choice"]
+            title, lessons = lesson["title"], [lesson["id"]]
+        elif body.focus == "topic":
+            focus = _clean(body.text, 200)
+            if not focus:
+                raise HTTPException(400, "テーマを書いてください")
+            title, lessons = focus, []
+        else:
+            wrongs = [f"{m.wrong} -> {m.right} ({m.pattern})" for m in mistakes]
+            for w in store.writings[-5:]:
+                wrongs += [f"{c['original']} -> {c['corrected']}" for c in w.get("corrections", [])[:3]]
+            if not wrongs:
+                raise HTTPException(400, "まだ間違いの記録がありません。ナビと話したり英作文を書いたりすると、ここから問題を作れます")
+            focus = "the learner's own recurring mistakes listed below"
+            title, lessons = "あなたの間違いから", ll.lessons_for_mistakes(patterns)
+        if local():                              # ローカル版: 用意した問題(文法レッスン)から
+            if body.focus == "topic":
+                need_llm("テーマを指定した問題作り")
+            pool = [lq.prepare_drill(d, store.rng) for lid in (lessons or [x["id"] for x in ll.LESSONS[:6]])
+                    for d in ll.lesson_by_id(lid)["drills"]]
+            store.rng.shuffle(pool)
+            return {"title": title + "(用意した問題から)", "questions": pool[:n], "fallback": True}
+        try:
+            r = navi.llm.structured(la.drills_system(user_level(), n, lang()),
+                                    la.drills_prompt(focus, [f"{m.wrong} -> {m.right} ({m.pattern})" for m in mistakes]
+                                                     if body.focus == "mistakes" else [], la.interests_of(navi), avoid),
+                                    DrillSet)
+        except Exception as exc:  # noqa: BLE001
+            raise llm_error(exc)
+        qs = la.drills_out(r, n, store.rng) if r is not None else []
+        if len(qs) < 3:
+            raise HTTPException(502, "問題を作れませんでした。もう一度試してください")
+        got = _clean(getattr(r, "title", ""), 80)
+        return {"title": got or title, "questions": qs, "fallback": False}
+
+    @app.post("/api/learn/debrief")
+    def learn_debrief(body: Confirm) -> Dict[str, Any]:
+        since = max(store.last_debrief_ts(), time.time() - 24 * 3600)
+        lines = la.transcript_of(navi.recent_messages(160), since)
+        turns = sum(1 for ln in lines if ln.startswith("learner:"))
+        if turns < 3:
+            raise HTTPException(400, "ふり返るには、ナビともう少し話してください(前回のふり返りのあと、英語で 3 回以上)")
+        try:
+            r = navi.llm.structured(la.debrief_system(navi.name, user_level(), lang()), "\n".join(lines), DebriefResult)
+        except Exception as exc:  # noqa: BLE001
+            raise llm_error(exc)
+        if r is None:
+            raise HTTPException(502, "ふり返りを作れませんでした。もう一度試してください")
+        entry = store.add_debrief({**la.debrief_out(r), "turns": turns, "local": local()})
+        return {"entry": entry, "summary": store.summary()}
+
+    @app.get("/api/learn/debriefs")
+    def learn_debriefs() -> Dict[str, Any]:
+        since = max(store.last_debrief_ts(), time.time() - 24 * 3600)
+        pending = sum(1 for ln in la.transcript_of(navi.recent_messages(160), since) if ln.startswith("learner:"))
+        return {"debriefs": list(reversed(store.debriefs)), "pending": pending, "local": local()}
 
     # --- 設定 ----------------------------------------------------------------
     @app.post("/api/learn/settings")

@@ -14,7 +14,7 @@ const store = {
 
 const DEFAULT_LOCAL = "http://127.0.0.1:8765";
 // この画面が必要とするサーバの API の版(talk/server.py の API_VERSION と同じ値)
-const API_VERSION = 9;
+const API_VERSION = 10;
 const RESTART_HELP = "サーバのプログラムが古いままです。サーバを動かしているターミナルで Ctrl+C を押して止め、"
   + "もう一度 python talk_main.py(いつもの起動のしかた)で起動してから、この画面を再読み込みしてください。";
 const isHosted = () => location.protocol === "file:" || /\.github\.io$/.test(location.hostname);

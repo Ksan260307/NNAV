@@ -784,3 +784,36 @@ a.chip-btn { display: inline-block; text-decoration: none; }
   .xp-goal > :last-child { grid-column: 1 / -1; }
   .say-word strong { font-size: 28px; }
 }
+
+/* ---- 学習画面: AI 先生 ---- */
+.passage { display: flex; flex-direction: column; gap: 6px; padding: 14px 16px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line); font-size: 17px; line-height: 1.75; }
+.passage.blurred .sent { filter: blur(5px); }
+.passage.blurred .sent:hover { filter: none; }
+.sent-wrap { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.sent { cursor: pointer; border-radius: 6px; padding: 0 2px; transition: background .2s; }
+.sent:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.sent.playing { background: color-mix(in srgb, var(--accent) 20%, transparent); }
+.sent-wrap .tr { flex-basis: 100%; font-size: 13px; color: var(--muted); line-height: 1.5; }
+.sent-card { font-size: 11px; padding: 0 6px; opacity: .6; }
+.sent-wrap:hover .sent-card { opacity: 1; }
+mark.target-hl { background: none; color: inherit; text-decoration: underline 2px var(--accent-2); text-underline-offset: 3px; }
+.glossary { margin: 8px 0; font-size: 14px; }
+.glossary summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.gloss-list, .asks { list-style: none; padding: 0; margin: 6px 0 0; display: flex; flex-direction: column; gap: 6px; }
+.gloss-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.points-check { list-style: none; padding: 0; margin: 4px 0; font-size: 14px; display: flex; flex-direction: column; gap: 2px; }
+.points-check .ok { color: var(--good); }
+.points-check .ng { color: var(--muted); }
+#rtText { width: 100%; margin: 6px 0; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text); font: inherit; font-size: 15px; resize: vertical; }
+.ask-item { padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); }
+.ask-q { font-weight: 600; margin-bottom: 6px; overflow-wrap: anywhere; }
+.ask-text { white-space: pre-wrap; line-height: 1.7; font-size: 14px; }
+.ask-a h4 { margin: 10px 0 2px; font-size: 13px; color: var(--muted); }
+.ex-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.ask-card { margin-top: 6px; }
+#akInput { flex: 1 1 260px; min-width: 0; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text); font: inherit; }
+
+/* 会話画面: 📖 調べる */
+.ask-note { margin-top: 6px; padding: 8px 12px; border-radius: 12px; font-size: 13px; background: var(--surface-2); border: 1px solid var(--line); max-width: 100%; display: flex; flex-direction: column; gap: 4px; }
+.ask-ex { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; }
+.ask-ex strong { font-size: 14px; }

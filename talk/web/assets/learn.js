@@ -26,9 +26,11 @@ const L = {
 
 const KIND_LABEL = { fix: "あなたの間違いを直して言う", phrase: "日本語を英語で言う", repeat: "聞いて、まねして言う" };
 const SOURCE_LABEL = { mistake: "あなたの間違い", taught: "ナビが教えた", saved: "保存した", chat: "会話から",
-  scenario: "ロールプレイ", deck: "教材", writing: "英作文", lesson: "文法・クイズ" };
+  scenario: "ロールプレイ", deck: "教材", writing: "英作文", lesson: "文法・クイズ", reading: "読み物", ask: "質問箱",
+  review: "会話のふり返り" };
 const GRADE_LABEL = { again: "もう一度", hard: "難しい", good: "できた", easy: "かんたん" };
-const TABS = ["today", "placement", "review", "lessons", "quiz", "speak", "dictation", "write", "scenes", "cards", "progress"];
+const TABS = ["today", "ai", "placement", "review", "lessons", "quiz", "speak", "dictation", "write", "scenes", "cards",
+  "progress"];
 const LEVELS = ["A1", "A2", "B1"];
 
 // ---------------------------------------------------------------------------
@@ -62,6 +64,7 @@ function showTab(name) {
   if (name === "quiz") openQuizTab();
   if (name === "write") openWriteTab();
   if (name === "placement") startPlacement();
+  if (name === "ai") openAiTab();               // learn-ai.js
 }
 for (const b of document.querySelectorAll("#tabs [role=tab]")) b.addEventListener("click", () => showTab(b.dataset.tab));
 
@@ -346,6 +349,8 @@ function doRec(r) {
   else if (r.kind === "scene") { showTab("scenes"); startScene(r.id); }
   else if (r.kind === "write") showTab("write");
   else if (r.kind === "pairs") { showTab("speak"); setSpeakMode("listen", "lr"); }
+  else if (r.kind === "reading") { showTab("ai"); setAiMode("read"); }
+  else if (r.kind === "debrief") { showTab("ai"); setAiMode("debrief"); }
 }
 
 function renderTargets() {
