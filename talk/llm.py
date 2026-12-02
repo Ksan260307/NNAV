@@ -13,7 +13,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, Iterator, List, Literal, Optional
+from typing import Any, Dict, Iterator, List, Literal, Optional, Type, TypeVar
 
 from pydantic import BaseModel, Field
 
@@ -155,6 +155,90 @@ class CoachResult(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# AI 先生(学習画面): 読み物・リテリング・弱点ドリル・質問箱・会話のふり返り
+# 説明の言語は指示(system)で決める(既定は日本語)
+# ---------------------------------------------------------------------------
+class Gloss(BaseModel):
+    word: str = Field(description="a word or phrase exactly as it appears in the passage")
+    meaning: str = Field(description="its meaning in this context, short, in the explanation language")
+
+
+class ReadingQuestion(BaseModel):
+    question: str = Field(description="a comprehension question in simple English")
+    options: List[str] = Field(description="3 or 4 short answer options in English, only one correct")
+    answer: int = Field(description="0-based index of the correct option")
+    explanation: str = Field(description="why, in one short sentence in the explanation language")
+
+
+class ReadingPassage(BaseModel):
+    title: str = Field(description="a short English title")
+    sentences: List[str] = Field(description="the passage, one sentence per item, in order")
+    translations: List[str] = Field(description="a natural translation of each sentence into the explanation "
+                                                "language, same order and the same number of items as sentences")
+    glossary: List[Gloss] = Field(description="5-8 words or phrases from the passage that may be new for the learner")
+    questions: List[ReadingQuestion] = Field(description="3 comprehension questions about the passage")
+    key_points: List[str] = Field(description="3-5 short English points that a good retelling should mention")
+    used_targets: List[str] = Field(description="the target expressions you actually used, copied exactly as given")
+
+
+class RetellResult(BaseModel):
+    covered: List[str] = Field(description="key points the learner's retelling mentioned, copied from the key points")
+    missed: List[str] = Field(description="key points the retelling did not mention, copied from the key points")
+    corrections: List[CoachFix] = Field(description="real mistakes in the retelling (at most 6)")
+    model: str = Field(description="a model retelling in 3-5 simple sentences at the learner's level")
+    comment: str = Field(description="1-2 short, encouraging sentences of feedback in the explanation language")
+
+
+class DrillItem(BaseModel):
+    type: Literal["choice", "fix", "speak", "order"] = Field(description="the kind of practice item")
+    ja: str = Field(description="translation of the target sentence in the explanation language")
+    question: str = Field(description="choice: the sentence with exactly one blank written as ___ ; fix: the "
+                                      "sentence with exactly one typical learner mistake; speak and order: empty")
+    options: List[str] = Field(description="choice: 3 options, exactly one correct; other types: empty")
+    answer: str = Field(description="choice: the correct option copied exactly; fix: the corrected sentence; "
+                                    "speak and order: the correct English sentence (order: 4-12 words)")
+    alts: List[str] = Field(description="other correct ways to say it, for speak and fix (0-2)")
+    explanation: str = Field(description="the rule or reason, one short sentence in the explanation language")
+
+
+class DrillSet(BaseModel):
+    title: str = Field(description="what these items practice, short, in the explanation language")
+    items: List[DrillItem] = Field(description="the practice items")
+
+
+class AskExample(BaseModel):
+    en: str = Field(description="an English example sentence or expression")
+    ja: str = Field(description="its meaning in the explanation language")
+
+
+class AskAnswer(BaseModel):
+    answer: str = Field(description="a clear, friendly answer in the explanation language, 2-6 short sentences, "
+                                    "keeping English words in English")
+    examples: List[AskExample] = Field(description="2-4 natural example sentences that illustrate the answer")
+    phrases: List[AskExample] = Field(description="0-3 expressions from the answer worth memorizing")
+    followups: List[str] = Field(description="2-3 short follow-up questions the learner might ask next, in the "
+                                             "explanation language")
+
+
+class DebriefResult(BaseModel):
+    summary: str = Field(description="1-2 sentences in the explanation language about what you talked about")
+    strengths: List[str] = Field(description="2-3 specific things the learner did well, in the explanation language")
+    corrections: List[CoachFix] = Field(description="the most important mistakes in the learner's lines (at most 5)")
+    upgrades: List[CoachTip] = Field(description="up to 5 of the learner's own sentences that were understandable "
+                                                 "but simple or unnatural, rewritten the way a fluent speaker would "
+                                                 "say them")
+    useful: List[AskExample] = Field(description="up to 5 expressions that would have been useful for the topics "
+                                                 "they talked about")
+    next_goal: str = Field(description="one concrete, small goal for the next conversation, in the explanation "
+                                       "language")
+    level: Literal["unknown", "A1", "A2", "B1", "B2", "C1", "C2"] = Field(
+        description="CEFR estimate of the learner from these lines")
+
+
+T = TypeVar("T", bound=BaseModel)
+
+
+# ---------------------------------------------------------------------------
 class LLM:
     """Anthropic SDK の薄いラッパ。テストでは同じ形のフェイクに差し替える。"""
 
@@ -224,6 +308,20 @@ class LLM:
             system=system,
             messages=[{"role": "user", "content": text}],
             output_format=CoachResult,
+            output_config={"effort": self.cfg.reflect_effort},
+        )
+        if resp.stop_reason in ("refusal", "max_tokens"):
+            return None
+        return resp.parsed_output
+
+    def structured(self, system: str, text: str, schema: Type[T]) -> Optional[T]:
+        """決まった形(schema)で答えてもらう(学習画面の AI 先生)。"""
+        resp = self.client.messages.parse(
+            model=self.cfg.model,
+            max_tokens=self.cfg.reflect_max_tokens,
+            system=system,
+            messages=[{"role": "user", "content": text}],
+            output_format=schema,
             output_config={"effort": self.cfg.reflect_effort},
         )
         if resp.stop_reason in ("refusal", "max_tokens"):

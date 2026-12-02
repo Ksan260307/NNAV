@@ -221,17 +221,18 @@ function drillResult(box, run, opts = {}) {
   const pct = Math.round((100 * run.correct) / Math.max(1, run.total));
   box.appendChild(el("div", "score big " + (pct >= 80 ? "good" : pct >= 50 ? "mid" : "low"), `${run.correct} / ${run.total} 正解(${pct}%)`));
   if (opts.note) box.appendChild(el("p", "small", opts.note));
-  const cardable = run.wrong.filter((q) => !q.pair && (q.full || q.answer));
+  const cardable = run.wrong.filter((q) => !q.pair && !q.nocard && (q.full || q.answer));
   if (run.wrong.length) {
     box.appendChild(el("h4", "", "間違えた問題"));
     const ul = el("ul", "wrong-list");
     for (const q of run.wrong) {
       const en = q.full || q.answer || "";
       const li = el("li");
+      if (q.nocard && q.prompt) li.appendChild(el("span", "small", q.prompt + " → "));
       li.append(el("strong", "en", q.pair ? `${en}(${q.meanings[q.answer]})` : en), playBtn(en));
       const ja = jaOf(q);
-      if (ja && !q.pair) li.append(el("span", "muted small", " " + ja));
-      if (!q.pair) li.appendChild(btn("カードに", "act", () => addCard(cardPayload(q))));
+      if (ja && !q.pair && !q.nocard) li.append(el("span", "muted small", " " + ja));
+      if (!q.pair && !q.nocard) li.appendChild(btn("カードに", "act", () => addCard(cardPayload(q))));
       ul.appendChild(li);
     }
     box.appendChild(ul);
@@ -249,6 +250,7 @@ function drillResult(box, run, opts = {}) {
   }
   const row = el("div", "row-chips");
   if (opts.again) row.appendChild(btn("もう一度", "chip-btn primary-chip", opts.again));
+  for (const b of opts.extra || []) row.appendChild(b);
   if (opts.back) row.appendChild(btn(opts.backLabel || "戻る", "chip-btn", opts.back));
   box.appendChild(row);
   box.scrollIntoView({ block: "nearest" });
@@ -348,6 +350,9 @@ async function openLesson(id) {
       drillResult($("lsDrill"), run, {
         note: run.correct / run.total >= 0.8 ? "クリア!(8 割以上)会話でも使ってみましょう。" : "8 割以上でクリアです。もう一度やってみましょう。",
         again: () => openLesson(id), back: closeLesson, backLabel: "レッスンの一覧へ",
+        extra: L.home && !L.home.local ? [btn("🤖 AI で新しい問題を作る", "chip-btn", () => {
+          showTab("ai"); setAiMode("drill"); startAiDrill({ focus: "lesson", lesson: id });
+        }, "このレッスンの内容で、毎回ちがう問題を作ります")] : [],
       });
     },
   });
