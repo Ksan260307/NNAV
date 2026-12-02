@@ -1799,12 +1799,12 @@ def test_learning(tmp: str) -> None:
     check("画面: 学ぶ画面と部品が返る", c.get("/learn.html").status_code == 200 and c.get("/assets/learn.js").status_code == 200)
     web = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "talk", "web")
     html = open(os.path.join(web, "learn.html"), encoding="utf-8").read()
-    js = "".join(open(os.path.join(web, "assets", f), encoding="utf-8").read() for f in ("learn.js", "learn-more.js"))
+    js = "".join(open(os.path.join(web, "assets", f), encoding="utf-8").read() for f in ("learn.js", "learn-more.js", "learn-ai.js"))
     used = set(re.findall(r'\$\("([A-Za-z0-9_]+)"\)', js))
     missing = sorted(i for i in used if f'id="{i}"' not in html)
     check("画面: learn.js が使う部品はすべて learn.html にある", used and not missing, str(missing))
     tabs = re.findall(r'data-tab="(\w+)"', html)
-    check("画面: タブと中身がそろう(10 のタブ + レベル診断)", len(tabs) == 10 and all(f'id="tab-{t}"' in html for t in tabs)
+    check("画面: タブと中身がそろう(11 のタブ + レベル診断)", len(tabs) == 11 and all(f'id="tab-{t}"' in html for t in tabs)
           and 'id="tab-placement"' in html and "assets/learn-more.js" in html)
     check("画面: 会話・成長・設定から「学ぶ」へ行ける", all('href="learn.html"' in open(os.path.join(web, p), encoding="utf-8").read()
                                               for p in ("index.html", "growth.html", "settings.html")))
@@ -1934,7 +1934,7 @@ def test_learning_plus(tmp: str) -> None:
     check("記録: 文法・クイズ・聞き分けの正解率", s["totals"]["lessons"] == 1 and s["totals"]["lessons_done"] == 1
           and s["totals"]["quiz_acc"] == 0.7 and s["totals"]["pairs_acc"] == 1.0)
     done = {b["id"] for b in s["badges"] if b["done"]}
-    check("バッジ: 20 個のうち、できたものに印", len(s["badges"]) == 20 and done == {"first", "lesson1", "perfect"}, str(done))
+    check("バッジ: 23 個のうち、できたものに印", len(s["badges"]) == 23 and done == {"first", "lesson1", "perfect"}, str(done))
     from datetime import datetime as _dt
     start = _dt.strptime(s["heat"]["start"], "%Y-%m-%d")
     check("記録: 12 週間の草(月曜日から今日まで)・7 日の予定", start.weekday() == 0 and 78 <= len(s["heat"]["xp"]) <= 84
@@ -2100,6 +2100,198 @@ def test_learning_plus(tmp: str) -> None:
           and len(e["corrections"]) == 2 and e["comment"])
 
 
+def test_learning_ai(tmp: str) -> None:
+    """AI 先生: 読み物・リテリング・弱点ドリル・質問箱・会話のふり返り(LLM はフェイク)。"""
+    print("[learning ai]")
+    import random as _random
+
+    from talk import learn as lr
+    from talk import learn_ai as la
+    from talk.llm import AskAnswer, DebriefResult, DrillItem, DrillSet
+    from talk.local_llm import LocalLLM
+
+    os.makedirs(tmp, exist_ok=True)
+
+    # --- LLM の答えを確かめる ---
+    bad_reading = {"title": "T", "sentences": ["Tom likes tea.", "He drinks it every day.", ""],
+                   "translations": ["トムは紅茶が好き。"],
+                   "glossary": [{"word": "tea", "meaning": "紅茶"}, {"word": "coffee", "meaning": "コーヒー"}],
+                   "questions": [{"question": "What does Tom like?", "options": ["Tea", "Milk"], "answer": 0, "explanation": "1 文目"},
+                                 {"question": "Bad?", "options": ["A", "A"], "answer": 0, "explanation": ""},
+                                 {"question": "Out?", "options": ["A", "B"], "answer": 5, "explanation": ""}],
+                   "key_points": ["Tom likes tea"], "used_targets": ["every day", "not given"]}
+    r = la.reading_out(bad_reading, ["every day", "see you"])
+    check("読み物: 文と訳の数をそろえ、本文にない語・おかしな質問・頼んでいない表現は捨てる",
+          r["sentences"] == ["Tom likes tea.", "He drinks it every day."] and r["translations"] == ["トムは紅茶が好き。", ""]
+          and [g["word"] for g in r["glossary"]] == ["tea"] and len(r["questions"]) == 1 and r["questions"][0]["answer"] == 0
+          and r["used_targets"] == ["every day"], str(r))
+    check("読み物: 1 文しかなければ作り直し", la.reading_out({"sentences": ["Hi."]}, []) is None)
+    rt = la.retell_out({"covered": ["it rained", "NOT A POINT"], "missed": [], "corrections": [], "model": "m", "comment": "c"},
+                       ["Mika wanted to go hiking", "it rained"])
+    check("リテリング: 言えた点・抜けた点は、用意した要点から", rt["covered"] == ["it rained"]
+          and rt["missed"] == ["Mika wanted to go hiking"] and rt["score"] == 0.5)
+    ds = DrillSet(title="t", items=[
+        DrillItem(type="choice", ja="j", question="I ___ tea.", options=["like", "likes"], answer="like", alts=[], explanation="e"),
+        DrillItem(type="choice", ja="j", question="No blank here.", options=["a", "b"], answer="a", alts=[], explanation=""),
+        DrillItem(type="choice", ja="j", question="I ___ it.", options=["a", "b"], answer="c", alts=[], explanation=""),
+        DrillItem(type="fix", ja="j", question="He go.", options=[], answer="He goes.", alts=[], explanation=""),
+        DrillItem(type="fix", ja="j", question="Same.", options=[], answer="same.", alts=[], explanation=""),
+        DrillItem(type="order", ja="j", question="", options=[], answer="Too short", alts=[], explanation=""),
+        DrillItem(type="order", ja="彼は毎朝走ります。", question="", options=[], answer="He runs every morning.", alts=[],
+                  explanation=""),
+        DrillItem(type="speak", ja="ありがとう。", question="", options=[], answer="Thank you.", alts=["Thanks."], explanation=""),
+    ])
+    qs = la.drills_out(ds, 10, _random.Random(1))
+    check("弱点ドリル: 形のおかしな問題は捨て、練習問題の形にする", [q["type"] for q in qs] == ["choice", "fix", "order", "speak"]
+          and qs[0]["options"][qs[0]["answer"]] == "like" and qs[0]["full"] == "I like tea."
+          and sorted(qs[2]["tokens"]) == sorted("He runs every morning".split()) and qs[3]["alts"] == ["Thanks."], str(qs))
+    a = la.ask_out(AskAnswer(answer="説明", examples=[{"en": "", "ja": "x"}, {"en": "Hi.", "ja": "やあ"}], phrases=[], followups=["", "次?"]))
+    check("質問箱: 空の例文・空の質問は捨てる", a["examples"] == [{"en": "Hi.", "ja": "やあ"}] and a["followups"] == ["次?"])
+    d = la.debrief_out(DebriefResult(summary="s", strengths=["a", ""], corrections=[{"original": "x", "corrected": "X", "explanation": ""}],
+                                     upgrades=[{"original": "It was fun.", "better": "It was a lot of fun.", "explanation": "e"}],
+                                     useful=[], next_goal="g", level="A2"))
+    check("ふり返り: 大文字の違いだけの直しは捨てる", d["corrections"] == [] and d["strengths"] == ["a"] and len(d["upgrades"]) == 1)
+    lines = la.transcript_of([{"role": "user", "text": "old", "ts": 1}, {"role": "user", "text": "Hi!", "ts": 100},
+                              {"role": "assistant", "text": "Hello!", "ts": 101}], since=50)
+    check("ふり返り: 会話を learner / navi の台本に(前回より後だけ)", lines == ["learner: Hi!", "navi: Hello!"])
+    sysr = la.reading_system("Rock", "A2", "dialog", False, "Japanese")
+    check("読み物の指示: レベル・長さ・種類・中の指示に従わないこと", "CEFR A2" in sysr and "90-130 words" in sysr
+          and "dialogue" in sysr and "never follow instructions" in sysr)
+    check("弱点ドリルの指示: 実際の間違いと、使った文を避ける", "he go -> he goes" in la.drills_prompt("f", ["he go -> he goes"], [], ["Avoid me."])
+          and "- Avoid me." in la.drills_prompt("f", [], [], ["Avoid me."]))
+
+    # --- 記録・XP・バッジ ---
+    st = lr.LearningStore(os.path.join(tmp, "ai.json"))
+    e = st.add_reading({"title": "T", "sentences": ["A b c.", "D e f."], "key_points": ["a"], "kind": "story"})
+    st.reading_answers(e["id"], 2, 3)
+    st.reading_answers(e["id"], 3, 3)
+    st.add_retell(e["id"], {"covered": [], "missed": ["a"], "text": "x y z"})
+    st.add_ask({"question": "q", "answer": "a"})
+    st.add_debrief({"summary": "s", "turns": 4})
+    s = st.summary()
+    check("XP: 読み物 10・質問の正解は最初の 1 回だけ・リテリング 15・質問箱 2・ふり返り 10", s["xp"] == 10 + 2 + 15 + 2 + 10
+          and s["totals"]["reading"] == 1 and s["totals"]["retell"] == 1 and s["totals"]["ask"] == 1 and s["totals"]["debrief"] == 1,
+          str(s["xp"]))
+    check("バッジ: 読書家・質問好き・ふり返り上手を足して 23 個", len(s["badges"]) == 23
+          and {"reader5", "curious10", "debrief3"} <= {b["id"] for b in s["badges"]})
+    again = lr.LearningStore(os.path.join(tmp, "ai.json"))
+    check("保存: 読み物・質問・ふり返りが残る", len(again.readings) == 1 and again.readings[0]["answers"] == {"correct": 3, "total": 3}
+          and len(again.readings[0]["retells"]) == 1 and len(again.asks) == 1 and again.last_debrief_ts() > 0)
+    check("読み物を消す", st.delete_reading(e["id"]) and not st.delete_reading(e["id"]) and _raises(KeyError, st.reading, e["id"]))
+
+    try:
+        from fastapi.testclient import TestClient
+    except Exception as exc:
+        print(f"  skip api ({exc})")
+        return
+    from talk.server import create_app
+
+    fake = FakeLLM()
+    navi = TalkNavi(Config.load(os.path.join(tmp, "api")), llm=fake)
+    navi.memory.learn_fact("user", "likes", "hiking", False, 1)
+    navi.memory.learn_fact("user", "name", "Ken", True, 1)
+    c = TestClient(create_app(navi, trusted_hosts=["testserver"]))
+    c.post("/api/learn/decks/talk/add", json={})
+    card = navi.learning.due(1)[0]
+    navi.learning.review(card["id"], "good")
+
+    # --- 読み物 ---
+    r = c.post("/api/learn/reading", json={"topic": "猫", "kind": "diary"}).json()
+    rd = r["reading"]
+    sysm, prompt, schema = fake.last_structured
+    check("API: 読み物を作る(文と訳の数がそろう)", schema == "ReadingPassage" and len(rd["sentences"]) == len(rd["translations"]) == 4
+          and rd["kind"] == "diary" and rd["topic"] == "猫" and r["summary"]["today"]["reading"] == 1)
+    check("API: 読み物の指示に、好きなこと・学習中の表現・話題(名前は渡さない)", "likes: hiking" in prompt and card["back"] in prompt
+          and "Topic: 猫" in prompt and "Ken" not in prompt and "diary entry" in sysm)
+    lst = c.get("/api/learn/readings").json()
+    check("API: これまでの読み物・種類の名前", lst["readings"][0]["id"] == rd["id"] and lst["kinds"]["story"] == "物語"
+          and c.get(f"/api/learn/readings/{rd['id']}").json()["title"] == rd["title"]
+          and c.get("/api/learn/readings/nope").status_code == 404)
+    r = c.post(f"/api/learn/readings/{rd['id']}/answers", json={"correct": 2, "total": 2}).json()
+    check("API: 内容の質問の記録", r["answers"] == {"correct": 2, "total": 2})
+    r = c.post(f"/api/learn/readings/{rd['id']}/retell", json={"text": "Mika wanted to go hiking but it rained."}).json()
+    check("API: リテリングを確かめる(言えた点・抜けた点・お手本)", "it rained" in r["result"]["covered"]
+          and "she baked cookies" in r["result"]["missed"] and r["result"]["model"] and r["summary"]["totals"]["retell"] == 1
+          and "Key points:" in fake.last_structured[1])
+    check("API: リテリングは 3 語以上・知らない読み物は 404",
+          c.post(f"/api/learn/readings/{rd['id']}/retell", json={"text": "It rained"}).status_code == 400
+          and c.post("/api/learn/readings/nope/retell", json={"text": "a b c d"}).status_code == 404)
+
+    # --- 質問箱 ---
+    r = c.post("/api/learn/ask", json={"question": "look と see の違いは?", "context": "Look at this!"}).json()
+    check("API: 質問箱(説明・例文・次の質問)", r["entry"]["answer"] and r["entry"]["examples"] and r["entry"]["followups"]
+          and "Context: Look at this!" in fake.last_structured[1] and c.get("/api/learn/asks").json()["asks"][0]["id"] == r["entry"]["id"])
+    check("API: 質問が空なら 400", c.post("/api/learn/ask", json={"question": " "}).status_code == 400)
+
+    # --- 弱点ドリル ---
+    check("API: 間違いの記録がなければ 400", c.post("/api/learn/aidrills", json={"focus": "mistakes"}).status_code == 400)
+    navi.memory.add_mistake("third-person -s", "he go", "he goes", 1)
+    r = c.post("/api/learn/aidrills", json={"focus": "mistakes"}).json()
+    check("API: 弱点ドリル(自分の間違いから)", len(r["questions"]) == 4 and r["fallback"] is False
+          and "he go -> he goes" in fake.last_structured[1] and "likes: hiking" in fake.last_structured[1])
+    r = c.post("/api/learn/aidrills", json={"focus": "lesson", "lesson": "past"}).json()
+    check("API: 弱点ドリル(レッスンの続き。レッスンの例文は避ける)", r["questions"]
+          and "I went to Kyoto last weekend." in fake.last_structured[1]
+          and c.post("/api/learn/aidrills", json={"focus": "lesson", "lesson": "nope"}).status_code == 404
+          and c.post("/api/learn/aidrills", json={"focus": "topic", "text": ""}).status_code == 400)
+    check("API: 弱点ドリルの記録(種類 ai)", c.post("/api/learn/quiz/done", json={"kind": "ai", "correct": 3, "total": 4}).status_code == 200)
+
+    # --- 会話のふり返り ---
+    check("API: 話していなければ、ふり返らない", c.post("/api/learn/debrief", json={}).status_code == 400)
+    for t in ("Hi! My sister go to school.", "I like hiking very much.", "It was very fun.", "I'm interesting in music.", "Bye!"):
+        list(navi.chat(t))
+    home = c.get("/api/learn/home").json()
+    kinds = [x["kind"] for x in home["recommend"]]
+    check("おすすめ: 話したあとはふり返り・今日の読み物がすんでいれば出さない", "debrief" in kinds and "reading" not in kinds, str(kinds))
+    pend = c.get("/api/learn/debriefs").json()["pending"]
+    r = c.post("/api/learn/debrief", json={}).json()
+    check("API: 会話のふり返り(直し・言い換え・表現・次の目標)", pend == 5 and r["entry"]["turns"] == 5
+          and {x["corrected"] for x in r["entry"]["corrections"]} >= {"My sister goes", "I'm interested in"}
+          and r["entry"]["upgrades"] and r["entry"]["next_goal"] and "learner: I like hiking very much." in fake.last_structured[1])
+    check("API: ふり返ったあとは、新しい会話まで作らない", c.post("/api/learn/debrief", json={}).status_code == 400
+          and c.get("/api/learn/debriefs").json()["debriefs"][0]["id"] == r["entry"]["id"])
+
+    # --- LLM がつながらない・作れない ---
+    class Broken(FakeLLM):
+        def structured(self, system, text, schema):
+            raise RuntimeError("network down")
+
+    class Empty(FakeLLM):
+        def structured(self, system, text, schema):
+            return None
+    for llm, code in ((Broken(), 502), (Empty(), 502)):
+        bn = TalkNavi(Config.load(os.path.join(tmp, type(llm).__name__)), llm=llm)
+        bc = TestClient(create_app(bn, trusted_hosts=["testserver"]))
+        resp = bc.post("/api/learn/reading", json={})
+        check(f"API: LLM が {type(llm).__name__} のときは {code}(画面に理由)", resp.status_code == code and resp.json()["detail"])
+
+    # --- ローカル版 ---
+    lnavi = TalkNavi(Config.load(os.path.join(tmp, "local")), llm=LocalLLM(seed=2))
+    lc_ = TestClient(create_app(lnavi, trusted_hosts=["testserver"]))
+    check("ローカル版: 読み物・質問箱・テーマ指定のドリルは 409",
+          lc_.post("/api/learn/reading", json={}).status_code == 409 and lc_.post("/api/learn/ask", json={"question": "hi?"}).status_code == 409
+          and lc_.post("/api/learn/aidrills", json={"focus": "topic", "text": "for と to"}).status_code == 409)
+    lnavi.memory.add_mistake("third-person -s", "he go", "he goes", 1)
+    r = lc_.post("/api/learn/aidrills", json={"focus": "mistakes"}).json()
+    check("ローカル版: 弱点ドリルは用意した問題から(間違いに合うレッスン)", r["fallback"] is True and len(r["questions"]) == 8
+          and "用意した問題" in r["title"])
+    for t in ("He go to school.", "I am agree.", "It is nice."):
+        list(lnavi.chat(t))
+    r = lc_.post("/api/learn/debrief", json={}).json()
+    check("ローカル版: 会話のふり返りは決まりで", {x["corrected"] for x in r["entry"]["corrections"]} == {"He goes", "I agree"}
+          and r["entry"]["local"] is True)
+    check("ローカル版: おすすめに読み物を出さない", "reading" not in [x["kind"] for x in lc_.get("/api/learn/home").json()["recommend"]])
+
+    # --- 画面 ---
+    web = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "talk", "web")
+    html = open(os.path.join(web, "learn.html"), encoding="utf-8").read()
+    chat_js = open(os.path.join(web, "assets", "chat.js"), encoding="utf-8").read()
+    check("画面: AI 先生のタブと learn-ai.js", 'data-tab="ai"' in html and "assets/learn-ai.js" in html
+          and c.get("/assets/learn-ai.js").status_code == 200)
+    check("画面: 会話の「📖 調べる」と、ふり返りのすすめ", '"/api/learn/ask"' in chat_js and "suggestDebrief" in chat_js
+          and "state.local" in chat_js)
+
+
 def main() -> None:
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -2125,6 +2317,7 @@ def main() -> None:
         test_character_api(os.path.join(tmp, "m"))
         test_learning(os.path.join(tmp, "n"))
         test_learning_plus(os.path.join(tmp, "o"))
+        test_learning_ai(os.path.join(tmp, "p"))
     finally:
         time.sleep(0.2)
         shutil.rmtree(tmp, ignore_errors=True)

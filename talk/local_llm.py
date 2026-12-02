@@ -21,7 +21,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from . import grammar
 from . import learn_content as lc
-from .llm import CoachFix, CoachResult, Correction, FactItem, NaviStimulus, Reflection, SleepResult
+from .llm import CoachFix, CoachResult, Correction, DebriefResult, FactItem, NaviStimulus, Reflection, SleepResult
 
 # 話題: (名前, [(質問, やさしい言い方)])
 TOPICS: List[Tuple[str, List[Tuple[str, str]]]] = [
@@ -405,6 +405,24 @@ class LocalLLM:
                            corrections=[CoachFix(original=c["original"], corrected=c["corrected"],
                                                  explanation=c["explanation"]) for c in found],
                            better=[], good_points=good[:2], comment=comment, level="unknown")
+
+    def structured(self, system: str, text: str, schema: Any) -> Any:
+        """ローカル版で作れるのは会話のふり返りだけ(決まりで見つかる間違いと、話した量)。"""
+        if schema is not DebriefResult:
+            return None
+        lines = [ln.split(":", 1)[1].strip() for ln in text.splitlines() if ln.lower().startswith("learner:")]
+        found = grammar.check(" ".join(lines), limit=5)
+        words = sum(len(ln.split()) for ln in lines)
+        strengths = [f"{len(lines)} 回、英語で話しました(合わせて {words} 語)。"] if lines else []
+        if lines and words / max(1, len(lines)) >= 6:
+            strengths.append("1 回の発言が長めで、よく話せています。")
+        return DebriefResult(summary="(ローカル版のふり返りです。決まりで見つかる間違いだけを確かめています)",
+                             strengths=strengths,
+                             corrections=[CoachFix(original=c["original"], corrected=c["corrected"],
+                                                   explanation=c["explanation"]) for c in found],
+                             upgrades=[], useful=[],
+                             next_goal="次は、答えのあとに 1 文つけ足して話してみましょう。" if lines else "",
+                             level="unknown")
 
     # --- 睡眠・翻訳 ---------------------------------------------------------
     def sleep(self, system: str, material: str) -> Optional[SleepResult]:

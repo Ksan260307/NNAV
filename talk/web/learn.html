@@ -17,6 +17,7 @@
 
   <nav class="tabs" id="tabs" role="tablist" aria-label="学ぶ">
     <button type="button" role="tab" data-tab="today" aria-selected="true">今日</button>
+    <button type="button" role="tab" data-tab="ai">AI 先生</button>
     <button type="button" role="tab" data-tab="review">復習</button>
     <button type="button" role="tab" data-tab="lessons">文法</button>
     <button type="button" role="tab" data-tab="quiz">クイズ</button>
@@ -64,6 +65,95 @@
           <li><strong>ロールプレイ</strong>は台本の 24 場面と、AI と自由に話す場面。🎯 のフレーズは、ナビとの会話で使ってみましょう。</li>
         </ol>
       </details>
+    </section>
+
+    <!-- AI 先生(Claude があなた専用の教材と直しを作る) -->
+    <section class="card tab" id="tab-ai" role="tabpanel" hidden>
+      <h2>AI 先生 <span class="muted small">ナビ(Claude)が、あなた専用の教材と直しを作ります</span></h2>
+      <p class="muted small" id="aiLocal" hidden>ローカル版では「会話のふり返り」(決まりで見つかる間違いだけ)と「弱点ドリル」(用意した問題から)が使えます。読み物と質問箱は Claude の版で使えます。</p>
+      <div class="mode-chips" id="aiModes" role="radiogroup" aria-label="AI 先生">
+        <button type="button" data-mode="read" aria-pressed="true">📖 読み物</button>
+        <button type="button" data-mode="drill" aria-pressed="false">🎯 弱点ドリル</button>
+        <button type="button" data-mode="ask" aria-pressed="false">❓ 質問箱</button>
+        <button type="button" data-mode="debrief" aria-pressed="false">📝 会話のふり返り</button>
+      </div>
+
+      <div id="aiRead">
+        <div id="rdSetup">
+          <p class="small">あなたのレベル(<strong id="rdLevel">A1</strong>)と好きなことに合わせて、少しだけ背伸びした英文を作ります。覚えている途中のカードや 🎯 のフレーズも、自然に入れます。読んだら、内容の質問と「自分の言葉で言い直す」(リテリング)で仕上げます。</p>
+          <div class="mode-chips" id="rdKinds" role="radiogroup" aria-label="種類"></div>
+          <label class="field">話題(空欄なら、あなたの好きなことから) <input type="text" id="rdTopic" placeholder="例: 猫 / 京都の旅行 / 職場のちょっとした失敗" autocomplete="off"></label>
+          <label class="check"><input type="checkbox" id="rdLonger"> 長め(1.5 倍)</label>
+          <button type="button" class="primary" id="rdMake">読み物を作る</button>
+          <h3>これまでの読み物</h3>
+          <ul class="writings" id="rdHistory"></ul>
+        </div>
+        <div id="rdView" hidden>
+          <div class="scene-head">
+            <div><strong id="rdTitle"></strong> <span class="tag" id="rdMeta"></span></div>
+            <button type="button" class="chip-btn" id="rdBack">一覧に戻る</button>
+          </div>
+          <div class="row-chips">
+            <button type="button" class="chip-btn" id="rdPlay">▶ 全部聞く</button>
+            <button type="button" class="chip-btn" id="rdSlow">🐢 ゆっくり</button>
+            <button type="button" class="chip-btn" id="rdStop">■ 止める</button>
+            <button type="button" class="chip-btn" id="rdTr" aria-pressed="false">訳を見る</button>
+            <button type="button" class="chip-btn" id="rdBlur" aria-pressed="false">文字を隠す(聞くだけ)</button>
+          </div>
+          <div class="passage" id="rdText" aria-live="off"></div>
+          <p class="muted small" id="rdTargets"></p>
+          <div class="row-chips">
+            <button type="button" class="chip-btn" id="rdLookup">📖 選んだ語を調べる</button>
+            <span class="muted small">わからない語は、なぞって選んでから押してください。文を押すと、その文だけ聞けます。</span>
+          </div>
+          <div class="result ask-card" id="rdLookupBox" hidden></div>
+          <details class="glossary" open><summary>単語・表現</summary><ul class="gloss-list" id="rdGloss"></ul></details>
+          <h3>内容の質問 <span class="muted small" id="rdQuizNote"></span></h3>
+          <div class="drill-box" id="rdQuiz"></div>
+          <h3>リテリング <span class="muted small">読んだ内容を、自分の英語で 3〜5 文にまとめる</span></h3>
+          <div class="answer-row">
+            <button type="button" class="mic-btn" id="rtMic">🎙 話す</button>
+            <span class="muted small">話すか、下に書いてください(何も見ないで言えると効果的です)</span>
+          </div>
+          <textarea id="rtText" rows="3" placeholder="In the story, ..." spellcheck="false" aria-label="リテリング"></textarea>
+          <button type="button" class="primary" id="rtSend">ナビに見てもらう</button>
+          <div class="result" id="rtResult" hidden></div>
+        </div>
+      </div>
+
+      <div id="aiDrill" hidden>
+        <div id="adSetup">
+          <p class="small">会話や英作文で実際にした間違いから、毎回新しい問題を作ります(同じ問題を覚えてしまわないように)。</p>
+          <ul class="mistakes" id="adMistakes"></ul>
+          <button type="button" class="primary" id="adMistakesBtn">私の間違いから問題を作る</button>
+          <label class="field">テーマを指定して作る <input type="text" id="adTopic" placeholder="例: 現在完了の「ずっと〜している」 / for と to / ていねいな断り方" autocomplete="off"></label>
+          <button type="button" class="chip-btn" id="adTopicBtn">このテーマで作る</button>
+        </div>
+        <div id="adRun" hidden>
+          <div class="scene-head"><span class="muted small" id="adProgress"></span><button type="button" class="chip-btn" id="adQuit">やめる</button></div>
+          <div class="q-kind" id="adTitle"></div>
+          <div class="drill-box" id="adBox"></div>
+        </div>
+      </div>
+
+      <div id="aiAsk" hidden>
+        <p class="small">英語のことなら何でも聞けます。単語の意味・違い・言い方・文が自然かどうか。答えの例文は、そのままカードにできます。</p>
+        <div class="answer-row">
+          <input type="text" id="akInput" placeholder="例: look と see と watch の違いは? /「お疲れさま」って英語でどう言う?" autocomplete="off" aria-label="質問">
+          <button type="button" class="primary" id="akSend">聞く</button>
+        </div>
+        <div class="row-chips" id="akSuggest"></div>
+        <ul class="asks" id="akList"></ul>
+      </div>
+
+      <div id="aiDebrief" hidden>
+        <p class="small">ナビとの最近の会話(前回のふり返りのあと・24 時間以内)をふり返ります。直し・あなたの文の言い換え・使えると便利な表現・次の目標がわかります。</p>
+        <p class="small" id="dbPending"></p>
+        <button type="button" class="primary" id="dbMake">ふり返りを作る</button>
+        <div class="result" id="dbResult" hidden></div>
+        <h3>これまでのふり返り</h3>
+        <ul class="writings" id="dbHistory"></ul>
+      </div>
     </section>
 
     <!-- レベル診断(タブには出さない) -->
@@ -249,6 +339,9 @@
           <option value="chat">会話から保存</option>
           <option value="writing">英作文</option>
           <option value="lesson">文法・クイズ</option>
+          <option value="reading">読み物</option>
+          <option value="ask">質問箱</option>
+          <option value="review">会話のふり返り</option>
           <option value="scenario">ロールプレイ</option>
           <option value="deck">教材</option>
         </select>
@@ -307,5 +400,6 @@
 <script src="assets/recorder.js"></script>
 <script src="assets/learn.js"></script>
 <script src="assets/learn-more.js"></script>
+<script src="assets/learn-ai.js"></script>
 </body>
 </html>
