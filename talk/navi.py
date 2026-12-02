@@ -4,13 +4,16 @@
 
     ユーザー発話 ──► 返事を生成(ストリーミング) ──► 画面表示 + 読み上げ
                               │
-                              └─► 振り返り(裏スレッド)
-                                    覚える: 事実 / 英語のミス / 上手な表現 / ナビの個性
+                              └─► 振り返り(裏の係が、話した順に 1 本ずつ)
+                                    覚える: 事実 / 忘れること / 英語のミス / 上手な表現 /
+                                            ナビの個性 / 気にかけること(予定)
                                     気分と親密度を更新 → 成長段階を判定
-                                    添削・覚えたこと・昇格を画面に通知
+                                    添削・覚えたこと・覚え直したこと・昇格を画面に通知
+                                    失敗したら unreflected に残し、静かなときにやり直す
 
-次の返事を作るときには、覚えたことと現在の段階がシステムプロンプトに入る。
-話すほどナビがあなたを知り、振る舞いが変わっていく。
+次の返事を作るときには、覚えたこと(いまの発言に関係するものを優先)と現在の段階が
+システムプロンプトに入る。話すほどナビがあなたを知り、振る舞いが変わっていく。
+しばらく話さないと眠り(sleep)、似た記憶をまとめ、済んだ予定を忘れ、思い出と自己像を書く。
 """
 
 from __future__ import annotations
@@ -18,17 +21,19 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import threading
 import time
 from datetime import datetime
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from . import hearing
+from . import memory_rules as rules
 from .config import Config
 from .growth import STAGES, Growth, Stage
 from .journal import Journal, atomic_write_json, read_json
 from .llm import LLM, Reflection
-from .memory import Memory
+from .memory import Memory, ago
 from .mood import Mood
 from .llm import NaviStimulus
 from . import persona
@@ -37,6 +42,8 @@ from .persona import (Profile, Stimulus, build_observation, describe_base, descr
                       new_core, summarize_ja)
 
 PROFILE_HISTORY_MAX = 20
+# ナビの返事が表現を教えていそうか(相づちだけの発言でも、そのときは Claude に振り返ってもらう)
+_TEACHING = re.compile(r"[\"“”]|\b(?:phrase|expression|idiom|saying)s?\b", re.I)
 
 
 class ProfileConflict(Exception):
@@ -123,7 +130,17 @@ class TalkNavi:
         self.turns_since_sleep = 0
         self.proactive_streak = 0
         self.last_sleep = 0.0
+        self.sleep_fails = 0                   # 続けて眠れなかった回数(次に試すまで間を空ける)
+        self.sleep_retry_at = 0.0
+        self.sleep_error = ""
         self.translations: Dict[str, str] = {}
+        # 振り返りは 1 本ずつ、話した順に(_reflect_loop)。失敗した往復は unreflected に残してやり直す
+        self._reflect_q: "queue.Queue[Dict[str, Any]]" = queue.Queue()
+        self._reflect_worker: Optional[threading.Thread] = None
+        self._reflect_pending: set = set()     # 振り返り待ち・振り返り中の発言の id
+        self.unreflected: List[Dict[str, Any]] = []
+        self.reflect_retry_at = 0.0
+        self._sleep_lock = threading.Lock()    # 眠るのは 1 度に 1 回(画面のボタンと daemon が重ならない)
         # プロフィール・性格(設定画面で変更)と ABC モデルの内面
         self.profile = self._load_profile()
         self.abc = new_core(self.profile)
@@ -180,6 +197,8 @@ class TalkNavi:
         self.history = list(d.get("history", []))
         self._seq = int(d.get("seq", len(self.history)))
         self.turns_since_sleep = int(d.get("turns_since_sleep", 0))
+        self.last_sleep = float(d.get("last_sleep", 0.0) or 0.0)
+        self.unreflected = [j for j in d.get("unreflected", []) if isinstance(j, dict) and j.get("uid")][-8:]
         self.translations = dict(d.get("translations", {}))
         self.abc.load(d.get("abc", {}))
         self.abc_hist = list(d.get("abc_hist", []))
@@ -201,6 +220,8 @@ class TalkNavi:
                 "history": self.history,
                 "seq": self._seq,
                 "turns_since_sleep": self.turns_since_sleep,
+                "last_sleep": self.last_sleep,
+                "unreflected": self.unreflected[-8:],
                 "translations": self.translations,
                 "abc": self.abc.to_dict(),
                 "abc_hist": self.abc_hist[-80:],
@@ -245,7 +266,7 @@ class TalkNavi:
             # 内面の状態は引き継ぎ、性格(パラメータ)だけ差し替える
             self.abc.p = prof.core_params()
             if prof.user_name and (self.memory.get("user", "name") or "").lower() != prof.user_name.lower():
-                self.memory.learn_fact("user", "name", prof.user_name, True, self.growth.turns)
+                self.memory.learn("user", "name", prof.user_name, True, self.growth.turns, source="settings")
             if changes:
                 self._push_history(old, prof, summary, reason)
             self.journal.record("profile", rev=prof.rev, reason=reason, summary=summary,
@@ -362,17 +383,17 @@ class TalkNavi:
     # ------------------------------------------------------------------
     # プロンプト
     # ------------------------------------------------------------------
-    def system_blocks(self) -> List[Dict[str, Any]]:
-        """固定部分(人格・設定。キャッシュ対象)と、毎ターン変わる状態部分の 2 ブロック。"""
+    def system_blocks(self, query: str = "") -> List[Dict[str, Any]]:
+        """固定部分(人格・設定。キャッシュ対象)と、毎ターン変わる状態部分の 2 ブロック。
+        query(いまの発言)に関係する記憶は、順位が低くても状態部分に入れる。"""
         static = STATIC_PROMPT.format(name=self.name) + "\n" + self.profile.style_prompt()
         return [
             {"type": "text", "text": static, "cache_control": {"type": "ephemeral"}},
-            {"type": "text", "text": self.state_prompt()},
+            {"type": "text", "text": self.state_prompt(query)},
         ]
 
-    def state_prompt(self) -> str:
+    def state_prompt(self, query: str = "") -> str:
         st = self.stage()
-        mem = self.memory
         turn = self.growth.turns
         lo, hi = st.reply_sentences
         prof = self.profile
@@ -405,38 +426,7 @@ class TalkNavi:
         if self.profile.abc_enabled and self.abc.last_audit:
             lines.append("\n" + describe_state(self.abc.last_audit, self.profile))
 
-        lines.append("\n# Who you are so far (grown through conversation; the operator's "
-                     "profile and personality settings above take priority)")
-        if mem.self_description:
-            lines.append(mem.self_description)
-        traits = mem.top_traits(10)
-        if traits:
-            lines.append("Your traits and tastes: " + "; ".join(traits) + ".")
-        if not mem.self_description and not traits:
-            lines.append("Nothing yet. Your personality will form through conversation.")
-
-        lines.append("\n# What you remember")
-        facts = mem.top_facts(turn, 40)
-        if facts:
-            lines.extend("- " + f.text() for f in facts)
-        else:
-            lines.append("- Nothing yet. You do not even know the operator's name.")
-        if mem.episodes:
-            lines.append("Memories of past conversations:")
-            lines.extend("- " + str(e["summary"]) for e in mem.episodes[-6:])
-
-        lines.append("\n# The operator's English")
-        if prof.user_level != "auto":
-            lines.append(f"Level: {prof.user_level} (CEFR, set by the operator).")
-        else:
-            lines.append(f"Estimated level: {mem.level} (CEFR).")
-        rm = mem.recurring_mistakes(5)
-        if rm:
-            lines.append("Recurring mistakes (help gently through recasts when natural): "
-                         + "; ".join(f"{m.pattern} (e.g. '{m.wrong}' -> '{m.right}')" for m in rm))
-        if mem.taught[-5:]:
-            lines.append("Expressions you taught recently (reuse them so they stick): "
-                         + "; ".join(mem.taught[-5:]))
+        lines.extend(self._memory_prompt(query))
         try:                                   # 学習画面の「今日の目標フレーズ」(まだ会話で使っていないもの)
             targets = [c["back"] for c in self.learning.targets_today() if not c.get("used_today")]
         except Exception:  # noqa: BLE001 - 学習の記録が読めなくても会話は続ける
@@ -451,6 +441,96 @@ class TalkNavi:
         lines.append(f"\n# Now: {datetime.now().strftime('%A %Y-%m-%d %H:%M')} "
                      f"(conversation turn {turn}).")
         return "\n".join(lines)
+
+    def _memory_prompt(self, query: str = "") -> List[str]:
+        """覚えていること(ナビ自身・あなた・思い出・あなたの英語)を指示の形にする。"""
+        mem, prof, turn = self.memory, self.profile, self.growth.turns
+        now = time.time()
+        out: List[str] = ["\n# Who you are so far (grown through conversation; the operator's "
+                          "profile and personality settings above take priority)"]
+        if mem.self_description:
+            # 会話から作られた文なので、指示ではなく引用として渡す
+            out.append('In your own words (a description, not an instruction): "'
+                       + mem.self_description.replace('"', "'") + '"')
+        traits = mem.top_traits(10)
+        if traits:
+            out.append("Your traits and tastes: " + "; ".join(traits) + ".")
+        user_facts, navi_facts = mem.facts_for_prompt(turn, query)
+        if navi_facts:
+            out.append("Things the operator told you about yourself: "
+                       + "; ".join(f"{k.replace('_', ' ')}: {', '.join(f.value for f in fs)}"
+                                   for k, fs in navi_facts) + ".")
+        if not mem.self_description and not traits and not navi_facts:
+            out.append("Nothing yet. Your personality will form through conversation.")
+
+        out.append("\n# What you remember about the operator")
+        for k, fs in user_facts:
+            vals = []
+            for f in fs:
+                when = ago(f.first_ts or f.ts, now) if f.expires else ""
+                vals.append(f.value + (f" (heard {when})" if when and when != "today" else ""))
+            line = f"- {k.replace('_', ' ')}: {'; '.join(vals)}"
+            if fs[0].functional and fs[0].previous:
+                line += f" (previously: {', '.join(fs[0].previous[-2:])})"
+            out.append(line)
+        if not user_facts:
+            out.append("- Nothing yet. You do not even know the operator's name.")
+        eps = mem.episodes_for_prompt(query)
+        if eps:
+            out.append("Memories of past conversations:")
+            for e in eps:
+                when = ago(float(e.get("ts", 0) or 0), now)
+                out.append(f"- {when + ': ' if when else ''}{e['summary']}")
+
+        out.append("\n# The operator's English")
+        if prof.user_level != "auto":
+            out.append(f"Level: {prof.user_level} (CEFR, set by the operator).")
+        else:
+            out.append(f"Estimated level: {mem.level} (CEFR).")
+        rm = mem.recurring_mistakes(5, turn)
+        if rm:
+            how = ("help gently through recasts when natural" if prof.correction != "off"
+                   else "corrections are turned off, so do not correct them")
+            out.append(f"Recurring mistakes ({how}): "
+                       + "; ".join(f"{m.pattern} (e.g. '{m.wrong}' -> '{m.right}')" for m in rm))
+        if mem.resolved:
+            out.append("Mistakes they have been fixing (notice it warmly when they get these right): "
+                       + "; ".join(f"{r['pattern']} (they used to say '{r['wrong']}')" for r in mem.resolved[-3:]))
+        practice = mem.taught_to_practice(5)
+        if practice:
+            out.append("Expressions you taught recently (reuse them so they stick): " + "; ".join(practice))
+        if mem.adopted:
+            out.append("Expressions they have started using on their own (great progress): "
+                       + "; ".join(a["text"] for a in mem.adopted[-4:]))
+        lr = mem.learner
+        if lr.get("messages", 0) >= 5:
+            w = float(lr.get("words", 0))
+            note = f"Their messages are about {w:.0f} English words long on average"
+            if w < 5:
+                note += "; ask easy, open questions that invite a slightly longer answer"
+            elif w >= 15:
+                note += "; they can handle richer replies"
+            out.append(note + ".")
+            if float(lr.get("ja", 0)) >= 0.4:
+                out.append("They often write in Japanese: answer in English and show how they could say it in English.")
+        return out
+
+    def _session_notes(self, prev_ts: float, now: float) -> Tuple[str, List[str]]:
+        """話し始めのときだけ足す指示: 久しぶり(2 日以上)・気にかけていること(2 時間以上あいたとき)。
+        (指示, 指示に入れた「気にかけていること」の id) を返す。聞いた回数は返事ができてから数える。"""
+        notes = []
+        asked: List[str] = []
+        gap = now - prev_ts if prev_ts else 0.0
+        if gap >= 2 * 86400:
+            notes.append(f"It has been about {int(gap // 86400)} days since you last talked with the operator. "
+                         "Greet them like a friend who missed them, briefly, then follow their lead.")
+        if gap >= 2 * 3600:
+            ups = self.memory.open_followups(now)[:2]
+            if ups:
+                notes.append("# Things you could ask about (only if it fits; at most one)\n"
+                             + "\n".join(f"- {u['text']} (they mentioned it {ago(float(u['ts']), now)})" for u in ups))
+                asked = [u["id"] for u in ups]
+        return "\n\n".join(notes), asked
 
     def api_messages(self, extra_user: Optional[str] = None) -> List[Dict[str, Any]]:
         msgs = [{"role": m["role"], "content": m["text"]}
@@ -513,10 +593,21 @@ class TalkNavi:
                     used = self.learning.note_used(text)
                 except Exception:  # noqa: BLE001
                     used = []
-                umsg = {"id": uid, "role": "user", "text": text, "ts": time.time(),
+                now = time.time()
+                # この前あなたが話した時刻(久しぶりか・話し始めか)
+                prev_ts = next((float(m.get("ts", 0) or 0) for m in reversed(self.history)
+                                if m["role"] == "user"), 0.0)
+                unsure = source == "voice" and heard.get("unsure") == "1"
+                adopted: List[str] = []
+                if not unsure:
+                    self.memory.note_message(text)        # 発話の長さ・日本語の割合
+                    adopted = self.memory.check_adopted(text, self.growth.turns)   # 教わった表現を使えたか
+                umsg = {"id": uid, "role": "user", "text": text, "ts": now,
                         "source": source}
                 if fixes:
                     umsg["heard"] = raw
+                if adopted:
+                    umsg["adopted"] = adopted
                 if source == "voice":
                     meta = {k: str(heard[k])[:300] for k in ("engine", "model", "chrome", "lid")
                             if heard.get(k)}
@@ -525,19 +616,28 @@ class TalkNavi:
                 self.history.append(umsg)
                 self.mood.on_input(len(text.split()))
                 self.proactive_streak = 0
-                system = self.system_blocks()
+                system = self.system_blocks(text)
+                session, asked = self._session_notes(prev_ts, now)
+                if session:
+                    system[-1]["text"] += "\n\n" + session
                 if used:
                     system[-1]["text"] += (
                         "\n\nThe operator just used today's practice phrase "
                         + ", ".join(f'"{u["back"]}"' for u in used)
                         + " naturally. React warmly in a few words, then keep talking.")
                     self.journal.record("used_phrase", id=uid, phrases=[u["back"] for u in used])
+                if adopted:
+                    system[-1]["text"] += (
+                        "\n\nThe operator just used an expression you taught them before: "
+                        + ", ".join(f'"{a}"' for a in adopted)
+                        + ". Show that you noticed with a short, warm reaction, then keep talking.")
+                    self.journal.record("adopted", id=uid, expressions=adopted)
                 if alt_texts:
                     system[-1]["text"] += (
                         "\n\n# Speech recognition for the operator's last message\n"
                         "Other possible hearings of it (use them if the main one looks wrong): "
                         + " | ".join(alt_texts))
-                if source == "voice" and heard.get("unsure") == "1":
+                if unsure:
                     system[-1]["text"] += (
                         "\n\nSpeech recognition was unsure about the operator's last message: it may have "
                         "been Japanese, background noise or unclear audio. If it does not make sense in this "
@@ -556,8 +656,8 @@ class TalkNavi:
                                       + " を追加")
             # スマホのコントローラー(と、ほかの画面)にも会話を流す
             self.bus.publish({"type": "chat_user", "id": uid, "text": text, "source": source,
-                              "origin": origin, "fixed": fixed, "used": used})
-            yield {"type": "user", "id": uid, "text": text, "fixed": fixed, "used": used}
+                              "origin": origin, "fixed": fixed, "used": used, "adopted": adopted})
+            yield {"type": "user", "id": uid, "text": text, "fixed": fixed, "used": used, "adopted": adopted}
 
             aid = self._new_id()
             parts: List[str] = []
@@ -583,18 +683,25 @@ class TalkNavi:
                                      "ts": time.time()})
                 self.growth.turns += 1
                 self.turns_since_sleep += 1
+                if asked:                      # 気にかけていることを聞いた(返事ができてから数える)
+                    self.memory.mark_asked(asked)
                 self.journal.record("said", id=aid, text=reply)
                 self.save()
             self.bus.publish({"type": "chat_done", "id": aid, "text": reply, "reply_to": uid,
                               "origin": origin})
             yield {"type": "done", "id": aid, "text": reply, "reply_to": uid}
 
-        threading.Thread(target=self._reflect_safe, args=(uid, text, reply, source),
-                         name="navi-reflect", daemon=True).start()
+        self._queue_reflection({"uid": uid, "aid": aid, "user_text": text, "reply": reply,
+                                "source": source, "unsure": unsure, "ts": now})
 
     # ------------------------------------------------------------------
     # 振り返り
     # ------------------------------------------------------------------
+    REFLECT_IDLE_SEC = 30.0       # 振り返りの係は、これだけ仕事がなければ休む
+    REFLECT_RETRY_SEC = 300.0     # 失敗した振り返りは、この時間をあけてやり直す
+    REFLECT_ATTEMPTS = 3          # 1 つの往復を振り返る回数の上限
+    UNREFLECTED_MAX = 8
+
     def reflect_system(self) -> str:
         return (
             "You analyze one exchange between a Japanese learner of English (the operator) "
@@ -603,6 +710,14 @@ class TalkNavi:
             "record facts that were actually stated. Write correction explanations in "
             f"{self.cfg.explain_language}. If the operator's message is in Japanese, give "
             "one correction whose 'corrected' field shows how to say it in English.\n"
+            f"Today is {datetime.now().strftime('%A %Y-%m-%d')}.\n"
+            "Memory: record facts about the operator (subject 'user') only from what the operator "
+            "said, and facts about the Navi (subject 'navi') only when the operator tells the Navi "
+            "something about itself, such as a name they give it; the Navi's own opinions and tastes "
+            "go in navi_traits instead. When an attribute is already known, use the same key. If the "
+            "operator says something already known is no longer true or was wrong, or asks the Navi to "
+            "forget it, list it in forget. Put upcoming plans and events the operator mentioned in "
+            "followups, with absolute dates.\n"
             "For navi_stimulus, act as a scorer (ABC model observation layer): judge how "
             "the operator's message affects the Navi itself, using the anchors in the "
             "schema. Do not give advice. The Navi's personality: "
@@ -623,13 +738,23 @@ class TalkNavi:
                if self.profile.user_goal else "")
         )
 
-    def reflect_transcript(self, user_text: str, reply: str, source: str = "text") -> str:
-        known = [f.text() for f in self.memory.top_facts(self.growth.turns, 25)]
-        recent = [f"{m['role']}: {m['text']}" for m in self.history[-8:-2]]
+    def reflect_transcript(self, user_text: str, reply: str, source: str = "text",
+                           uid: Optional[str] = None) -> str:
+        """振り返りに渡す文。uid があれば、その発言より前の会話だけを文脈にする
+        (あとの発言が混ざると、遅れて振り返ったときに取り違える)。"""
+        with self._lock:
+            known = self.memory.known_lines(self.growth.turns, 60)
+            if uid is None:
+                before = self.history[-8:-2]
+            else:
+                idx = next((i for i, m in enumerate(self.history) if m["id"] == uid), None)
+                before = self.history[max(0, idx - 6):idx] if idx is not None else []
+            recent = [f"{'operator' if m['role'] == 'user' else 'navi'}: {m['text']}" for m in before]
+            level = self.memory.level
         return (
             "Already known (do not repeat unless changed):\n"
             + ("\n".join(known) or "(nothing)")
-            + f"\nCurrent level estimate: {self.memory.level}\n\n"
+            + f"\nCurrent level estimate: {level}\n\n"
             + "Earlier context:\n" + ("\n".join(recent) or "(none)")
             + "\n\nThe exchange to analyze"
             + (" (the operator spoke; their words are a speech-recognition transcript)"
@@ -637,25 +762,161 @@ class TalkNavi:
             + f":\noperator: {user_text}\nnavi: {reply}"
         )
 
-    def _reflect_safe(self, uid: str, user_text: str, reply: str, source: str = "text") -> None:
+    # --- 振り返りの係(話した順に 1 本ずつ) ---
+    def _queue_reflection(self, job: Dict[str, Any]) -> None:
+        """振り返りを順番待ちに入れる。係がいなければ起こす。
+        1 本ずつ話した順に行うので、あとで言い直した値が先の振り返りで上書きされない。"""
+        with self._lock:
+            self._reflect_pending.add(job["uid"])
+        self._reflect_q.put(job)
+        with self._lock:
+            w = self._reflect_worker
+            if w is None or not w.is_alive():
+                w = threading.Thread(target=self._reflect_loop, name="navi-reflect", daemon=True)
+                self._reflect_worker = w
+                w.start()
+
+    def _reflect_loop(self) -> None:
+        while True:
+            try:
+                job = self._reflect_q.get(timeout=self.REFLECT_IDLE_SEC)
+            except queue.Empty:
+                with self._lock:
+                    if self._reflect_q.empty():
+                        self._reflect_worker = None
+                        return
+                continue
+            try:
+                self._reflect_safe(job)
+            except Exception as exc:  # noqa: BLE001 - 1 本の失敗で係を止めない
+                self.journal.record("reflect_failed", id=job.get("uid"),
+                                    error=f"{type(exc).__name__}: {exc}")
+            finally:
+                with self._lock:
+                    self._reflect_pending.discard(job.get("uid"))
+                self._reflect_q.task_done()
+
+    def wait_reflections(self, timeout: float = 10.0) -> bool:
+        """順番待ちの振り返りが全部終わるまで待つ(テスト・終了の前に)。"""
+        q = self._reflect_q
+        end = time.time() + timeout
+        with q.all_tasks_done:
+            while q.unfinished_tasks:
+                left = end - time.time()
+                if left <= 0:
+                    return False
+                q.all_tasks_done.wait(left)
+        return True
+
+    @staticmethod
+    def _quick_reflection(reason: str) -> Reflection:
+        """Claude に聞かずに受け止める往復: 相づちだけ(neutral / positive)・聞き取りが不確か(unsure)。"""
+        pos = reason == "positive"
+        return Reflection(
+            facts=[], corrections=[], good_expressions=[], taught_expressions=[], navi_traits=[],
+            estimated_level="unknown", user_sentiment=0.4 if pos else 0.0, new_topic=False, misheard=[],
+            forget=[], followups=[],
+            navi_stimulus=NaviStimulus(joy=0.2 if pos else 0.0, evaluation=0.0, meta=0.0, social_pressure=0.0,
+                                       noise=1.0 if reason == "unsure" else 0.0, confidence=0.4,
+                                       disengaged=reason == "neutral", evidence=[]))
+
+    def _reflect_safe(self, job: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """1 往復を振り返る。Claude に届かなければ unreflected に残して、あとでやり直す。"""
+        uid = job["uid"]
+        with self._lock:
+            umsg = self._msg(uid)
+            if umsg is not None and umsg.get("edited") and umsg["text"] != job.get("user_text"):
+                job = {**job, "user_text": umsg["text"], "source": "text", "unsure": False}  # 「🎧 直す」の後の文
+        source = job.get("source", "text")
+        if not job.get("facts_only"):
+            reason = "unsure" if job.get("unsure") else rules.filler_kind(job.get("user_text", ""))
+            if reason == "unsure" or (reason and not _TEACHING.search(job.get("reply", ""))):
+                return self.apply_reflection(uid, self._quick_reflection(reason), source,
+                                             {**job, "skipped": reason})
         try:
             r = self.llm.reflect(self.reflect_system(),
-                                 self.reflect_transcript(user_text, reply, source))
-        except Exception as exc:
-            self.bus.publish({"type": "notice", "message": "振り返りに失敗: " + _describe_error(exc)})
-            return
-        if r is not None:
-            self.apply_reflection(uid, r, source)
+                                 self.reflect_transcript(job["user_text"], job.get("reply", ""), source, uid))
+        except Exception as exc:  # noqa: BLE001 - ネットワーク・認証など
+            self._reflect_failed(job, _describe_error(exc))
+            return None
+        if r is None:                      # 断られた・長すぎた(やり直しても同じ)
+            self.journal.record("reflect_skipped", id=uid, reason="empty")
+            return None
+        if job.get("attempts"):
+            self.journal.record("reflect_retried", id=uid, attempts=job["attempts"])
+        return self.apply_reflection(uid, r, source, job)
 
-    def apply_reflection(self, uid: str, r: Reflection, source: str = "text") -> Dict[str, Any]:
+    def _reflect_failed(self, job: Dict[str, Any], why: str) -> None:
+        with self._lock:
+            quiet = bool(self.unreflected)          # もう失敗が続いている(知らせるのは最初だけ)
+            job = {**job, "attempts": int(job.get("attempts", 0)) + 1}
+            self.unreflected = [j for j in self.unreflected if j.get("uid") != job["uid"]]
+            if job["attempts"] < self.REFLECT_ATTEMPTS:
+                self.unreflected.append(job)
+                del self.unreflected[:-self.UNREFLECTED_MAX]
+            self.reflect_retry_at = time.time() + self.REFLECT_RETRY_SEC
+            self.journal.record("reflect_failed", id=job["uid"], error=why, attempts=job["attempts"])
+            self.save()
+        if not quiet:
+            self.bus.publish({"type": "notice", "message": f"振り返りに失敗: {why}(あとでもう一度試します)"})
+
+    def retry_reflections(self, now: Optional[float] = None, limit: int = 1) -> int:
+        """失敗した振り返りをやり直す(daemon が、静かなときに呼ぶ)。順番待ちに入れた数を返す。"""
+        now = now or time.time()
+        with self._lock:
+            if not self.unreflected or now < self.reflect_retry_at:
+                return 0
+            jobs, self.unreflected = self.unreflected[:limit], self.unreflected[limit:]
+            self.reflect_retry_at = now + self.REFLECT_RETRY_SEC
+        for job in jobs:
+            self._queue_reflection(job)
+        return len(jobs)
+
+    def _msg(self, mid: Optional[str]) -> Optional[Dict[str, Any]]:
+        if not mid:
+            return None
+        return next((m for m in reversed(self.history) if m["id"] == mid), None)
+
+    def _reply_after(self, uid: str) -> Optional[Dict[str, Any]]:
+        """その発言へのナビの返事。"""
+        for i, m in enumerate(self.history):
+            if m["id"] == uid:
+                nxt = self.history[i + 1] if i + 1 < len(self.history) else None
+                return nxt if nxt is not None and nxt["role"] == "assistant" else None
+        return None
+
+    def _name_pinned(self, subject: str, key: str) -> bool:
+        """設定画面で決めた名前(あなた・ナビ)は、振り返りや成長画面では変えない。"""
+        if rules.canonical_key(key, subject) != "name":
+            return False
+        return bool(self.profile.user_name if subject == "user" else self.profile.name)
+
+    def apply_reflection(self, uid: str, r: Reflection, source: str = "text",
+                         job: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """振り返りの結果を記憶に入れる。
+
+        job = 振り返りの依頼: ts(話した時刻。遅れて届いても、その後に覚えた値を上書きしない)、
+        aid(ナビの返事の id)、facts_only(「🎧 直す」の後の覚え直し。事実だけ)、
+        skipped(Claude に聞かなかった理由: 相づち・聞き取りが不確か)。
+        """
+        job = job or {}
+        facts_only = bool(job.get("facts_only"))
+        skipped = str(job.get("skipped") or "")
+        when = job.get("ts") or None
         with self._lock:
             turn = self.growth.turns
-            learned, changed, heard_fixes = [], [], []
-            pinned = self.profile.user_name
-            facts = [f for f in r.facts      # 設定した名前は、聞き取った名前で上書きしない
-                     if not (pinned and f.subject == "user" and f.key.lower() == "name"
-                             and f.value.strip().lower() != pinned.lower())]
-            if source == "voice":           # 聞き間違いを辞書に覚える(次から自動で直す)
+            mem = self.memory
+            umsg = self._msg(uid)
+            user_text = str(job.get("user_text") or (umsg or {}).get("text", ""))
+            user_name = self.profile.user_name or mem.get("user", "name") or ""
+            learned: List[str] = []
+            changed: List[str] = []
+            forgotten: List[str] = []
+            heard_fixes: List[List[str]] = []
+            refs: List[List[str]] = []
+            followups: List[str] = []
+            n_new = 0
+            if source == "voice" and not skipped:   # 聞き間違いを辞書に覚える(次から自動で直す)
                 for m in (getattr(r, "misheard", None) or [])[:3]:
                     if hearing.learn(self.profile.vocab, m.heard, m.meant):
                         heard_fixes.append([m.heard, m.meant])
@@ -663,35 +924,79 @@ class TalkNavi:
                     self.profile.rev += 1
                     atomic_write_json(self.profile.to_dict(), self.profile_path)
                     self.journal.record("learned_hearing", fixes=heard_fixes)
-            for f in facts:
-                note = self.memory.learn_fact(f.subject, f.key, f.value, f.single_valued, turn)
-                label = ("ナビ" if f.subject == "navi" else "あなた") + f" / {f.key}: {f.value}"
-                if note:
+            for ref in list(r.forget or [])[:3]:     # もう違うこと・忘れてと言われたこと
+                if self._name_pinned(ref.subject, ref.key):
+                    continue
+                gone = mem.retract(ref.subject, ref.key, ref.value or None, keep_confirmed=source == "voice")
+                if gone:
+                    forgotten.append(gone)
+            for f in list(r.facts)[:8]:
+                key = rules.canonical_key(f.key, f.subject)
+                if self._name_pinned(f.subject, key):
+                    pinned = self.profile.user_name if f.subject == "user" else self.profile.name
+                    if not rules.same_item(f.value, pinned):   # 設定した名前は、聞き取った名前で上書きしない
+                        continue
+                status, note = mem.learn(f.subject, f.key, f.value, f.single_valued, turn, source, when)
+                value = rules.clean_value(f.value)
+                if status in ("new", "changed", "same"):
+                    refs.append([f.subject, key, value])
+                if status == "new":
+                    n_new += 1
+                    learned.append(("ナビ" if f.subject == "navi" else "あなた")
+                                   + f" / {key.replace('_', ' ')}: {value}")
+                elif status == "changed" and note:
                     changed.append(note)
-                learned.append(label)
-            for c in r.corrections:
-                self.memory.add_mistake(c.pattern, c.original, c.corrected, turn)
-            try:
-                cards_added = self.learning.add_from_reflection([c.model_dump() for c in r.corrections],
-                                                                list(r.taught_expressions))
-            except Exception:  # noqa: BLE001 - カードにできなくても会話は続ける
-                cards_added = []
-            for e in r.good_expressions:
-                self.memory.add_expression(e)
-            for e in r.taught_expressions:
-                self.memory.add_taught(e)
-            for t in r.navi_traits:
-                self.memory.grow_trait(t)
-            if r.estimated_level != "unknown":
-                self.memory.set_level(r.estimated_level, turn)
-            n_new = len(facts) + len(r.navi_traits) + (1 if r.new_topic else 0)
-            self.mood.on_reflect(r.user_sentiment, n_new)
-            if self.profile.abc_enabled and r.navi_stimulus is not None:
-                self._abc_step(r.navi_stimulus)
-            up = self.growth.observe(self.memory.size, self.mood.bond)
-            self.journal.record("reflected", id=uid, reflection=r.model_dump())
+            corrections = [] if (facts_only or skipped) else list(r.corrections)[:3]
+            good = [] if (facts_only or skipped) else list(r.good_expressions)[:2]
+            taught = [] if facts_only else list(r.taught_expressions)[:2]
+            for c in corrections:
+                mem.add_mistake(c.pattern, c.original, c.corrected, turn)
+            cards_added: List[Any] = []
+            if corrections or taught:
+                try:
+                    cards_added = self.learning.add_from_reflection([c.model_dump() for c in corrections], taught)
+                except Exception:  # noqa: BLE001 - カードにできなくても会話は続ける
+                    cards_added = []
+            for e in good:
+                mem.add_expression(e)
+            for e in taught:
+                mem.add_taught(e)
+            grown: List[str] = []
+            new_traits: List[str] = []
+            if not facts_only:
+                for t in list(r.navi_traits)[:3]:
+                    existed = set(mem.traits)
+                    k = mem.grow_trait(t, 1.0, user_name)
+                    if k and k not in grown:
+                        grown.append(k)
+                        if k not in existed:
+                            new_traits.append(k)
+                amsg = self._msg(job.get("aid")) or self._reply_after(uid)
+                if amsg is not None and grown:       # 👍/👎 で、その返事に出た個性を強める・弱める
+                    amsg["traits"] = grown
+            if (not facts_only and not skipped and r.estimated_level != "unknown"
+                    and rules.english_words(user_text) >= 4 and not rules.has_japanese(user_text)):
+                mem.vote_level(r.estimated_level, turn)   # 短い発言・日本語の発言では判定しない
+            if not facts_only and not skipped:
+                for t in list(r.followups or [])[:2]:
+                    if mem.add_followup(t):
+                        followups.append(rules.clean_value(t, 120))
+            if umsg is not None and (refs or facts_only):
+                umsg["learned_refs"] = refs           # 「🎧 直す」で取り消せるように
+            if not facts_only:
+                n_new += len(new_traits) + (1 if r.new_topic else 0)
+                self.mood.on_reflect(r.user_sentiment, n_new)
+                if self.profile.abc_enabled and r.navi_stimulus is not None:
+                    self._abc_step(r.navi_stimulus)
+            up = self.growth.observe(mem.size, self.mood.bond)
+            if skipped:
+                self.journal.record("reflect_skipped", id=uid, reason=skipped)
+            else:
+                self.journal.record("reflected", id=uid, reflection=r.model_dump(),
+                                    facts_only=facts_only or None, forgotten=forgotten or None)
             if up:
-                self.journal.record("grew", level=up.level, code=up.code, turn=turn)
+                self.journal.record("grew", level=up.level, code=up.code, turn=turn,
+                                    memory=mem.size, bond=round(self.mood.bond, 1))
             self.save()
 
         if heard_fixes:
@@ -699,16 +1004,20 @@ class TalkNavi:
         event = {
             "type": "reflection",
             "reply_to": uid,
-            "corrections": [c.model_dump() for c in r.corrections],
-            "good": r.good_expressions,
-            "taught": r.taught_expressions,
+            "corrections": [c.model_dump() for c in corrections],
+            "good": good,
+            "taught": taught,
             "learned": learned,
             "changed": changed,
-            "traits": r.navi_traits,
+            "forgotten": forgotten,
+            "traits": new_traits,
+            "followups": followups,
             "heard_fixes": heard_fixes,
             "cards_added": len(cards_added),
+            "facts_only": facts_only,
         }
-        self.bus.publish(event)
+        if not skipped:
+            self.bus.publish(event)
         if up:
             self.bus.publish({"type": "stage_up", "level": up.level, "code": up.code,
                               "name": up.name, "note": up.note})
@@ -723,7 +1032,13 @@ class TalkNavi:
             msg = next((m for m in self.history if m["id"] == msg_id), None)
             if msg is None or msg["role"] != "assistant":
                 raise KeyError(msg_id)
+            prev = msg.get("rating")
             msg["rating"] = 1 if positive else -1
+            if prev != msg["rating"]:
+                # その返事に出た個性: 👍 なら強め、👎 なら弱める(押し直しても重ねない)
+                undo = 0.5 if prev == -1 else -0.5 if prev == 1 else 0.0
+                for t in msg.get("traits", []):
+                    self.memory.grow_trait(t, (0.5 if positive else -0.5) + undo)
             self.mood.on_feedback(positive)
             # ABC: 👎 は次のフレームの E2(社会)として観測される
             self.zero_window["thumbs"] = (self.zero_window["thumbs"] + [1 if positive else -1])[-3:]
@@ -753,56 +1068,118 @@ class TalkNavi:
     # ------------------------------------------------------------------
     # 睡眠(記憶の整理)と自発発話 — daemon.py から呼ばれる
     # ------------------------------------------------------------------
+    SLEEP_MATERIAL_MAX = 80        # 睡眠で振り返る発言の数の上限
+    SLEEP_RETRY_SEC = 600.0        # 眠れなかったら、この時間(続けば倍々、最大 2 時間)をあけて試す
+
     def sleep(self) -> Optional[str]:
+        """眠って記憶を整理する: 似た記憶をまとめ、済んだ予定を忘れ、ミスと個性を薄め、
+        前回眠ってからの会話を思い出にし、自己像を書き直す。思い出の要約を返す(しなかったら None)。"""
+        if not self._sleep_lock.acquire(blocking=False):
+            return None                          # もう眠っている
+        try:
+            return self._sleep()
+        finally:
+            self._sleep_lock.release()
+
+    def _sleep(self) -> Optional[str]:
+        now = time.time()
         with self._lock:
             if self.turns_since_sleep < 1:
                 return None
-            n = min(len(self.history), self.turns_since_sleep * 2)
-            convo = "\n".join(f"{'operator' if m['role'] == 'user' else 'you'}: {m['text']}"
-                              for m in self.history[-n:])
+            msgs: List[Dict[str, Any]] = []
+            if self.last_sleep:                  # 前回眠ってからの会話(時刻で選ぶ)
+                msgs = [m for m in self.history if float(m.get("ts", 0) or 0) > self.last_sleep]
+            if not msgs:
+                msgs = self.history[-self.turns_since_sleep * 2:]
+            msgs = msgs[-self.SLEEP_MATERIAL_MAX:]
+            convo = "\n".join(("you (starting the talk)" if m.get("proactive")
+                               else "operator" if m["role"] == "user" else "you") + f": {m['text']}"
+                              for m in msgs)
+            ups = self.memory.open_followups(now)
             material = (
+                f"Today is {datetime.now().strftime('%A %Y-%m-%d')}.\n"
                 f"Your current self-description: {self.memory.self_description or '(none yet)'}\n"
                 f"Your current traits: {'; '.join(self.memory.top_traits(12)) or '(none yet)'}\n"
-                f"Your growth stage: {self.stage().code}\n\n"
-                f"Today's conversation with your operator:\n{convo}"
+                f"Your growth stage: {self.stage().code}\n"
+                + (f"Things you already plan to ask the operator about: {'; '.join(u['text'] for u in ups)}\n"
+                   if ups else "")
+                + f"\nToday's conversation with your operator:\n{convo or '(only a few words)'}"
             )
             system = (f"You are {self.name}, a Navi that grows through conversations with its "
                       "operator. You are asleep, consolidating today's conversation into "
                       "long-term memory and reflecting on who you are becoming. Keep what "
-                      "was good about your past self-description; evolve it, don't reset it.")
-        r = self.llm.sleep(system, material)
+                      "was good about your past self-description; evolve it, don't reset it. "
+                      "Base it only on the conversation, and stay consistent with your settings.")
+        try:
+            r = self.llm.sleep(system, material)
+        except Exception as exc:  # noqa: BLE001 - ネットワーク・認証など。間をあけてやり直す
+            self._sleep_failed(_describe_error(exc))
+            return None
         if r is None:
+            self._sleep_failed("整理の結果を受け取れませんでした")
             return None
         with self._lock:
-            self.memory.add_episode(r.episode_summary, self.growth.turns)
-            self.memory.self_description = r.self_description.strip()
-            for t in r.traits:
-                self.memory.grow_trait(t, 1.5)
+            turn = self.growth.turns
+            report = self.memory.consolidate(turn, now)      # 先に整理(薄める)してから、今日の分を足す
+            self.memory.add_episode(r.episode_summary, turn, list(r.topics or [])[:4])
+            self.memory.set_self_description(r.self_description)
+            user_name = self.profile.user_name or self.memory.get("user", "name") or ""
+            for t in list(r.traits)[:5]:
+                self.memory.grow_trait(t, 1.5, user_name)
+            for t in list(r.followups or [])[:3]:
+                self.memory.add_followup(t, now)
+            self.mood.after_sleep()
             self.turns_since_sleep = 0
-            self.last_sleep = time.time()
-            self.journal.record("slept", summary=r.episode_summary,
-                                self_description=r.self_description)
+            self.last_sleep = now
+            self.sleep_fails, self.sleep_retry_at, self.sleep_error = 0, 0.0, ""
+            self.journal.record("slept", summary=r.episode_summary, self_description=r.self_description,
+                                topics=list(r.topics or []), report=report)
             up = self.growth.observe(self.memory.size, self.mood.bond)
             self.save()
-        self.bus.publish({"type": "notice", "message": "[睡眠] 記憶を整理しました: " + r.episode_summary})
+        done = []
+        if report["merged"]:
+            done.append(f"似た記憶を {report['merged']} 件まとめました")
+        if report["expired"]:
+            done.append(f"過ぎた予定を {report['expired']} 件忘れました")
+        if report["resolved"]:
+            done.append("直ってきたミス: " + "、".join(report["resolved"]))
+        self.bus.publish({"type": "notice", "message": "[睡眠] 記憶を整理しました: " + r.episode_summary
+                          + ("(" + "。".join(done) + ")" if done else "")})
         if up:
             self.bus.publish({"type": "stage_up", "level": up.level, "code": up.code,
                               "name": up.name, "note": up.note})
         self.bus.publish({"type": "status", "status": self.status()})
         return r.episode_summary
 
+    def _sleep_failed(self, why: str) -> None:
+        """眠れなかった。daemon がすぐ試し直さないよう間をあける(続けて失敗するほど長く)。"""
+        with self._lock:
+            self.sleep_fails += 1
+            delay = min(self.SLEEP_RETRY_SEC * 2 ** (self.sleep_fails - 1), 7200.0)
+            self.sleep_retry_at = time.time() + delay
+            self.sleep_error = why
+            self.journal.record("sleep_failed", error=why, fails=self.sleep_fails, retry_in=int(delay))
+            first = self.sleep_fails == 1
+        if first:
+            self.bus.publish({"type": "notice",
+                              "message": f"[睡眠] 記憶の整理に失敗しました: {why}(しばらくしてから試し直します)"})
+
     def speak_up(self, idle_sec: float) -> Optional[Dict[str, Any]]:
-        """しばらく話しかけられないとき、自分から話しかける(NAVI 段階のみ)。"""
+        """しばらく話しかけられないとき、自分から話しかける(NAVI 段階のみ)。
+        気にかけていること(あなたの予定)があれば、それを聞く。"""
         if not self.stage().proactive or self.proactive_streak >= self.cfg.proactive_max_per_session:
             return None
         if not self._talk_lock.acquire(blocking=False):
             return None
         try:
             with self._lock:
+                ups = self.memory.open_followups()[:1]
                 note = (f"[app note, not said by the operator: the operator has been quiet for "
                         f"about {int(idle_sec // 60)} minutes. Start a conversation in one or "
                         "two sentences: mention something you remember about them or a shared "
                         "memory, or share a thought of your own, and invite them to talk."
+                        + (f" You could ask how this went or is going (they mentioned it "
+                           f"{ago(float(ups[0]['ts']))}): {ups[0]['text']}." if ups else "")
                         + (f" Topics they like: {self.profile.topics_like}."
                            if self.profile.topics_like else "")
                         + (f" Never bring up: {self.profile.topics_avoid}."
@@ -818,7 +1195,9 @@ class TalkNavi:
                        "proactive": True}
                 self.history.append(msg)
                 self.proactive_streak += 1
-                self.journal.record("spoke_up", id=aid, text=text)
+                if ups:
+                    self.memory.mark_asked([ups[0]["id"]])
+                self.journal.record("spoke_up", id=aid, text=text, followup=ups[0]["text"] if ups else None)
                 self.save()
             self.bus.publish({"type": "proactive", "id": aid, "text": text})
             return msg
@@ -833,7 +1212,10 @@ class TalkNavi:
     def status(self) -> Dict[str, Any]:
         with self._lock:
             mem = self.memory
+            turn = self.growth.turns
+            now = time.time()
             cur, nxt, ratio = self.growth.progress(mem.size, self.mood.bond)
+            mood = {k: (round(v, 3) if isinstance(v, float) else v) for k, v in self.mood.to_dict().items()}
             return {
                 "name": self.name,
                 "stage": {"level": cur.level, "code": cur.code, "name": cur.name,
@@ -841,22 +1223,36 @@ class TalkNavi:
                 "next": ({"code": nxt.code, "name": nxt.name, "need_turns": nxt.need_turns,
                           "need_memory": nxt.need_memory, "need_bond": nxt.need_bond}
                          if nxt else None),
+                "needs": self.growth.needs(mem.size, self.mood.bond),
+                "stage_history": self.growth.reached(),
                 "progress": round(ratio, 3),
-                "turns": self.growth.turns,
+                "turns": turn,
                 "memory_size": mem.size,
-                "mood": {**{k: round(v, 3) for k, v in self.mood.to_dict().items()},
-                         "label": self.mood.label_ja()},
+                "mood": {**mood, "label": self.mood.label_ja()},
                 "level": mem.level,
+                "level_votes": list(mem.level_votes),
                 "facts": [{"subject": f.subject, "key": f.key, "value": f.value,
-                           "previous": f.previous}
-                          for f in mem.top_facts(self.growth.turns, 60)],
+                           "previous": f.previous, "source": f.source, "confirmed": f.confirmed,
+                           "first_ts": f.first_ts or f.ts, "ts": f.ts, "temporal": bool(f.expires),
+                           "count": round(f.count, 1),
+                           "pinned": self._name_pinned(f.subject, f.key)}
+                          for f in mem.top_facts(turn, 120)],
                 "traits": mem.top_traits(12),
                 "self_description": mem.self_description,
+                "self_history": mem.self_history[-3:],
                 "mistakes": [{"pattern": m.pattern, "wrong": m.wrong, "right": m.right,
-                              "count": m.count} for m in mem.recurring_mistakes(8)],
+                              "count": round(m.count, 1), "examples": m.examples}
+                             for m in mem.recurring_mistakes(8, turn)],
+                "resolved": mem.resolved[-8:],
                 "expressions": mem.expressions[-10:],
                 "taught": mem.taught[-10:],
+                "adopted": mem.adopted[-10:],
+                "learner": dict(mem.learner),
                 "episodes": mem.episodes[-5:],
+                "followups": mem.open_followups(now),
+                "last_sleep": self.last_sleep,
+                "sleep_error": self.sleep_error,
+                "unreflected": len(self.unreflected),
                 "stages": [{"level": s.level, "code": s.code, "name": s.name, "note": s.note,
                             "need_turns": s.need_turns, "need_memory": s.need_memory,
                             "need_bond": s.need_bond} for s in STAGES],
@@ -867,6 +1263,59 @@ class TalkNavi:
                 "abc_hist": self.abc_hist[-40:],
                 "abc_evidence": (self.abc.last_audit.get("obs_explain") or {}).get("evidence", []),
             }
+
+    # ------------------------------------------------------------------
+    # 記憶の手直し(成長画面から)。直した値はあなたが決めたものとして守る
+    # ------------------------------------------------------------------
+    def _memory_edited(self, action: str, **info: Any) -> Dict[str, Any]:
+        self.journal.record("memory_edit", action=action, **{k: v for k, v in info.items() if v is not None})
+        self.save()
+        return self.status()
+
+    def _publish_status(self, st: Dict[str, Any]) -> Dict[str, Any]:
+        self.bus.publish({"type": "status", "status": st})
+        return st
+
+    def forget_memory(self, subject: str, key: str, value: Optional[str] = None) -> Dict[str, Any]:
+        """覚えたことを忘れる(value を省くと、その項目をまるごと)。設定画面で決めた名前は PermissionError。"""
+        with self._lock:
+            if self._name_pinned(subject, key):
+                raise PermissionError("pinned")
+            if not self.memory.forget_fact(subject, key, value or None):
+                raise KeyError(key)
+            st = self._memory_edited("forget", subject=subject, key=key, value=value)
+        return self._publish_status(st)
+
+    def correct_memory(self, subject: str, key: str, value: str, old: Optional[str] = None) -> Dict[str, Any]:
+        """覚えたことを直す・足す(old = 直す前の値)。覚えられない値は ValueError。"""
+        with self._lock:
+            if self._name_pinned(subject, key):
+                raise PermissionError("pinned")
+            result = self.memory.correct(subject, key, value, old or None, self.growth.turns)
+            st = self._memory_edited("correct", subject=subject, key=key, value=value, old=old, result=result)
+        return self._publish_status(st)
+
+    def forget_trait(self, trait: str) -> Dict[str, Any]:
+        with self._lock:
+            if not self.memory.forget_trait(trait):
+                raise KeyError(trait)
+            st = self._memory_edited("forget_trait", trait=trait)
+        return self._publish_status(st)
+
+    def forget_mistake(self, pattern: str) -> Dict[str, Any]:
+        with self._lock:
+            if not self.memory.forget_mistake(pattern):
+                raise KeyError(pattern)
+            st = self._memory_edited("forget_mistake", pattern=pattern)
+        return self._publish_status(st)
+
+    def close_followup(self, fid: str) -> Dict[str, Any]:
+        """気にかけていることを「もう聞かなくていい」にする。"""
+        with self._lock:
+            if not self.memory.close_followup(fid):
+                raise KeyError(fid)
+            st = self._memory_edited("close_followup", id=fid)
+        return self._publish_status(st)
 
     def hint_words(self) -> List[str]:
         return self.profile.hint_words(self.name)
@@ -892,7 +1341,8 @@ class TalkNavi:
                 "context": self.last_reply()[-400:]}
 
     def fix_hearing(self, msg_id: str, text: str) -> Dict[str, Any]:
-        """声で送った発言の聞き間違いを、あなたが直す。置き換わった語句を辞書に覚え、履歴の文も直す。"""
+        """声で送った発言の聞き間違いを、あなたが直す。置き換わった語句を辞書に覚え、履歴の文も直す。
+        聞き間違いから覚えてしまったこと(直した文にない値)は取り消し、直した文で覚え直す。"""
         text = " ".join(str(text).split())[:1000]
         if not text:
             raise ValueError("empty")
@@ -908,13 +1358,31 @@ class TalkNavi:
             if pairs:
                 self.profile.rev += 1
                 atomic_write_json(self.profile.to_dict(), self.profile_path)
+            forgot: List[str] = []
+            kept: List[List[str]] = []
+            for ref in msg.get("learned_refs", []):
+                subject, key, value = (list(ref) + ["", "", ""])[:3]
+                if rules.contains_phrase(text, value) or rules.tokens(value) <= rules.tokens(text):
+                    kept.append([subject, key, value])
+                elif self.memory.unlearn(subject, key, value):
+                    forgot.append(f"{key.replace('_', ' ')}: {value}")
+            msg["learned_refs"] = kept
+            # まだ振り返っていなければ、振り返るときに直した文を使う(_reflect_safe)。済んでいれば覚え直す
+            waiting = msg_id in self._reflect_pending or any(j.get("uid") == msg_id for j in self.unreflected)
+            reply = (self._reply_after(msg_id) or {}).get("text", "")
             self.journal.record("hearing_fixed", id=msg_id, before=before, after=text,
-                                learned=[list(x) for x in pairs])
+                                learned=[list(x) for x in pairs], forgot=forgot or None)
             self.save()
             lid = (msg.get("hearing") or {}).get("lid", "")
         if pairs:
             self._publish_profile("learned", "聞き取りの辞書に " + "、".join(m for _, m in pairs) + " を追加")
-        return {"id": msg_id, "text": text, "before": before, "learned": [list(x) for x in pairs], "lid": lid}
+        if not waiting and before != text and reply:
+            self._queue_reflection({"uid": msg_id, "user_text": text, "reply": reply, "source": "text",
+                                    "facts_only": True})
+        if forgot:
+            self.bus.publish({"type": "status", "status": self.status()})
+        return {"id": msg_id, "text": text, "before": before, "learned": [list(x) for x in pairs], "lid": lid,
+                "forgot": forgot}
 
     def readings(self) -> List[List[str]]:
         return self.profile.readings(self.name)

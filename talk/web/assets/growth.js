@@ -21,6 +21,114 @@ function fillList(ul, items, render) {
   for (const it of items) { const li = document.createElement("li"); li.append(render(it)); ul.appendChild(li); }
 }
 
+// 覚えたことの項目名(よく使うもの)。ほかは英語の項目名をそのまま見せる
+const KEY_JA = {
+  name: "名前", nickname: "呼び名", age: "年齢", birthday: "誕生日", hometown: "出身", lives_in: "住んでいる所",
+  job: "仕事", company: "会社", school: "学校", major: "専攻", goal: "目標", family: "家族", pets: "ペット",
+  likes: "好きなもの", dislikes: "苦手なもの", hobbies: "趣味", languages: "話せる言葉", skills: "得意なこと",
+};
+const KEY_ORDER = Object.keys(KEY_JA);
+const keyLabel = (k) => KEY_JA[k] || k.replace(/_/g, " ");
+const SOURCE_MARK = { voice: ["🎤", "声から覚えました(聞き間違いなら直してください)"], you: ["✔", "あなたが直した値"],
+  settings: ["✔", "設定画面で決めた値"] };
+
+function shortDate(ts) {
+  if (!ts) return "";
+  const d = new Date(ts * 1000);
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+function daysAgo(ts) {
+  if (!ts) return "";
+  const start = (t) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
+  const days = Math.round((start(Date.now()) - start(ts * 1000)) / 86400000);
+  return days <= 0 ? "今日" : days === 1 ? "昨日" : `${days} 日前`;
+}
+
+async function memoryEdit(path, body, done) {
+  try {
+    const j = await sendJSON("POST", path, body);
+    render(j.status);
+    if (done) toast(done);
+  } catch (e) { toast("できませんでした: " + e.message); }
+}
+
+function renderFacts(ul, facts, subject) {
+  ul.replaceChildren();
+  const groups = new Map();
+  for (const f of facts.filter((x) => x.subject === subject)) {
+    if (!groups.has(f.key)) groups.set(f.key, []);
+    groups.get(f.key).push(f);
+  }
+  const keys = [...groups.keys()].sort((a, b) => {
+    const ia = KEY_ORDER.indexOf(a), ib = KEY_ORDER.indexOf(b);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+  });
+  if (!keys.length) {
+    ul.appendChild(el("li", "empty", subject === "user" ? "まだありません(名前や好きなことを話してみましょう)" : "まだありません"));
+    return;
+  }
+  for (const k of keys) {
+    const li = el("li", "fact-row");
+    li.append(el("span", "k", keyLabel(k)));
+    const vals = el("span", "fvals");
+    for (const f of groups.get(k)) {
+      const box = el("span", "fv" + (f.temporal ? " temporal" : ""));
+      if (f.pinned) {
+        box.append(el("span", "", f.value), " ");
+        const a = el("a", "small", "設定で変える");
+        a.href = "settings.html";
+        box.append(a);
+      } else {
+        const edit = el("button", "fv-edit", f.value);
+        edit.type = "button";
+        edit.title = "直す";
+        edit.addEventListener("click", () => {
+          const v = prompt(`「${keyLabel(k)}」を直します(英語で)`, f.value);
+          if (v === null || !v.trim() || v.trim() === f.value) return;
+          memoryEdit("/api/memory/fact", { subject, key: k, value: v.trim(), old: f.value }, "直しました");
+        });
+        const x = el("button", "fv-x", "×");
+        x.type = "button";
+        x.title = "忘れる";
+        x.setAttribute("aria-label", `${f.value} を忘れる`);
+        x.addEventListener("click", () => {
+          if (!confirm(`「${keyLabel(k)}: ${f.value}」を忘れさせますか?`)) return;
+          memoryEdit("/api/memory/forget", { subject, key: k, value: f.value }, "忘れました");
+        });
+        box.append(edit, x);
+      }
+      const mark = SOURCE_MARK[f.source];
+      if (mark && !(f.source === "voice" && f.count >= 2)) {
+        const m = el("span", "mark", mark[0]);
+        m.title = mark[1];
+        box.append(m);
+      }
+      if (f.temporal) {
+        const m = el("span", "mark", "📅");
+        m.title = `予定など(${daysAgo(f.first_ts)}に聞きました。2 週間で忘れます)`;
+        box.append(m);
+      }
+      vals.append(box);
+    }
+    li.append(vals);
+    const first = groups.get(k)[0];
+    if (first.previous && first.previous.length) li.append(" ", el("span", "prev", "(前: " + first.previous.slice(-1)[0] + ")"));
+    ul.appendChild(li);
+  }
+}
+
+function renderNext(s) {
+  if (!s.next) { $("nextStage").textContent = "最終段階に到達しました。"; return; }
+  const n = s.needs || {};
+  const parts = [];
+  if (n.turns > 0) parts.push(`会話 ${n.turns} 回`);
+  if (n.memory > 0) parts.push(`覚えること ${n.memory}`);
+  if (n.bond > 0) parts.push(`親密度 ${n.bond}`);
+  $("nextStage").textContent = `次の段階 ${s.next.code}(${s.next.name})まで ${Math.round(s.progress * 100)}% — `
+    + (parts.length ? "あと " + parts.join("・") : "もうすぐです");
+}
+
 function render(s) {
   $("naviName").textContent = s.name;
   document.title = `${s.name}の成長`;
@@ -28,14 +136,14 @@ function render(s) {
   $("stageName").textContent = s.stage.name;
   $("stageNote").textContent = s.stage.note;
   $("progressBar").style.width = Math.round(s.progress * 100) + "%";
-  $("nextStage").textContent = s.next
-    ? `次の段階 ${s.next.code}(${s.next.name})まで ${Math.round(s.progress * 100)}% — 会話 ${s.next.need_turns} / 覚えたこと ${s.next.need_memory} / 親密度 ${s.next.need_bond}`
-    : "最終段階に到達しました。";
+  renderNext(s);
+  const reached = new Map((s.stage_history || []).map((h) => [h.level, h.ts]));
   const ladder = $("ladder");
   ladder.replaceChildren();
   for (const st of s.stages) {
     const li = el("li", st.level < s.stage.level ? "done" : st.level === s.stage.level ? "now" : "");
     li.append(el("strong", "", `Lv.${st.level} ${st.code}`), " ", el("span", "muted", st.note));
+    if (reached.get(st.level)) li.append(" ", el("span", "muted small", `(${shortDate(reached.get(st.level))} に到達)`));
     ladder.appendChild(li);
   }
   $("statTurns").textContent = s.turns;
@@ -47,21 +155,80 @@ function render(s) {
   renderAbc(s);
 
   $("selfDesc").textContent = s.self_description || "まだ何者でもない。話すほど個性が育ちます。";
-  fillList($("traits"), s.traits, (t) => t);
-  fillList($("taught"), s.taught, (t) => t);
-  fillList($("expressions"), s.expressions, (t) => t);
-  fillList($("facts"), s.facts, (f) => {
+  const hist = s.self_history || [];
+  $("selfHistoryBox").hidden = !hist.length;
+  fillList($("selfHistory"), hist.slice().reverse(), (h) => {
     const frag = document.createDocumentFragment();
-    frag.append(el("span", "k", (f.subject === "navi" ? "ナビの" : "あなたの") + f.key.replace(/_/g, " ") + ": "), f.value);
-    if (f.previous && f.previous.length) frag.append(" ", el("span", "prev", "(前: " + f.previous.slice(-1)[0] + ")"));
+    frag.append(el("span", "ep-date", shortDate(h.ts)), h.text);
+    return frag;
+  });
+  fillList($("traits"), s.traits, (t) => {
+    const frag = document.createDocumentFragment();
+    const x = el("button", "chip-x", "×");
+    x.type = "button";
+    x.title = "この個性を消す";
+    x.setAttribute("aria-label", `${t} を消す`);
+    x.addEventListener("click", () => {
+      if (confirm(`ナビの個性「${t}」を消しますか?`)) memoryEdit("/api/memory/trait/forget", { text: t }, "消しました");
+    });
+    frag.append(t, x);
+    return frag;
+  });
+  fillList($("taught"), s.taught, (t) => t);
+  fillList($("adopted"), (s.adopted || []).map((a) => a.text), (t) => "🎉 " + t);
+  fillList($("expressions"), s.expressions, (t) => t);
+  renderFacts($("facts"), s.facts || [], "user");
+  renderFacts($("naviFacts"), s.facts || [], "navi");
+  fillList($("followups"), s.followups, (f) => {
+    const frag = document.createDocumentFragment();
+    const b = el("button", "link-btn", "もう聞かなくていい");
+    b.type = "button";
+    b.addEventListener("click", () => memoryEdit("/api/memory/followup/done", { id: f.id }, "わかりました"));
+    frag.append(f.text, " ", el("span", "muted small", `(${daysAgo(f.ts)})`), " ", b);
     return frag;
   });
   fillList($("mistakes"), s.mistakes, (m) => {
     const frag = document.createDocumentFragment();
-    frag.append(m.pattern + " ×" + Math.round(m.count) + ": ", el("span", "wrong", m.wrong), " → ", el("span", "right", m.right));
+    const b = el("button", "link-btn act", "外す");
+    b.type = "button";
+    b.title = "このミスを一覧から外す(気にしなくていい・まちがった判定のとき)";
+    b.addEventListener("click", () => {
+      if (confirm(`「${m.pattern}」をよくあるミスから外しますか?`)) memoryEdit("/api/memory/mistake/forget", { text: m.pattern }, "外しました");
+    });
+    frag.append(el("strong", "", m.pattern), ` ×${Math.max(1, Math.round(m.count))}`, b);
+    const ex = (m.examples && m.examples.length ? m.examples : [[m.wrong, m.right]]).slice(0, 3);
+    for (const [w, r] of ex) {
+      const line = el("div", "ex");
+      line.append(el("span", "wrong", w), " → ", el("span", "right", r));
+      frag.append(line);
+    }
     return frag;
   });
-  fillList($("episodes"), (s.episodes || []).slice().reverse(), (e) => e.summary);
+  fillList($("resolved"), (s.resolved || []).slice().reverse(), (r) => {
+    const frag = document.createDocumentFragment();
+    frag.append("✅ " + r.pattern + " ", el("span", "muted small", `(前は「${r.wrong}」)`));
+    return frag;
+  });
+  const lr = s.learner || {};
+  const stats = [];
+  if (lr.messages >= 3) stats.push(`発話の長さ: 平均 ${Math.round(lr.words)} 語`, `日本語で話す割合: ${Math.round((lr.ja || 0) * 100)}%`);
+  if ((s.level_votes || []).length) stats.push(`最近のレベル判定: ${s.level_votes.slice(-5).join(" ")}(多数決)`);
+  $("learnerStats").textContent = stats.join("・");
+  fillList($("episodes"), (s.episodes || []).slice().reverse(), (e) => {
+    const frag = document.createDocumentFragment();
+    frag.append(el("span", "ep-date", shortDate(e.ts)), e.summary);
+    if (e.topics && e.topics.length) {
+      const tags = el("span", "ep-topics");
+      for (const t of e.topics) tags.append(el("span", "tag", t));
+      frag.append(tags);
+    }
+    return frag;
+  });
+  const info = [];
+  if (s.last_sleep) info.push(`最後に眠ったのは ${daysAgo(s.last_sleep)}(${shortDate(s.last_sleep)})です。`);
+  if (s.sleep_error) info.push(`前回は整理に失敗しました(${s.sleep_error})。しばらくしてから自動で試し直します。`);
+  if (s.unreflected) info.push(`振り返り待ちの会話が ${s.unreflected} 件あります(会話が途切れたときに自動でやり直します)。`);
+  $("sleepInfo").textContent = info.join(" ");
 }
 
 // ---------------------------------------------------------------------------
@@ -216,13 +383,31 @@ $("sleepBtn").addEventListener("click", async () => {
   b.disabled = true;
   b.textContent = "眠っています…";
   try {
-    const j = await sendJSON("POST", "/api/sleep");
-    if (!j.ok) toast("整理する新しい会話がまだありません。");
+    const j = await sendJSON("POST", "/api/sleep", {});
+    if (j.ok) toast("記憶を整理しました");
+    else toast(j.nothing ? "整理する新しい会話がまだありません。" : "整理できませんでした: " + (j.error || "もう眠っています"), 5000);
     await load();
   } catch (e) { toast("失敗しました: " + e.message); }
   b.disabled = false;
   b.textContent = "いま眠らせる(記憶を整理)";
 });
+
+$("factAdd").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const key = $("factKey").value.trim().toLowerCase().replace(/\s+/g, "_");
+  const value = $("factValue").value.trim();
+  if (!key || !value) return;
+  memoryEdit("/api/memory/fact", { subject: $("factSubject").value, key, value }, "覚えました").then(() => {
+    $("factKey").value = "";
+    $("factValue").value = "";
+  });
+});
+for (const k of KEY_ORDER) {
+  const o = el("option");
+  o.value = k;
+  o.label = KEY_JA[k];
+  $("factKeys").appendChild(o);
+}
 
 $("resetAbc").addEventListener("click", async () => {
   if (!confirm("ナビの気持ちを、設定した性格どおりの状態に戻します。よろしいですか?")) return;

@@ -14,8 +14,9 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 
 @dataclass(frozen=True)
@@ -77,7 +78,7 @@ class Growth:
     def __init__(self) -> None:
         self.turns = 0
         self.best_level = 0
-        self.history: List[Tuple[int, int]] = []   # (turn, level) 昇格ログ
+        self.history: List[Tuple[int, int, float]] = []   # (turn, level, 時刻) 昇格ログ
 
     def stage(self, memory: int, bond: float) -> Stage:
         cur = STAGES[0]
@@ -94,9 +95,25 @@ class Growth:
         st = self.stage(memory, bond)
         if st.level > self.best_level:
             self.best_level = st.level
-            self.history.append((self.turns, st.level))
+            self.history.append((self.turns, st.level, time.time()))
             return st
         return None
+
+    def needs(self, memory: int, bond: float) -> Optional[Dict[str, float]]:
+        """次の段階まで足りないもの(会話の回数・覚えたこと・親密度)。最終段階なら None。"""
+        cur = self.stage(memory, bond)
+        if cur.level + 1 >= len(STAGES):
+            return None
+        nxt = STAGES[cur.level + 1]
+        return {"turns": max(0, nxt.need_turns - self.turns), "memory": max(0, nxt.need_memory - memory),
+                "bond": round(max(0.0, nxt.need_bond - bond), 1)}
+
+    def reached(self) -> List[Dict[str, float]]:
+        """いつ、どの段階になったか(古い記録には時刻がない)。"""
+        out = []
+        for h in self.history:
+            out.append({"turn": h[0], "level": h[1], "ts": h[2] if len(h) > 2 else 0.0})
+        return out
 
     def progress(self, memory: int, bond: float) -> Tuple[Stage, Optional[Stage], float]:
         cur = self.stage(memory, bond)
@@ -116,4 +133,4 @@ class Growth:
     def load(self, d: dict) -> None:
         self.turns = int(d.get("turns", 0))
         self.best_level = int(d.get("best_level", 0))
-        self.history = [tuple(x) for x in d.get("history", [])]
+        self.history = [tuple(x) for x in d.get("history", []) if isinstance(x, (list, tuple)) and len(x) >= 2]

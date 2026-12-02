@@ -22,7 +22,9 @@ Pages から開いた場合は、画面がこの PC のサーバ (http://127.0.0
   GET  /api/profile/export   設定を JSON ファイルで書き出す
   POST /api/profile/import   JSON を検証して返す(保存はしない。画面で確かめてから保存)
   POST /api/abc/reset        内面状態を性格の基準値に戻す
-  POST /api/sleep            いま記憶を整理させる
+  POST /api/sleep            いま記憶を整理させる({"ok", "summary", "error"})
+  POST /api/memory/forget・/fact・/trait/forget・/mistake/forget・/followup/done
+                             覚えたことを忘れる・直す(成長画面から。memory_api.py)
   GET  /api/events           裏で起きたこと(添削・成長・自発発話)を SSE で受け取る
   GET  /api/diary            日記(journal.jsonl)の末尾
   POST /api/stt              録音(audio/wav・webm など)→ {"text", "advice", ...} Whisper で書き起こす(stt.py)
@@ -119,6 +121,7 @@ from . import persona
 from . import voice_catalog
 from .api import CharacterAPI
 from .learn import mount_learning
+from .memory_api import mount_memory
 from .navis import NaviHub, mount_navis
 from .hearlog import HearingLog
 from .stt import MODELS as STT_MODELS
@@ -128,7 +131,7 @@ from .remote import COOKIE, COOKIE_MAX_AGE, RemoteHub, is_loopback
 # 画面 (talk/web) が使う API の版。画面が新しい API を使うようにしたら上げる(common.js の API_VERSION と同じ値)。
 # 画面のファイルは毎回ディスクから読まれるので、コードを更新してサーバを起動し直さないと
 # 「新しい画面 + 古いサーバ」になる。画面はこの値を見て「サーバを起動し直して」と案内する。
-API_VERSION = 11
+API_VERSION = 12
 LOOPBACK_NAMES = {"127.0.0.1", "localhost", "::1"}
 REMOTE_PC_ONLY = {"/api/remote/info", "/api/remote/reissue", "/api/remote/pc", "/api/remote/interim"}
 REMOTE_EVENTS = {"chat_user", "chat_delta", "chat_done", "chat_error", "proactive", "mic_state",
@@ -649,7 +652,9 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
     @app.post("/api/sleep")
     def sleep() -> Dict[str, Any]:
         summary = navi.sleep()
-        return {"ok": summary is not None, "summary": summary}
+        return {"ok": summary is not None, "summary": summary,
+                "error": "" if summary is not None else (navi.sleep_error or ""),
+                "nothing": summary is None and navi.turns_since_sleep < 1}
 
     @app.get("/api/diary")
     def diary(n: int = 50) -> Dict[str, Any]:
@@ -837,6 +842,7 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
     # ------------------------------------------------------------------
     mount_learning(app, navi)                 # 英語の学習(learn.py)
     mount_navis(app, hub, studio)             # 複数のナビ(navis.py)
+    mount_memory(app, navi)                   # 記憶の手直し(memory_api.py)
 
     character_api = CharacterAPI(navi, studio)
     character_api.mount(app)

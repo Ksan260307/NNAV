@@ -113,8 +113,9 @@ async function fixHearing(wrap) {
     bubble.textContent = j.text;
     const old = wrap.querySelector(".heard-fix");
     if (old) old.remove();
-    const msg = j.learned.length ? "🎧 覚えました: " + j.learned.map(([h, m]) => `${h} → ${m}`).join("、")
-      : "🎧 直しました(辞書に覚える言葉はありませんでした)";
+    const msg = (j.learned.length ? "🎧 覚えました: " + j.learned.map(([h, m]) => `${h} → ${m}`).join("、")
+      : "🎧 直しました(辞書に覚える言葉はありませんでした)")
+      + (j.forgot && j.forgot.length ? "。聞き間違いから覚えたことは忘れました: " + j.forgot.join("、") : "");
     wrap.insertBefore(el("div", "heard-fix", msg), wrap.querySelector(".actions"));
     if (confirm("直した文で、もう一度ナビに話しかけますか?")) send(j.text, "text");
   } catch (e) {
@@ -270,6 +271,9 @@ function showReflection(ev) {
   }
   for (const g of ev.good || []) parts.push(el("span", "learned", "👏 いい表現: " + g));
   for (const t of ev.taught || []) parts.push(el("span", "learned", "📘 覚えたい表現: " + t));
+  for (const c of ev.changed || []) parts.push(el("span", "learned", "📝 覚え直しました: " + c));
+  for (const f of ev.forgotten || []) parts.push(el("span", "learned", "🧹 忘れました: " + f));
+  for (const f of ev.followups || []) parts.push(el("span", "learned", "📅 あとで聞きますね: " + f));
   for (const [heard, meant] of ev.heard_fixes || []) {
     parts.push(el("span", "learned", `🎧 聞き間違いを覚えました: ${heard} → ${meant}(次から自動で直します。設定画面の「聞き取りの辞書」で変えられます)`));
   }
@@ -680,6 +684,13 @@ function showUsed(wrap, used) {
   wrap.insertBefore(note, wrap.querySelector(".actions"));
 }
 
+/** ナビが前に教えた表現を、自分の言葉で使えた */
+function showAdopted(wrap, adopted) {
+  if (!wrap || !adopted || !adopted.length) return;
+  const note = el("div", "used-note", "🎉 教わった表現を使えました: " + adopted.map((a) => `"${a}"`).join("、"));
+  wrap.insertBefore(note, wrap.querySelector(".actions"));
+}
+
 function showHeardFix(wrap, text, fixed) {
   if (!fixed || !fixed.length) return;
   wrap.querySelector(".bubble").textContent = text;
@@ -748,6 +759,7 @@ async function send(text, source, alts = [], segments = [], extra = {}) {
             setMsgId(userEl, ev.id);
             showHeardFix(userEl, ev.text, ev.fixed);
             showUsed(userEl, ev.used);
+            showAdopted(userEl, ev.adopted);
           } else if (ev.type === "delta") {
             if (!naviEl) {
               naviEl = addMessage({ role: "assistant", text: "" });
@@ -838,6 +850,7 @@ function onPhoneChat(ev) {
         const w = addMessage({ role: "user", text: ev.text });
         setMsgId(w, ev.id);
         showUsed(w, ev.used);
+        showAdopted(w, ev.adopted);
       }
       phoneChat.el = null;
       setAvatar("thinking");

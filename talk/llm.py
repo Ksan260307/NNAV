@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Iterator, List, Literal, Optional, Type, TypeVar
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from .config import Config
 
@@ -30,11 +30,30 @@ class FactItem(BaseModel):
         description="'user' for facts about the operator, 'navi' for facts about the Navi "
                     "itself (e.g. the name the operator gave it).")
     key: str = Field(description="short snake_case attribute, e.g. name, job, hometown, "
-                                 "likes, pet, family, goal, weekend_plan")
-    value: str = Field(description="the value, short, in English")
+                                 "lives_in, likes, dislikes, hobbies, pets, family, goal, weekend_plan. "
+                                 "For someone else in the operator's life, put who it is in the key "
+                                 "(e.g. sister_job, friend_name, dog_name).")
+    value: str = Field(description="the value, short, in English (one item per fact: two likes are "
+                                   "two facts)")
     single_valued: bool = Field(description="true if the attribute can only have one value "
                                             "at a time (name, job, hometown); false if it "
                                             "can have many (likes, hobbies)")
+
+
+class FactRef(BaseModel):
+    subject: Literal["user", "navi"] = Field(description="'user' or 'navi', as in facts")
+    key: str = Field(description="the attribute, as in facts (e.g. pets, job, likes)")
+    value: str = Field(description="the value that is no longer true or was wrong (e.g. 'a car'). "
+                                   "Empty string to forget the whole attribute.")
+
+
+def _fill_lists(data: Any, names: tuple) -> Any:
+    """新しく足した一覧の項目は、返事に無くても空として読む(古い返事・CLI の返事でも全体を捨てない)。"""
+    if isinstance(data, dict):
+        for k in names:
+            if data.get(k) is None:
+                data[k] = []
+    return data
 
 
 class Correction(BaseModel):
@@ -111,6 +130,19 @@ class Reflection(BaseModel):
         description="how this exchange affects the Navi's own feelings (ABC model "
                     "observation). Score it from the Navi's point of view, given its "
                     "personality.")
+    forget: List[FactRef] = Field(
+        description="already-known facts that the operator said are no longer true, were wrong, or "
+                    "asked the Navi to forget (e.g. 'I don't have a car anymore', 'I quit my job', "
+                    "'forget that'). Empty if none.")
+    followups: List[str] = Field(
+        description="upcoming plans or ongoing events the operator mentioned that a friend would ask "
+                    "about later (e.g. 'job interview on Friday 2026-12-05', 'trip to Kyoto next "
+                    "week'). Write absolute dates when you can. 0-2 items, empty if none.")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _new_lists(cls, data: Any) -> Any:
+        return _fill_lists(data, ("forget", "followups"))
 
 
 class SleepResult(BaseModel):
@@ -122,6 +154,16 @@ class SleepResult(BaseModel):
                                                "you talk, your relationship with the operator")
     traits: List[str] = Field(description="up to 5 short phrases for your most defining "
                                           "traits right now")
+    topics: List[str] = Field(description="1-4 short topic words for what you talked about "
+                                          "(e.g. 'soccer', 'job interview')")
+    followups: List[str] = Field(description="0-3 things to ask the operator about next time: their "
+                                             "upcoming plans or ongoing events, with absolute dates "
+                                             "when you can. Empty if none.")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _new_lists(cls, data: Any) -> Any:
+        return _fill_lists(data, ("topics", "followups"))
 
 
 class CoachFix(BaseModel):
