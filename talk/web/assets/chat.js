@@ -922,6 +922,7 @@ function connectEvents() {
         if (ev.summary && ev.reason !== "learned") sysLine(`設定が変わりました: ${ev.summary}`);
         break;
       case "notice": if (/失敗|エラー|error/i.test(ev.message)) toast(ev.message, 5000); break;
+      case "navi_switched": location.reload(); break;   // ほかの画面でナビを切り替えた
       default: break;     // 成長・内面の通知は成長画面で見る
     }
   };
@@ -1049,6 +1050,7 @@ async function init() {
   if (!ok) return;
   remote.enabled = !!ok.remote;
   state.local = ok.llm === "local";
+  naviPicker.mount($("naviPick"));
   // Whisper が使えるサーバなら録音する(準備中でも録音し、届かなければ Chrome の結果を使う)
   whisper.on = !!(ok.stt && ok.stt.engine === "whisper" && !ok.stt.error
     && navigator.mediaDevices && (micRec.supported || window.MediaRecorder));
@@ -1057,6 +1059,7 @@ async function init() {
     const j = await getJSON("/api/state");
     $("naviName").textContent = j.name;
     document.title = `${j.name} — Navi English Talk`;
+    naviPicker.paint($("avatar"), j.hue);
     tts.readings = j.readings || [];
     tts.setServerVoice(j.voice);             // PC で作る声(Kokoro / Piper)なら、PC に声を頼む
     state.speechLang = store.get("speechLang", "") || j.speech.lang || "en-US";   // 設定画面で選べる
