@@ -20,13 +20,17 @@
   </div>
 
   <nav class="toc" aria-label="目次">
-    <a href="#sec-you">あなた</a><a href="#sec-navi">ナビ</a><a href="#sec-talk">しゃべり方</a>
+    <a href="#sec-navis">ナビの切り替え</a><a href="#sec-you">あなた</a><a href="#sec-navi">ナビ</a><a href="#sec-talk">しゃべり方</a>
     <a href="#sec-topics">話題</a><a href="#sec-persona">性格</a><a href="#sec-voice">声</a>
     <a href="#sec-preview">確認</a><a href="#sec-history">履歴</a><a href="#sec-hear">聞き取り</a><a href="#sec-api">API</a>
     <a href="#sec-conn">接続先</a>
   </nav>
 
   <main class="content">
+    <section class="card" id="sec-navis">
+      <h2>ナビ <span class="muted small">複数のナビを作って、切り替えて話せます。この下の設定は、いま話しているナビのものです</span></h2>
+      <div id="naviManager"><p class="muted small">読み込んでいます…</p></div>
+    </section>
     <form id="profileForm" autocomplete="off">
       <fieldset id="formSet" class="plain" disabled>
       <p class="muted small" id="loading">設定を読み込んでいます…</p>
@@ -441,6 +445,7 @@
 <script src="assets/common.js"></script>
 <script src="assets/voice.js"></script>
 <script src="assets/recorder.js"></script>
+<script src="assets/navis.js"></script>
 <script src="assets/settings.js"></script>
 </body>
 </html>

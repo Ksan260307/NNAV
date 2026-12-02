@@ -112,6 +112,7 @@ def main() -> None:
 
     from talk.daemon import NaviDaemon
     from talk.navi import TalkNavi
+    from talk.navis import NaviHub
     from talk.server import create_app
 
     if args.mock:
@@ -121,6 +122,9 @@ def main() -> None:
         print("[System] --mock: Claude を呼ばずに起動しました(返事は固定文です)。")
     else:
         navi = TalkNavi(cfg, llm=make_llm(cfg))
+
+    # 複数のナビ: 前に話していたナビから始める(navis.json)。以下の navi は、いま話しているナビに渡る
+    navi = NaviHub(cfg, navi)
 
     if cfg.daemon_enabled:
         NaviDaemon(navi).start()
@@ -178,7 +182,7 @@ def main() -> None:
         uvicorn.run(create_app(navi, stt=stt, studio=studio), host=bind_host, port=cfg.port,
                     log_level="warning")
     finally:
-        navi.save()
+        navi.save_all()
 
 
 if __name__ == "__main__":

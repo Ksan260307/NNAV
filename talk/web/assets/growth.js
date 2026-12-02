@@ -233,9 +233,11 @@ $("resetAbc").addEventListener("click", async () => {
   const health = await checkServer();
   if (!health || health.outdated) return;
   await load();
+  naviPicker.mount($("naviPick"));
   const es = new EventSource(api("/api/events"));
   es.onmessage = (m) => {
     const ev = JSON.parse(m.data);
+    if (ev.type === "navi_switched") { location.reload(); return; }
     if (ev.type === "status") render(ev.status);
     if (ev.type === "stage_up") toast(`✨ 成長しました → Lv.${ev.level} ${ev.code}(${ev.name})`, 6000);
   };
