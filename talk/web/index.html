@@ -10,7 +10,7 @@
 <div class="app">
   <header class="top">
     <div class="avatar" id="avatar" aria-hidden="true"><span class="eye"></span><span class="eye"></span></div>
-    <div class="who"><strong id="naviName">Navi</strong></div>
+    <button type="button" class="who navi-pick" id="naviPick" title="ナビを切り替える・新しいナビを作る"><strong id="naviName">Navi</strong><span class="caret" aria-hidden="true">▾</span></button>
     <nav class="nav">
       <button class="icon-btn" id="remoteBtn" type="button" title="スマホをコントローラーにする(QR コード)">📱</button>
       <button class="icon-btn" id="ttsQuick" type="button" title="読み上げ ON/OFF">🔊</button>
@@ -67,6 +67,7 @@
 <script src="assets/common.js"></script>
 <script src="assets/voice.js"></script>
 <script src="assets/recorder.js"></script>
+<script src="assets/navis.js"></script>
 <script src="assets/chat.js"></script>
 </body>
 </html>

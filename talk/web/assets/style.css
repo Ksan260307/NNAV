@@ -817,3 +817,33 @@ mark.target-hl { background: none; color: inherit; text-decoration: underline 2p
 .ask-note { margin-top: 6px; padding: 8px 12px; border-radius: 12px; font-size: 13px; background: var(--surface-2); border: 1px solid var(--line); max-width: 100%; display: flex; flex-direction: column; gap: 4px; }
 .ask-ex { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; }
 .ask-ex strong { font-size: 14px; }
+
+/* ---- 複数のナビ: 切り替え(会話・成長の名前のボタン)と、設定画面の「ナビ」 ---- */
+.navi-pick { flex: 0 1 auto; display: flex; align-items: baseline; gap: 6px; min-width: 0; padding: 2px 6px; margin: 0 auto 0 -6px; border: 1px solid transparent; border-radius: 10px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.navi-pick:hover, .navi-pick[aria-expanded=true] { border-color: var(--line); background: var(--surface-2); }
+.navi-pick .caret { color: var(--muted); font-size: 12px; flex: none; }
+.navi-pick .sub { margin: 0; padding: 0; border: 0; }
+.navi-pick strong { flex: 0 1 auto; min-width: 0; }   /* 長い名前は … で切る(▾ は残す) */
+@media (max-width: 420px) {                           /* スマホ幅: 名前のボタンの場所をあける */
+  .top { gap: 8px; }
+  .nav { gap: 4px; }
+  .nav .icon-btn, .top > .icon-btn { padding: 6px 7px; }
+}
+.navi-pop { position: fixed; z-index: 30; width: min(380px, calc(100vw - 16px)); max-height: 75vh; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: 14px; border: 1px solid var(--line); background: var(--surface); box-shadow: 0 8px 28px rgba(0, 0, 0, .18); }
+.navi-pop-head { font-size: 12px; font-weight: 600; color: var(--muted); }
+.navi-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.navi-row { width: 100%; display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; border: 1px solid transparent; background: none; color: var(--text); font: inherit; text-align: left; }
+.navi-row:hover:not([disabled]) { background: var(--surface-2); }
+.navi-row[disabled] { cursor: default; border-color: var(--accent); }
+.navi-dot { flex: none; width: 24px; height: 24px; border-radius: 8px; background: linear-gradient(135deg, var(--accent), var(--accent-2)); }
+.navi-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; overflow-wrap: anywhere; }
+.navi-add summary { cursor: pointer; color: var(--accent); font-size: 13px; font-weight: 600; }
+.navi-new { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.navi-new input[type=text], .navi-new select { width: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text); font: inherit; font-size: 14px; }
+.navi-new .chip-btn { align-self: flex-start; }
+.navi-new p { margin: 0; }
+.navi-list.manage { gap: 8px; }
+.navi-list.manage .navi-item { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); }
+.navi-list.manage .navi-item.current { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.navi-list.manage .row-chips { margin: 0 0 0 auto; }
+.danger-chip { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }

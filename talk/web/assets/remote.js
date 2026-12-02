@@ -737,6 +737,9 @@ function onEvent(ev) {
     case "mic_state":
       setMic(ev);
       break;
+    case "navi_switched":
+      location.reload();     // PC でナビを切り替えた
+      return;
     case "profile":
       $("naviName").textContent = ev.name;
       document.title = `${ev.name} コントローラー`;
