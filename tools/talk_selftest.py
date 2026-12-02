@@ -2292,6 +2292,134 @@ def test_learning_ai(tmp: str) -> None:
           and "state.local" in chat_js)
 
 
+def test_navis(tmp: str) -> None:
+    """複数のナビ: 作る・切り替える・消す。ナビごとのファイルと、共有するもの(設定・学習・通知)。"""
+    print("[navis]")
+    from talk import navis as nv
+    from talk.local_llm import LocalLLM
+
+    os.makedirs(tmp, exist_ok=True)
+    base = Config.load(os.path.join(tmp, "data"))
+    ncfg = nv.NaviConfig(base, os.path.join(base.data_dir, "navis", "x1"))
+    check("ナビの設定: ナビごとのファイルはナビのフォルダ、ほかは共有",
+          ncfg.file("state.json").endswith(os.path.join("navis", "x1", "state.json"))
+          and ncfg.file("learning.json") == base.file("learning.json") and ncfg.file("api_keys.json") == base.file("api_keys.json")
+          and ncfg.data_dir == base.data_dir)
+    ncfg.speech_lang = "en-GB"
+    check("ナビの設定: 設定値は全体と同じもの(書き換えも全体に効く)", base.speech_lang == "en-GB")
+    base.speech_lang = "en-US"
+
+    main = TalkNavi(base, llm=FakeLLM())
+    main.set_profile({"user_name": "Ken", "user_level": "A2", "vocab": [{"word": "Kyohei", "heard": ["Kelly"]}]})
+    list(main.chat("Hello, I'm Ken."))
+    hub = nv.NaviHub(base, main)
+    check("hub: 最初はいままでのナビ 1 体(main)", hub.current_id == nv.MAIN and [n["name"] for n in hub.list()] == ["Navi"]
+          and hub.name == "Navi" and hub.profile is main.profile)
+    q = hub.bus.subscribe()
+    info = hub.create("Luna", "cool")
+    luna = hub.get(info["id"])
+    check("作る: 名前・性格のプリセット・あなたのこと(名前・レベル・聞き取りの辞書)を引き継ぐ",
+          info["name"] == "Luna" and info["preset"] == "cool" and luna.profile.user_name == "Ken"
+          and luna.profile.user_level == "A2" and len(luna.profile.vocab) == 1 and info["hue"] != 0)
+    check("作る: 作ったナビに切り替わり、通知が届く", hub.current_id == info["id"] and hub.name == "Luna"
+          and any(e["type"] == "navi_switched" and e["id"] == info["id"] for e in _drain(q)))
+    check("作る: 学習と通知は共有、会話・記憶はナビごと", luna.learning is main.learning and luna.bus is main.bus
+          and luna.history == [] and len(main.history) == 2)
+    list(hub.chat("Nice to meet you, Luna."))
+    folder = os.path.join(base.data_dir, "navis", info["id"])
+    check("ナビごとのファイル: 新しいナビのフォルダに会話・性格・日記", len(luna.history) == 2 and len(main.history) == 2
+          and all(os.path.exists(os.path.join(folder, f)) for f in ("state.json", "profile.json", "journal.jsonl"))
+          and not os.path.exists(os.path.join(folder, "learning.json")))
+    check("作る: 名前が空なら ValueError", _raises(ValueError, hub.create, "  "))
+
+    # 起動し直す: 前に話していたナビから
+    hub.save_all()
+    main2 = TalkNavi(Config.load(base.data_dir), llm=FakeLLM())
+    hub2 = nv.NaviHub(Config.load(base.data_dir), main2)
+    check("起動し直すと、前に話していたナビから(会話も残る)", hub2.current_id == info["id"] and hub2.name == "Luna"
+          and len(hub2.history) == 2 and [n["name"] for n in hub2.list()] == ["Navi", "Luna"])
+
+    hub.current._talk_lock.acquire()
+    try:
+        check("切り替え: 返事の途中は切り替えない", _raises(RuntimeError, hub.select, nv.MAIN))
+    finally:
+        hub.current._talk_lock.release()
+    hub.select(nv.MAIN)
+    check("切り替え: main に戻る", hub.current_id == nv.MAIN and hub.name == "Navi" and len(hub.history) == 2)
+    check("消す: 最初のナビ・いま話しているナビ・知らないナビは消せない", _raises(PermissionError, hub.delete, nv.MAIN)
+          and _raises(KeyError, hub.delete, "nope"))
+    hub.select(info["id"])
+    check("消す: いま話しているナビは消せない", _raises(RuntimeError, hub.delete, info["id"]))
+    hub.select(nv.MAIN)
+    hub.delete(info["id"])
+    trash = os.path.join(base.data_dir, "navis", ".trash")
+    check("消す: すぐには消さず、ゴミ箱のフォルダへ", [n["id"] for n in hub.list()] == [nv.MAIN]
+          and not os.path.exists(folder) and len(os.listdir(trash)) == 1)
+    for k in range(nv.MAX_NAVIS - 1):
+        hub.create(f"N{k}", select=False)
+    check(f"作る: {nv.MAX_NAVIS} 体まで", _raises(OverflowError, hub.create, "One more") and hub.current_id == nv.MAIN)
+
+    lbase = Config.load(os.path.join(tmp, "local"))
+    lmain = TalkNavi(lbase, llm=LocalLLM(seed=1))
+    lhub = nv.NaviHub(lbase, lmain)
+    lid = lhub.create("Mio")["id"]
+    check("ローカル版: 話し相手(会話の流れ)はナビごとに分ける", isinstance(lhub.get(lid).llm, LocalLLM)
+          and lhub.get(lid).llm is not lmain.llm)
+
+    try:
+        from fastapi.testclient import TestClient
+    except Exception as exc:
+        print(f"  skip api ({exc})")
+        return
+    from talk.remote import COOKIE
+    from talk.server import REMOTE_EVENTS, create_app
+
+    navi = TalkNavi(Config.load(os.path.join(tmp, "api")), llm=FakeLLM())
+    navi.set_profile({"user_name": "Ken"})
+    c = TestClient(create_app(navi, trusted_hosts=["testserver"]))
+    r = c.get("/api/navis").json()
+    check("API: ナビの一覧(性格のプリセットつき)", r["current"] == "main" and len(r["navis"]) == 1 and r["presets"]
+          and r["navis"][0]["deletable"] is False and r["max"] == nv.MAX_NAVIS and r["navis"][0]["stage_name"])
+    r = c.post("/api/navis", json={"name": "Rock", "preset": "coach"}).json()
+    rock = r["created"]
+    st = c.get("/api/state").json()
+    check("API: 作って切り替える(会話画面の名前・色も変わる)", r["current"] == rock and st["name"] == "Rock"
+          and st["navi"] == rock and st["hue"] != 0 and st["messages"] == []
+          and c.get("/api/profile").json()["profile"]["user_name"] == "Ken" and c.get("/api/health").json()["navi"] == rock)
+    with c.stream("POST", "/api/chat", json={"text": "Hi Rock!"}) as resp:
+        body = "".join(resp.iter_text())
+    check("API: 切り替えたナビと話す", '"done"' in body and len(c.get("/api/state").json()["messages"]) == 2
+          and navi.history == [])
+    check("API: 名前が空なら 400・知らないナビは 404・本文がなければ 422",
+          c.post("/api/navis", json={"name": ""}).status_code == 400
+          and c.post("/api/navis/nope/select", json={}).status_code == 404
+          and c.post(f"/api/navis/{rock}/select").status_code == 422)
+    r = c.post("/api/navis/main/select", json={}).json()
+    check("API: main に戻る", r["current"] == "main" and c.get("/api/state").json()["name"] == "Navi")
+    check("API: 最初のナビは消せない", c.post("/api/navis/main/delete", json={}).status_code == 409)
+    r = c.post(f"/api/navis/{rock}/delete", json={}).json()
+    check("API: ナビを消す", [n["id"] for n in r["navis"]] == ["main"])
+    check("スマホにも切り替えを知らせる(読み込み直す)", "navi_switched" in REMOTE_EVENTS)
+
+    cfg_l = Config.load(os.path.join(tmp, "lan"))
+    cfg_l.remote_enabled = True
+    app = create_app(TalkNavi(cfg_l, llm=FakeLLM()))
+    phone = TestClient(app, base_url="http://192.168.1.20:8765", client=("192.168.1.30", 50012))
+    phone.cookies.set(COOKIE, app.state.remote.token)
+    check("LAN: スマホからはナビを作る・切り替えられない", phone.get("/api/navis").status_code == 403
+          and phone.post("/api/navis", json={"name": "X"}).status_code == 403)
+
+    web = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "talk", "web")
+    pages = {p: open(os.path.join(web, p), encoding="utf-8").read() for p in ("index.html", "growth.html", "settings.html")}
+    js = {f: open(os.path.join(web, "assets", f), encoding="utf-8").read() for f in ("chat.js", "remote.js", "settings.js", "growth.js")}
+    check("画面: 会話・成長の名前のボタンでナビを切り替える", all('id="naviPick"' in pages[p] and "assets/navis.js" in pages[p]
+                                                for p in ("index.html", "growth.html"))
+          and "naviPicker.mount" in js["chat.js"] and "naviPicker.mount" in js["growth.js"])
+    check("画面: 設定画面に「ナビ」の欄", 'id="sec-navis"' in pages["settings.html"] and 'id="naviManager"' in pages["settings.html"]
+          and "naviPicker.renderManager" in js["settings.js"])
+    check("画面: ほかの画面で切り替えたら読み込み直す", all("navi_switched" in js[f] for f in js))
+
+
 def main() -> None:
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -2318,6 +2446,7 @@ def main() -> None:
         test_learning(os.path.join(tmp, "n"))
         test_learning_plus(os.path.join(tmp, "o"))
         test_learning_ai(os.path.join(tmp, "p"))
+        test_navis(os.path.join(tmp, "q"))
     finally:
         time.sleep(0.2)
         shutil.rmtree(tmp, ignore_errors=True)

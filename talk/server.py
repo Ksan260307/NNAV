@@ -35,6 +35,9 @@ Pages から開いた場合は、画面がこの PC のサーバ (http://127.0.0
   POST /api/hearing/log/{id}               {"ref"} 記録に正しい文を付ける
   GET  /api/hearing/log/{id}/audio         記録の録音
   POST /api/hearing/fix      {"id", "text"} 声で送った発言の聞き間違いを直す(辞書に覚える)
+  GET  /api/navis            ナビの一覧(いま話しているナビ・作れる性格のプリセット)(navis.py)
+  POST /api/navis            {"name", "preset", "copy_user"} 新しいナビを作って、そのナビに切り替える
+  POST /api/navis/{id}/select・/delete  ナビを切り替える・消す(本文 {})
   GET  /api/learn/home       学習画面: 今日の予定・記録・教材・ロールプレイの一覧(learn.py)
   GET|POST /api/learn/review  復習するカード / 評価して次の日を決める
   GET|POST /api/learn/cards  カードの一覧 / 足す(会話の「⭐ 覚える」)。POST /api/learn/cards/{id}/delete
@@ -116,6 +119,7 @@ from . import persona
 from . import voice_catalog
 from .api import CharacterAPI
 from .learn import mount_learning
+from .navis import NaviHub, mount_navis
 from .hearlog import HearingLog
 from .stt import MODELS as STT_MODELS
 from .navi import ProfileConflict, TalkNavi, _describe_error
@@ -124,11 +128,11 @@ from .remote import COOKIE, COOKIE_MAX_AGE, RemoteHub, is_loopback
 # 画面 (talk/web) が使う API の版。画面が新しい API を使うようにしたら上げる(common.js の API_VERSION と同じ値)。
 # 画面のファイルは毎回ディスクから読まれるので、コードを更新してサーバを起動し直さないと
 # 「新しい画面 + 古いサーバ」になる。画面はこの値を見て「サーバを起動し直して」と案内する。
-API_VERSION = 10
+API_VERSION = 11
 LOOPBACK_NAMES = {"127.0.0.1", "localhost", "::1"}
 REMOTE_PC_ONLY = {"/api/remote/info", "/api/remote/reissue", "/api/remote/pc", "/api/remote/interim"}
 REMOTE_EVENTS = {"chat_user", "chat_delta", "chat_done", "chat_error", "proactive", "mic_state",
-                 "profile", "reflection", "stage_up", "interim", "hearing_advice"}
+                 "profile", "reflection", "stage_up", "interim", "hearing_advice", "navi_switched"}
 REMOTE_PAGES = {"/remote.html", "/remote.webmanifest"}   # LAN (スマホ) から開ける画面
 REMOTE_TEXT_MAX = 1000          # スマホの入力欄から送れる長さ
 REMOTE_MSG_KEYS = ("id", "role", "text", "proactive", "ja", "ts", "rating", "source")
@@ -237,7 +241,10 @@ def hearing_advice(audio: Dict[str, Any]) -> List[Dict[str, str]]:
 def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: Any = None,
                studio: Any = None) -> FastAPI:
     """studio = ナビの声を作る係 (tts.VoiceStudio)。None なら PC では声を作らない(ブラウザの声だけ)。"""
-    cfg = navi.cfg
+    # 複数のナビ (navis.py): 以下は hub を TalkNavi と同じように使う(いま話しているナビに渡る)
+    hub = NaviHub.wrap(navi)
+    navi = hub  # type: ignore[assignment]
+    cfg = hub.base                            # 設定は全体のもの(ナビごとのファイルは各ナビが持つ)
     app = FastAPI(title="Navi English Talk")
     if studio is not None and hasattr(studio, "on_event"):
         studio.on_event = navi.bus.publish        # ダウンロードの進み具合を設定画面へ
@@ -296,7 +303,7 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
     # ------------------------------------------------------------------
     @app.get("/api/health")
     def health() -> Dict[str, Any]:
-        return {"ok": True, "name": navi.name, "app": "navi-english-talk", "api": API_VERSION,
+        return {"ok": True, "name": navi.name, "navi": hub.current_id, "app": "navi-english-talk", "api": API_VERSION,
                 "remote": remote.enabled, "llm": "local" if getattr(navi.llm, "local", False) else "claude",
                 "stt": stt.status() if stt is not None else {"engine": "chrome", "ready": False}}
 
@@ -405,6 +412,8 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
             "messages": navi.recent_messages(40),
             "speech": {"lang": cfg.speech_lang, "rate": cfg.voice_rate},
             "voice": navi.profile.voice.to_dict(),
+            "navi": hub.current_id,
+            "hue": next((int(x.get("hue", 0)) for x in hub.items if x["id"] == hub.current_id), 0),
         }
 
     # ------------------------------------------------------------------
@@ -827,6 +836,7 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
     # (Cookie ではなく API キーで確かめるので、知らないサイトがキーなしで使うことはできない)
     # ------------------------------------------------------------------
     mount_learning(app, navi)                 # 英語の学習(learn.py)
+    mount_navis(app, hub, studio)             # 複数のナビ(navis.py)
 
     character_api = CharacterAPI(navi, studio)
     character_api.mount(app)

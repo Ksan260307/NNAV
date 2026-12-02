@@ -554,6 +554,12 @@ function listenOutside() {
     let ev;
     try { ev = JSON.parse(m.data); } catch { return; }
     if (ev.type === "voice_download") { onVoiceDownload(ev); return; }
+    if (ev.type === "navi_switched") {                 // ナビが変わると、この下の設定はすべて別のナビのもの
+      if (!isDirty()) { location.reload(); return; }
+      $("outsideText").textContent = `ナビが「${ev.name}」に切り替わりました。読み込み直すと、そのナビの設定になります。`;
+      $("outside").hidden = false;
+      return;
+    }
     if (ev.type !== "profile" || ev.rev === undefined || ev.rev === S.rev) return;
     if (!isDirty()) {
       try { applyLoaded(await getJSON("/api/profile")); } catch { return; }
@@ -1329,6 +1335,7 @@ function setupHearing() {
     await load();
     await loadVoiceCatalog();
     listenOutside();
+    naviPicker.renderManager($("naviManager"));
     loadHearing();
     loadHearList();
     loadApi();
