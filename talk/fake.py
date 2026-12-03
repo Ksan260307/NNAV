@@ -13,6 +13,12 @@ from .llm import (AskAnswer, AskExample, CoachFix, CoachResult, CoachTip, Correc
                   RetellResult, SleepResult)
 
 
+def _listed(transcript: str, head: str) -> List[str]:
+    """振り返りの文にある「見出し (for ...): a; b」の一覧。"""
+    m = re.search(re.escape(head) + r"[^:]*: (.+)", transcript)
+    return [x.strip() for x in m.group(1).split(";") if x.strip()] if m else []
+
+
 class FakeLLM:
     def __init__(self) -> None:
         self.calls: List[str] = []
@@ -74,11 +80,26 @@ class FakeLLM:
             r"\b(?:exam|interview|trip|test|party)\b[^.!?]*?\b(?:tomorrow|next week|on \w+day)\b", user, re.I)]
         taught = re.findall(r'useful phrase: "([^"]+)"', transcript.rsplit("\nnavi:", 1)[-1])
         traits = re.findall(r"I (?:really )?(love|hate) ([a-z ]+?)[.!]", transcript.rsplit("\nnavi:", 1)[-1])
+        m = re.search(r"\bmy (\w+) is in (?:the )?hospital\b", user, re.I)
+        if m:                                          # デリケートな話
+            facts.append(FactItem(subject="user", key=f"{m.group(1).lower()}_health", value="in the hospital",
+                                  single_valued=True, sensitive=True))
+        watch = _listed(transcript, "Mistake patterns to watch")
+        correct = []
+        if "third-person -s" in watch and re.search(r"\b(he|she) (goes|likes|plays)\b", user, re.I) and not corrections:
+            correct.append("third-person -s")
+        if "past tense" in watch and re.search(r"\b(went|played|watched|ate)\b", user, re.I):
+            correct.append("past tense")
+        plans = _listed(transcript, "Things the Navi planned to ask about")
+        done = plans[:1] if plans and re.search(r"\b(went well|it was (?:great|good|fine|bad)|i passed)\b", user, re.I) else []
+        topic = next((t for t in ("soccer", "jazz", "music", "work", "cooking", "movie", "exam") if t in low), "")
+        moment = f"We made a promise: {user.strip()[:80]}" if "promise" in low else ""
         return Reflection(facts=facts, corrections=corrections, good_expressions=[],
                           taught_expressions=taught,
                           navi_traits=["curious about people"] + [f"{v}s {o}" for v, o in traits],
                           estimated_level="A2", user_sentiment=0.4, new_topic=bool(facts),
-                          misheard=misheard, navi_stimulus=stim, forget=forget, followups=followups)
+                          misheard=misheard, navi_stimulus=stim, forget=forget, followups=followups,
+                          correct_uses=correct, followups_done=done, topic=topic, moment=moment)
 
     def coach(self, system: str, text: str) -> Optional[CoachResult]:
         """添削のフェイク: 決まり(grammar.py)で見つけた間違いと、決まったひとこと。"""

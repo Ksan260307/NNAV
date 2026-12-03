@@ -38,6 +38,16 @@ class FactItem(BaseModel):
     single_valued: bool = Field(description="true if the attribute can only have one value "
                                             "at a time (name, job, hometown); false if it "
                                             "can have many (likes, hobbies)")
+    sensitive: bool = Field(description="true if this is a sensitive or painful personal matter (an illness, "
+                                        "a death, divorce, money or family trouble and the like) that a "
+                                        "friend would not bring up casually; otherwise false")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _defaults(cls, data: Any) -> Any:
+        if isinstance(data, dict) and data.get("sensitive") is None:
+            data["sensitive"] = False
+        return data
 
 
 class FactRef(BaseModel):
@@ -47,12 +57,16 @@ class FactRef(BaseModel):
                                    "Empty string to forget the whole attribute.")
 
 
-def _fill_lists(data: Any, names: tuple) -> Any:
-    """新しく足した一覧の項目は、返事に無くても空として読む(古い返事・CLI の返事でも全体を捨てない)。"""
+def _fill_lists(data: Any, names: tuple, texts: tuple = ()) -> Any:
+    """新しく足した項目は、返事に無くても空(一覧は []、文は "")として読む
+    (古い返事・CLI の返事でも全体を捨てない)。"""
     if isinstance(data, dict):
         for k in names:
             if data.get(k) is None:
                 data[k] = []
+        for k in texts:
+            if data.get(k) is None:
+                data[k] = ""
     return data
 
 
@@ -138,11 +152,23 @@ class Reflection(BaseModel):
         description="upcoming plans or ongoing events the operator mentioned that a friend would ask "
                     "about later (e.g. 'job interview on Friday 2026-12-05', 'trip to Kyoto next "
                     "week'). Write absolute dates when you can. 0-2 items, empty if none.")
+    correct_uses: List[str] = Field(
+        description="patterns from 'Mistake patterns to watch' that the operator's message used correctly "
+                    "(a clear, correct use of that form, not just avoiding it), copied exactly. Empty if none.")
+    followups_done: List[str] = Field(
+        description="items from 'Things the Navi planned to ask about' whose outcome or latest news the "
+                    "operator has now told, copied exactly. Empty if none.")
+    topic: str = Field(description="the main topic of this exchange in 1-3 English words (e.g. 'soccer', "
+                                   "'job interview'), or an empty string for greetings and small talk")
+    moment: str = Field(description="almost always an empty string. Only for a truly memorable moment worth "
+                                    "recalling together later (a shared joke, a funny mix-up, a promise, big "
+                                    "news): one short sentence from the Navi's point of view, e.g. 'We joked "
+                                    "that my favorite food is electricity.'")
 
     @model_validator(mode="before")
     @classmethod
     def _new_lists(cls, data: Any) -> Any:
-        return _fill_lists(data, ("forget", "followups"))
+        return _fill_lists(data, ("forget", "followups", "correct_uses", "followups_done"), ("topic", "moment"))
 
 
 class SleepResult(BaseModel):

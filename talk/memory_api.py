@@ -5,6 +5,9 @@
   POST /api/memory/trait/forget      {"text"}  ナビの個性・好みを消す
   POST /api/memory/mistake/forget    {"text"}  「よくあるミス」から外す
   POST /api/memory/followup/done     {"id"}    気にかけていること(予定)を、もう聞かなくていいことにする
+  POST /api/memory/topic/forget      {"text"}  話題の好みの記録を消す
+  POST /api/memory/moment/forget     {"id"}    ふたりの名場面を忘れる
+  POST /api/memory/taught/forget     {"text"}  教わった表現を使い直すのをやめる(一覧からも外す)
 
 どれも {"ok": true, "status": 成長画面の状態} を返す。直した値は「あなたが決めた値」として、
 声からの振り返りでは上書きされない。設定画面で決めた名前は、ここでは変えられない(409)。
@@ -66,3 +69,15 @@ def mount_memory(app: Any, navi: Any) -> None:
     @app.post("/api/memory/followup/done")
     def memory_followup_done(body: IdBody) -> Dict[str, Any]:
         return run(navi.close_followup, body.id)
+
+    @app.post("/api/memory/topic/forget")
+    def memory_topic_forget(body: TextBody) -> Dict[str, Any]:
+        return run(navi.forget_topic, body.text)
+
+    @app.post("/api/memory/moment/forget")
+    def memory_moment_forget(body: IdBody) -> Dict[str, Any]:
+        return run(navi.forget_moment, body.id)
+
+    @app.post("/api/memory/taught/forget")
+    def memory_taught_forget(body: TextBody) -> Dict[str, Any]:
+        return run(navi.forget_review, body.text)
