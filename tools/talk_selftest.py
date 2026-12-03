@@ -3622,7 +3622,7 @@ def test_navi_growth(tmp: str) -> None:
     atomic_write_json({"version": 1, "memory": {"daily": {day1: row, day2: row},
                                                 "episodes": [{"ts": t5, "date": day3, "summary": "We talked.", "topics": []}]},
                        "growth": {"turns": 30, "best_level": 2, "history": [[6, 1, t30], [25, 2, t5]]},
-                       "mood": {"bond": 25.0, "bond_day": today, "bond_today": 3.5},
+                       "mood": {"bond": 25.0, "bond_day": today, "bond_today": 3.5, "energy": 0.15},
                        "history": [{"id": "u1", "role": "user", "text": "hi", "ts": t30 + 60},
                                    {"id": "a1", "role": "assistant", "text": "Hello!", "ts": t30 + 61}]},
                       cfg_o.file("state.json"))
@@ -3637,6 +3637,11 @@ def test_navi_growth(tmp: str) -> None:
           str((og.days, og.days_since_met(), og.timeline, og.closeness)))
     check("前の形式: 今日増えた親密度は「会話」として記録に", old.mood.bond_log.get(today) == {"talk": 3.5}
           and old.mood.bond_days(1)[0]["total"] == 3.5, str(old.mood.bond_log))
+    last_in = old.mood.last_input_at
+    old.idle_tick(time.time())
+    check("前の形式: 最後に話しかけられた時刻を直近の会話から補い、休んだ分の元気が戻る(眠そうから始めない)",
+          abs(last_in - (t30 + 60)) < 1 and old.mood.energy > 0.6 and old.mood.label() != "sleepy",
+          str((last_in, t30 + 60, old.mood.energy, old.mood.label())))
 
 
 def main() -> None:
