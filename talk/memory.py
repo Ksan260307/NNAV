@@ -16,8 +16,10 @@ memory_rules.py の決まりでまとめる(「job」と「occupation」、「do
   english   … ユーザーの英語: 推定レベル(多数決)、繰り返すミスと、正しく使えた回数(続けて 3 回で克服)、
               練習の的、上手に使えた表現、教わった表現の復習の予定(間隔をあけて使い直す)、
               使った英単語(語彙)、1 日ごとの記録(連続日数)、発話の長さ・日本語の割合・質問する割合
-  self      … ナビ自身: 会話の中で育った好み・口癖・性格(薄れもする)と自己像
-  episodes  … 睡眠中に要約された「一緒に話したこと」の思い出(日付・話題つき)と、ふたりの名場面
+  self      … ナビ自身: 会話の中で育った好み・苦手・口癖・考え・性格(話した量に応じて薄れる。あなたが固定・
+              追加もできる)と自己像(段階つきの前の自己像)・成長日記・見た夢
+  episodes  … 睡眠中に要約された「一緒に話したこと」の思い出(1 日 1 つ。日付・話題つき)と、ふたりの名場面
+  hours     … あなたがよく話す時間帯(1 時間ごとの発言数。少しずつ薄れる)
   followups … あなたが話した予定やできごと(日付つき)。前は応援し、過ぎたら「どうだった?」と聞く
   topics    … 話題ごとの乗り方(回数・発話の長さ・気持ち)
   style     … 👍 / 👎 から学んだ、あなたの好きな話し方
@@ -58,6 +60,15 @@ def _norm(s: str) -> str:
 
 def _k(s: str) -> str:
     return _norm(s).lower().replace(" ", "_")
+
+
+def _f(v: Any, default: float = 0.0) -> float:
+    """読み込んだ値を数に(読めない・無限大なら default)。"""
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return default
+    return x if math.isfinite(x) else default
 
 
 @dataclass
@@ -142,8 +153,15 @@ class Memory:
     MAX_FACTS = 400
     MAX_MISTAKES = 60
     MAX_EXPRESSIONS = 80
-    MAX_EPISODES = 40
+    MAX_EPISODES = 60               # 思い出は 1 日 1 つなので、約 2 か月分
     MAX_TRAITS = 30
+    MAX_PINS = 10                   # 固定できる個性
+    TRAIT_CAP = 10.0                # 個性の強さの上限(1 つだけ強くなりすぎない)
+    TRAIT_SPROUT = 1.5              # これ未満は「芽生え」
+    TRAIT_CORE = 3.0                # これ以上は「しっかり」(薄れにくい)
+    TRAIT_DECAY_TURNS = 30          # この往復数ごとに個性・話題・話し方の好みが薄れる(眠った回数によらない)
+    MAX_DREAMS = 10
+    MAX_GROWTH_NOTES = 30
     MAX_FOLLOWUPS = 12
     FOLLOWUP_DAYS = 10
     FOLLOWUP_ASKS = 2
@@ -172,8 +190,17 @@ class Memory:
         self.learner: Dict[str, float] = {"messages": 0, "words": 0.0, "ja": 0.0, "q": 0.0}
         self.traits: Dict[str, float] = {}   # ナビの性格・好み・口癖 -> 強さ
         self.trait_ts: Dict[str, float] = {}  # 個性が最後に育った時刻
+        # 個性の詳しい記録: first(はじめて出た時刻)・n(出た回数)・pin(固定)・src(会話 / 睡眠 / あなた)・core
+        self.trait_meta: Dict[str, Dict[str, Any]] = {}
+        self._new_core: List[str] = []       # はじめて「しっかり」になった個性(ふたりの歩みに残す)
         self.self_description: str = ""     # 睡眠中に書き直される自己像
-        self.self_history: List[Dict[str, Any]] = []   # 前の自己像(新しい順ではなく古い順)
+        self.self_history: List[Dict[str, Any]] = []   # 前の自己像 {ts, text, level}(古い順)
+        self.self_level: int = 0             # いまの自己像を書いた段階
+        self.growth_notes: List[Dict[str, Any]] = []   # 成長日記 {ts, text, level}(睡眠のたびに 1 文)
+        self.dreams: List[Dict[str, Any]] = []         # 見た夢 {id, ts, text, told}
+        self.hours: List[float] = [0.0] * 24           # あなたが話した時間帯(1 時間ごと。少しずつ薄れる)
+        self.hours_day = ""
+        self.decay_turn = -1                 # 前に個性などを薄めたときの会話の回数(-1 = まだ。navi が決める)
         self.episodes: List[Dict[str, Any]] = []
         self.followups: List[Dict[str, Any]] = []
         # 第 2 弾: 克服・練習の的・復習・語彙・1 日ごとの記録・話題・話し方・名場面・ほめたこと
@@ -640,6 +667,7 @@ class Memory:
         self.learner["ja"] = round((1 - alpha) * float(self.learner.get("ja", 0.0)) + alpha * ja, 3)
         self.learner["q"] = round((1 - alpha) * float(self.learner.get("q", 0.0)) + alpha * q, 3)
         self.learner["messages"] = n + 1
+        self.note_hour(now)
         day = self._today(now)
         day["msgs"] += 1
         day["words"] += rules.english_words(text)
@@ -658,6 +686,36 @@ class Memory:
                 self.vocab_recent.extend([w, now] for w in shown)
                 del self.vocab_recent[:-20]
         return new
+
+    def note_hour(self, now: Optional[float] = None) -> None:
+        """あなたが話した時間帯を数える。日が変わるたびに 0.99 倍して、いまの暮らし方に少しずつ合わせる。"""
+        now = time.time() if now is None else now
+        dt = datetime.fromtimestamp(now)
+        day = dt.strftime("%Y-%m-%d")
+        if self.hours_day and day != self.hours_day:
+            try:
+                gap = (dt.date() - datetime.strptime(self.hours_day, "%Y-%m-%d").date()).days
+            except ValueError:
+                gap = 1
+            f = 0.99 ** min(max(1, gap), 400)
+            self.hours = [round(h * f, 3) for h in self.hours]
+        self.hours_day = day
+        self.hours[dt.hour] = round(self.hours[dt.hour] + 1.0, 3)
+
+    def usual_hours(self, n: int = 3) -> List[int]:
+        """よく話す時間帯(多い順。話した回数がまだ少ないうちは空)。"""
+        total = sum(self.hours)
+        if total < 10:
+            return []
+        ranked = sorted(range(24), key=lambda h: (-self.hours[h], h))
+        return [h for h in ranked[:n] if self.hours[h] >= 0.12 * total]
+
+    def hour_share(self, hour: int) -> float:
+        """その時間帯(前後 1 時間を含む)に話す割合。"""
+        total = sum(self.hours)
+        if total <= 0:
+            return 0.0
+        return sum(self.hours[(hour + d) % 24] for d in (-1, 0, 1)) / total
 
     def _today(self, now: Optional[float] = None) -> Dict[str, int]:
         key = _day_key(now or time.time())
@@ -723,75 +781,204 @@ class Memory:
     # ------------------------------------------------------------------
     # ナビ自身
     # ------------------------------------------------------------------
-    def grow_trait(self, trait: str, amount: float = 1.0, user_name: str = "") -> Optional[str]:
-        """個性を育てる(amount が負なら弱める)。言い換えはまとめ、逆の好みは新しいほうに。
+    def trait_level(self, v: float) -> str:
+        """個性の育ち具合: 芽生え・育ってきた・しっかり。"""
+        return "sprout" if v < self.TRAIT_SPROUT else "core" if v >= self.TRAIT_CORE else "growing"
+
+    def _meta(self, k: str) -> Dict[str, Any]:
+        m = self.trait_meta.get(k)
+        if m is None:
+            m = self.trait_meta[k] = {"first": self.trait_ts.get(k, time.time()), "n": 1, "pin": False, "src": "talk"}
+        return m
+
+    def _drop_trait(self, k: str) -> None:
+        self.traits.pop(k, None)
+        self.trait_ts.pop(k, None)
+        self.trait_meta.pop(k, None)
+
+    def _set_strength(self, k: str, v: float) -> None:
+        """強さを決める(上限 TRAIT_CAP)。はじめて「しっかり」になったら覚えておく(歩みに残す)。"""
+        v = min(self.TRAIT_CAP, v)
+        self.traits[k] = round(v, 4)
+        m = self._meta(k)
+        if v >= self.TRAIT_CORE and not m.get("core"):
+            m["core"] = time.time()
+            self._new_core.append(k)
+
+    def pop_new_core(self) -> List[str]:
+        out, self._new_core = self._new_core, []
+        return [k for k in out if k in self.traits]
+
+    def grow_trait(self, trait: str, amount: float = 1.0, user_name: str = "", src: str = "talk") -> Optional[str]:
+        """個性を育てる(amount が負なら弱める)。言い換えはまとめ、逆の好みは新しいほうに
+        (固定した個性は置き換えない)。AI の決まり文句・あなたについての文は個性にしない。
         育った(弱まった)個性の名前を返す。"""
         trait = rules.clean_value(trait, 60)
-        if rules.is_junk(trait) or rules.about_operator(trait, user_name):
+        if rules.is_junk(trait) or rules.about_operator(trait, user_name) or rules.is_ai_disclaimer(trait):
             return None
         now = time.time()
         for k in list(self.traits):
             if rules.similar_trait(k, trait):
-                self.traits[k] += amount
-                if self.traits[k] <= 0:
-                    del self.traits[k]
-                    self.trait_ts.pop(k, None)
-                else:
-                    self.trait_ts[k] = now
+                m = self._meta(k)
+                v = self.traits[k] + amount
+                if m.get("pin"):
+                    v = max(v, 1.0)              # 固定した個性は 👎 でも消えない
+                if v <= 0:
+                    self._drop_trait(k)
+                    return k
+                self._set_strength(k, v)
+                self.trait_ts[k] = now
+                if amount > 0:
+                    m["n"] = int(m.get("n", 1)) + 1
                 return k
         if amount <= 0:
             return None
-        for k in list(self.traits):
-            if rules.opposite_traits(k, trait):
-                del self.traits[k]
-                self.trait_ts.pop(k, None)
-        self.traits[trait] = amount
+        opposite = [k for k in self.traits if rules.opposite_traits(k, trait)]
+        if any(self._meta(k).get("pin") for k in opposite):
+            return None                          # 固定した好みは、逆の好みに置き換えない
+        for k in opposite:
+            self._drop_trait(k)
         self.trait_ts[trait] = now
-        if len(self.traits) > self.MAX_TRAITS:
-            weakest = sorted(self.traits.items(), key=lambda kv: (kv[1], self.trait_ts.get(kv[0], 0)))
+        self.trait_meta[trait] = {"first": now, "n": 1, "pin": False, "src": src}
+        self._set_strength(trait, amount)
+        if len(self.traits) > self.MAX_TRAITS:   # あふれたら、弱くて古いものから(固定した個性は残す)
+            loose = [(k, v) for k, v in self.traits.items() if not self._meta(k).get("pin")]
+            weakest = sorted(loose, key=lambda kv: (kv[1], self.trait_ts.get(kv[0], 0)))
             for k, _ in weakest[: len(self.traits) - self.MAX_TRAITS]:
-                del self.traits[k]
-                self.trait_ts.pop(k, None)
+                self._drop_trait(k)
         return trait if trait in self.traits else None
 
-    def forget_trait(self, trait: str) -> bool:
-        for k in list(self.traits):
+    def _find_trait(self, trait: str) -> Optional[str]:
+        for k in self.traits:
             if k.lower() == _norm(trait).lower() or rules.same_item(k, trait):
-                del self.traits[k]
-                self.trait_ts.pop(k, None)
-                return True
-        return False
+                return k
+        return None
 
-    def decay_traits(self, factor: float = 0.95, floor: float = 0.3) -> List[str]:
-        """眠るたびに少し薄める。言わなくなった個性は消える(性格がゆっくり変わる)。"""
+    def forget_trait(self, trait: str) -> Optional[str]:
+        """個性を忘れる。忘れた個性の名前を返す(見つからなければ None)。"""
+        k = self._find_trait(trait)
+        if k is None:
+            return None
+        self._drop_trait(k)
+        return k
+
+    def pin_trait(self, trait: str, pinned: bool = True) -> Optional[str]:
+        """個性を固定する・外す。見つからなければ None、固定が多すぎれば ValueError。"""
+        k = self._find_trait(trait)
+        if k is None:
+            return None
+        m = self._meta(k)
+        if pinned and not m.get("pin") and len(self.pinned_traits()) >= self.MAX_PINS:
+            raise ValueError("pins")
+        m["pin"] = bool(pinned)
+        if pinned:
+            self._set_strength(k, max(self.traits[k], 1.0))
+        return k
+
+    def pinned_traits(self) -> List[str]:
+        return [k for k in self.traits if self.trait_meta.get(k, {}).get("pin")]
+
+    def decay_traits(self, factor: float = 0.95, floor: float = 0.3, steps: float = 1.0,
+                     core_factor: float = 0.98) -> List[str]:
+        """言わなくなった個性を薄める(steps = 何回ぶん)。しっかりした個性は薄れにくく、
+        固定した個性は薄れない。floor を下回った個性は消える(性格がゆっくり変わる)。"""
         gone = []
         for k in list(self.traits):
-            self.traits[k] *= factor
-            if self.traits[k] < floor:
-                del self.traits[k]
-                self.trait_ts.pop(k, None)
+            if self.trait_meta.get(k, {}).get("pin"):
+                continue
+            v = self.traits[k]
+            v *= (core_factor if v >= self.TRAIT_CORE else factor) ** max(0.0, steps)
+            if v < floor:
+                self._drop_trait(k)
                 gone.append(k)
+            else:
+                self.traits[k] = round(v, 4)
         return gone
 
     def top_traits(self, n: int = 10) -> List[str]:
-        """強い順 + 最近育った 2 つ(新しい個性が埋もれない)。"""
-        strong = [k for k, _ in sorted(self.traits.items(), key=lambda kv: -kv[1])]
-        if len(strong) <= n:
-            return strong
-        head = strong[:max(1, n - 2)]
+        """固定した個性 → 強い順 + 最近育った 2 つ(新しい個性が埋もれない)。"""
+        pins = sorted(self.pinned_traits(), key=lambda k: -self.traits[k])[:n]
+        strong = [k for k, _ in sorted(self.traits.items(), key=lambda kv: -kv[1]) if k not in pins]
+        room = n - len(pins)
+        if len(strong) <= room:
+            return pins + strong
+        head = strong[:max(0, room - 2)] if room > 2 else strong[:max(0, room - 1)]
         recent = sorted((k for k in strong if k not in head), key=lambda k: -self.trait_ts.get(k, 0))
-        return head + recent[:n - len(head)]
+        return pins + head + recent[:room - len(head)]
 
-    def set_self_description(self, text: str) -> bool:
-        """自己像を書き直す。短すぎる・空の自己像では上書きしない。前の自己像は 5 つまで残す。"""
+    def group_traits(self, traits: Sequence[str]) -> List[Tuple[str, List[str]]]:
+        """個性を種類ごとに(好き・苦手・口癖・考え・性格の順)。"""
+        groups: Dict[str, List[str]] = {}
+        for t in traits:
+            groups.setdefault(rules.trait_category(t), []).append(t)
+        return [(c, groups[c]) for c in rules.TRAIT_CATEGORIES if c in groups]
+
+    def traits_info(self) -> List[Dict[str, Any]]:
+        """成長画面用: 個性の種類・強さ・育ち具合・固定・はじめて出た時刻・出た回数・どこから来たか。"""
+        out = []
+        for k in self.top_traits(len(self.traits)):
+            v = self.traits[k]
+            m = self.trait_meta.get(k, {})
+            out.append({"text": k, "cat": rules.trait_category(k), "v": round(v, 2), "grade": self.trait_level(v),
+                        "pin": bool(m.get("pin")), "src": m.get("src", "talk"), "first": float(m.get("first", 0) or 0),
+                        "n": int(m.get("n", 1) or 1)})
+        return out
+
+    def set_self_description(self, text: str, level: Optional[int] = None, now: Optional[float] = None) -> bool:
+        """自己像を書き直す。短すぎる・空・AI の決まり文句の自己像では上書きしない。
+        前の自己像は、そのときの段階とともに 5 つまで残す(ほとんど同じ文への書き直しでは増やさない)。"""
         text = rules.clean_paragraph(text, 600)
-        if len(text) < 20:
+        if len(text) < 20 or rules.is_ai_disclaimer(text):
             return False
-        if self.self_description and text != self.self_description:
-            self.self_history.append({"ts": time.time(), "text": self.self_description})
-            del self.self_history[:-5]
+        old = self.self_description
+        if old and text != old:
+            if rules.overlap(rules.tokens(old), rules.tokens(text)) < 0.85:
+                self.self_history.append({"ts": time.time() if now is None else now, "text": old,
+                                          "level": self.self_level})
+                del self.self_history[:-5]
         self.self_description = text
+        if level is not None:
+            self.self_level = level
         return True
+
+    # ------------------------------------------------------------------
+    # 成長日記・夢
+    # ------------------------------------------------------------------
+    def add_growth_note(self, text: str, level: int, now: Optional[float] = None) -> str:
+        """成長日記に 1 文(ナビ自身がその日どう変わったか)。短すぎる・意味のない文は残さない。"""
+        text = rules.clean_paragraph(text, 220)
+        if len(text) < 12 or rules.is_junk(text) or rules.is_ai_disclaimer(text):
+            return ""
+        if any(rules.same_item(n["text"], text) for n in self.growth_notes[-5:]):
+            return ""
+        self.growth_notes.append({"ts": time.time() if now is None else now, "text": text, "level": level})
+        del self.growth_notes[:-self.MAX_GROWTH_NOTES]
+        return text
+
+    def add_dream(self, text: str, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+        """見た夢を覚える(10 個まで)。短すぎる・意味のない夢・同じ夢は残さない。"""
+        text = rules.clean_paragraph(text, 240)
+        if len(text) < 15 or rules.is_junk(text) or rules.is_ai_disclaimer(text):
+            return None
+        if any(rules.same_item(d["text"], text) for d in self.dreams):
+            return None
+        d = {"id": "d" + uuid.uuid4().hex[:8], "ts": time.time() if now is None else now, "text": text, "told": False}
+        self.dreams.append(d)
+        del self.dreams[:-self.MAX_DREAMS]
+        return d
+
+    def untold_dream(self, now: Optional[float] = None, days: float = 3.0) -> Optional[Dict[str, Any]]:
+        """まだ話していない最近(days 日以内)の夢。"""
+        now = time.time() if now is None else now
+        for d in reversed(self.dreams):
+            if not d.get("told") and 0 <= now - float(d.get("ts", 0)) <= days * DAY:
+                return d
+        return None
+
+    def mark_dream_told(self, did: str) -> None:
+        for d in self.dreams:
+            if d["id"] == did:
+                d["told"] = True
 
     # ------------------------------------------------------------------
     # 話題の好み・話し方の好み
@@ -930,25 +1117,45 @@ class Memory:
     # ------------------------------------------------------------------
     # 思い出・気にかけていること
     # ------------------------------------------------------------------
-    def add_episode(self, summary: str, turn: int, topics: Optional[List[str]] = None) -> None:
+    def add_episode(self, summary: str, turn: int, topics: Optional[List[str]] = None,
+                    now: Optional[float] = None, merge_day: bool = False) -> Optional[Dict[str, Any]]:
+        """思い出を足す。merge_day なら同じ日の思い出に書き足す(1 日 1 つ。眠り直しても増えない)。"""
         summary = rules.clean_paragraph(summary, 500)
-        if not summary:
-            return
-        tops = []
+        if not summary or rules.is_ai_disclaimer(summary):
+            return None
+        tops: List[str] = []
         for t in topics or []:
             t = rules.clean_value(t, 30)
             if not rules.is_junk(t) and t.lower() not in (x.lower() for x in tops):
                 tops.append(t)
-        now = time.time()
-        self.episodes.append({"ts": now, "turn": turn, "summary": summary,
-                              "date": datetime.fromtimestamp(now).strftime("%Y-%m-%d"), "topics": tops[:4]})
+        now = time.time() if now is None else now
+        date = datetime.fromtimestamp(now).strftime("%Y-%m-%d")
+        last = self.episodes[-1] if self.episodes else None
+        if merge_day and last is not None and last.get("date") == date:
+            old = str(last.get("summary", ""))
+            if not (rules.same_item(old, summary) or summary in old):
+                room = 800 - len(summary) - 1
+                if len(old) > room:                    # 長くなったら、前の分を文の切れ目で短く
+                    old = old[:max(0, room)]
+                    cut = old.rfind(". ")
+                    old = old[:cut + 1] if cut > 0 else ""
+                last["summary"] = (old + " " + summary).strip()
+            seen = {x.lower() for x in last.get("topics", [])}
+            last["topics"] = (list(last.get("topics", [])) + [t for t in tops if t.lower() not in seen])[:6]
+            last["ts"], last["turn"] = now, turn
+            last["parts"] = int(last.get("parts", 1) or 1) + 1
+            return last
+        e = {"ts": now, "turn": turn, "summary": summary, "date": date, "topics": tops[:4]}
+        self.episodes.append(e)
         del self.episodes[:-self.MAX_EPISODES]
+        return e
 
     def episodes_for_prompt(self, query: str = "", recent: int = 3, related: int = 2,
                             now: Optional[float] = None) -> List[Dict[str, Any]]:
         """最近の思い出 + いまの話題に関係する古い思い出 + 「昨日」「先週」と言われたら、そのころの思い出。"""
+        recent, related = max(1, recent), max(0, related)
         last = self.episodes[-recent:]
-        older = self.episodes[:-recent] if len(self.episodes) > recent else []
+        older = self.episodes[:-recent] if len(self.episodes) > recent and related else []
         q = rules.query_tokens(query)
         picks: List[Dict[str, Any]] = []
         win = rules.time_window(query, now or time.time()) if query else None
@@ -1085,17 +1292,31 @@ class Memory:
             else:
                 del self.facts[k2]
         report["resolved"] = self.decay_mistakes(turn)
-        report["faded"] = self.decay_traits()
+        steps = self.decay_steps(turn)
+        report["steps"] = steps
+        report["faded"] = self.decay_traits(steps=steps) if steps > 0 else []
         self.followups = [f for f in self.followups if self._followup_alive(f, now)]
-        for k in list(self.topics):                    # 話題の好みも少しずつ薄れる(興味は移り変わる)
-            self.topics[k]["n"] = round(float(self.topics[k]["n"]) * 0.97, 3)
-            if self.topics[k]["n"] < 0.5:
-                del self.topics[k]
-        for k in list(self.style):                     # 話し方の好みも(好みの変化についていく)
-            self.style[k] = round(self.style[k] * 0.9, 3)
-            if abs(self.style[k]) < 0.2:
-                del self.style[k]
+        if steps > 0:
+            for k in list(self.topics):                # 話題の好みも少しずつ薄れる(興味は移り変わる)
+                self.topics[k]["n"] = round(float(self.topics[k]["n"]) * 0.97 ** steps, 3)
+                if self.topics[k]["n"] < 0.5:
+                    del self.topics[k]
+            for k in list(self.style):                 # 話し方の好みも(好みの変化についていく)
+                self.style[k] = round(self.style[k] * 0.9 ** steps, 3)
+                if abs(self.style[k]) < 0.2:
+                    del self.style[k]
         return report
+
+    def decay_steps(self, turn: int) -> float:
+        """前に薄めてから話した量(TRAIT_DECAY_TURNS 往復で 1 回分。3 回分まで)。何度眠り直しても、
+        話していなければ薄れない。はじめては、それまでに話した量で(1 回分まで)。"""
+        turn = max(0, int(turn))
+        if self.decay_turn < 0 or turn < self.decay_turn:
+            steps = min(1.0, turn / self.TRAIT_DECAY_TURNS)
+        else:
+            steps = min(3.0, (turn - self.decay_turn) / self.TRAIT_DECAY_TURNS)
+        self.decay_turn = turn
+        return round(steps, 4)
 
     def learned_on(self, now: Optional[float] = None) -> Dict[str, Any]:
         """その日の学び(睡眠の材料に入れる): 新しい語・克服したミス・使えるようになった表現。"""
@@ -1109,11 +1330,21 @@ class Memory:
                 "adopted": [a["text"] for a in self.adopted if float(a.get("ts", 0)) >= start]}
 
     # ------------------------------------------------------------------
+    def size_parts(self) -> Dict[str, int]:
+        """「覚えたこと」の内訳(成長の指標。期限切れの予定は数えない。個性は 20 まで、思い出は 1 日 1 つ)。"""
+        return {"facts": len(self.active_facts()), "episodes": len(self.episodes),
+                "traits": min(len(self.traits), 20), "mistakes": len(self.mistakes) // 2,
+                "expressions": len(self.expressions) // 3, "moments": len(self.moments)}
+
     @property
     def size(self) -> int:
-        """成長の指標に使う「覚えていることの量」(期限切れの予定は数えない。個性は 20 まで)。"""
-        return (len(self.active_facts()) + len(self.episodes) + min(len(self.traits), 20)
-                + len(self.mistakes) // 2 + len(self.expressions) // 3 + len(self.moments))
+        """成長の指標に使う「覚えていることの量」。"""
+        return sum(self.size_parts().values())
+
+    def birthday(self) -> Optional[Tuple[int, int]]:
+        """あなたの誕生日 (月, 日)。覚えていない・読めなければ None。"""
+        v = self.get("user", "birthday")
+        return rules.parse_month_day(v) if v else None
 
     def to_dict(self) -> dict:
         return {
@@ -1132,6 +1363,13 @@ class Memory:
             "trait_ts": self.trait_ts,
             "self_description": self.self_description,
             "self_history": self.self_history,
+            "self_level": self.self_level,
+            "trait_meta": self.trait_meta,
+            "growth_notes": self.growth_notes,
+            "dreams": self.dreams,
+            "hours": self.hours,
+            "hours_day": self.hours_day,
+            "decay_turn": self.decay_turn,
             "episodes": self.episodes,
             "followups": self.followups,
             "focus": self.focus,
@@ -1202,8 +1440,37 @@ class Memory:
                     self.traits[hit] += float(v)
                     continue
             self.traits[str(k)] = float(v)
+        for k in list(self.traits):                    # 強さの上限(前の形式には上限がなかった)
+            self.traits[k] = min(self.TRAIT_CAP, max(0.0, _f(self.traits[k])))
+        self.trait_meta = {}
+        for k, m in (d.get("trait_meta") or {}).items():
+            if str(k) in self.traits and isinstance(m, dict):
+                mm: Dict[str, Any] = {"first": _f(m.get("first")), "n": max(1, int(_f(m.get("n"), 1))),
+                                      "pin": bool(m.get("pin")), "src": str(m.get("src") or "talk")[:10]}
+                if m.get("core"):
+                    mm["core"] = _f(m["core"], 1.0)
+                self.trait_meta[str(k)] = mm
+        for k, v in self.traits.items():               # 前の形式: 記録のない個性(もう強い個性は、いまさら歩みに残さない)
+            if k not in self.trait_meta:
+                ts = self.trait_ts.get(k, 0.0)
+                self.trait_meta[k] = {"first": ts, "n": 1, "pin": False, "src": "talk"}
+                if v >= self.TRAIT_CORE:
+                    self.trait_meta[k]["core"] = ts or 1.0
+        self._new_core = []
         self.self_description = d.get("self_description", "")
-        self.self_history = [h for h in d.get("self_history", []) if isinstance(h, dict)][-5:]
+        self.self_history = [h for h in d.get("self_history", []) if isinstance(h, dict) and h.get("text")][-5:]
+        self.self_level = int(_f(d.get("self_level"), 0))
+        self.growth_notes = [{"ts": _f(n.get("ts")), "text": str(n["text"]), "level": int(_f(n.get("level"), 0))}
+                             for n in d.get("growth_notes", []) if isinstance(n, dict) and n.get("text")
+                             ][-self.MAX_GROWTH_NOTES:]
+        self.dreams = [{"id": str(x["id"]), "ts": _f(x.get("ts")), "text": str(x["text"]), "told": bool(x.get("told"))}
+                       for x in d.get("dreams", []) if isinstance(x, dict) and x.get("id") and x.get("text")
+                       ][-self.MAX_DREAMS:]
+        hours = d.get("hours")
+        self.hours = ([max(0.0, _f(h)) for h in hours] if isinstance(hours, list) and len(hours) == 24
+                      else [0.0] * 24)
+        self.hours_day = str(d.get("hours_day") or "")
+        self.decay_turn = int(_f(d.get("decay_turn"), -1))
         self.episodes = [e for e in d.get("episodes", []) if isinstance(e, dict)]
         for e in self.episodes:
             e.setdefault("topics", [])

@@ -77,12 +77,14 @@ const whenAgo = (ts) => { const d = daysAgo(ts); return d.endsWith("前") ? d + 
 /** 予定の日まであと何日か(暦の日で。過ぎていれば負) */
 const daysUntil = (ts) => Math.round((dayStart(ts * 1000) - dayStart(Date.now())) / 86400000);
 
+/** 記憶を直す・忘れる・足す。できたら true。 */
 async function memoryEdit(path, body, done) {
   try {
     const j = await sendJSON("POST", path, body);
     render(j.status);
     if (done) toast(done);
-  } catch (e) { toast("できませんでした: " + e.message); }
+    return true;
+  } catch (e) { toast("できませんでした: " + e.message, 5000); return false; }
 }
 
 function renderFacts(ul, facts, subject) {
@@ -150,56 +152,338 @@ function renderFacts(ul, facts, subject) {
   }
 }
 
-function renderNext(s) {
-  if (!s.next) { $("nextStage").textContent = "最終段階に到達しました。"; return; }
-  const n = s.needs || {};
-  const parts = [];
-  if (n.turns > 0) parts.push(`会話 ${n.turns} 回`);
-  if (n.memory > 0) parts.push(`覚えること ${n.memory}`);
-  if (n.bond > 0) parts.push(`親密度 ${n.bond}`);
-  $("nextStage").textContent = `次の段階 ${s.next.code}(${s.next.name})まで ${Math.round(s.progress * 100)}% — `
-    + (parts.length ? "あと " + parts.join("・") : "もうすぐです");
+// ---------------------------------------------------------------------------
+// 成長の段階: 条件ごとの進み具合・いちばん足りないもの・見通し・できること
+// ---------------------------------------------------------------------------
+const GATE_UNIT = { turns: " 回", memory: "", bond: "", days: " 日" };
+const GATE_HINT = {
+  turns: "たくさん話しかけてみましょう。",
+  memory: "あなたのこと(好きなこと・仕事・予定など)を話すと、ナビが覚えます。",
+  bond: "毎日少しずつ話したり、いい返事に 👍 を押したりすると親しくなります。",
+  days: "別の日にも話しかけてみましょう(1 日に何回話しても 1 日と数えます)。",
+};
+/** 親密度は小数 1 けた、ほかは整数で */
+const num1 = (v) => (Math.round((+v || 0) * 10) / 10).toString();
+const gateVal = (key, v) => (key === "bond" ? num1(v) : String(Math.round(+v || 0)));
+
+function setMeter(meter, ratio, text) {
+  const p = Math.round(Math.max(0, Math.min(1, ratio || 0)) * 100);
+  meter.setAttribute("aria-valuenow", p);
+  if (text) meter.setAttribute("aria-valuetext", text);
+  return p;
 }
 
-function render(s) {
-  $("naviName").textContent = s.name;
-  document.title = `${s.name}の成長`;
-  $("stageBadge").textContent = `Lv.${s.stage.level} ${s.stage.code}`;
-  $("stageName").textContent = s.stage.name;
-  $("stageNote").textContent = s.stage.note;
-  $("progressBar").style.width = Math.round(s.progress * 100) + "%";
-  renderNext(s);
+function renderNext(s) {
+  const bn = $("bottleneck");
+  if (!s.next) {
+    $("nextStage").textContent = "最終段階に到達しました。これからも、話すほど思い出と個性が増えていきます。";
+    bn.hidden = true;
+    return;
+  }
+  let t = `次の段階 Lv.${s.stage.level + 1} ${s.next.code}(${s.next.name})まで ${Math.round(s.progress * 100)}%`;
+  if (s.eta_days != null) t += s.eta_days <= 1 ? "。このペースなら、もうすぐです" : `。このペースなら、あと約 ${s.eta_days} 日`;
+  $("nextStage").textContent = t + "。";
+  const g = (s.gates || []).find((x) => x.key === s.bottleneck);
+  bn.hidden = !g;
+  if (g) bn.textContent = `💡 いちばん足りないのは「${g.label}」です。${GATE_HINT[g.key] || ""}`;
+}
+
+function renderGates(s) {
+  const ul = $("gates");
+  ul.replaceChildren();
+  for (const g of s.gates || []) {
+    const li = el("li", "gate" + (g.met ? " met" : "") + (g.key === s.bottleneck ? " low" : ""));
+    const head = el("div", "gate-head");
+    const unit = GATE_UNIT[g.key] || "";
+    head.append(el("span", "gate-k", (g.met ? "✔ " : "") + g.label),
+      el("span", "gate-v", `${gateVal(g.key, g.have)} / ${gateVal(g.key, g.need)}${unit}`));
+    const meter = el("div", "meter");
+    meter.setAttribute("role", "progressbar");
+    meter.setAttribute("aria-label", g.label);
+    meter.setAttribute("aria-valuemin", "0");
+    meter.setAttribute("aria-valuemax", "100");
+    const fill = el("div", "fill " + (g.met ? "met" : "s1"));
+    fill.style.width = setMeter(meter, g.ratio, g.met ? "達成" : `あと ${gateVal(g.key, g.left)}${unit}`) + "%";
+    meter.append(fill);
+    li.append(head, meter, el("span", "gate-sub", g.met ? "達成" : `あと ${gateVal(g.key, g.left)}${unit}`));
+    ul.appendChild(li);
+  }
+}
+
+function renderAbilities(s) {
+  const ul = $("abilities");
+  ul.replaceChildren();
+  const list = s.abilities || [];
+  for (const a of list) {
+    const li = el("li", a.off ? "off" : a.unlocked ? "on" : "locked");
+    li.append(el("span", "ab-icon", a.off ? "⏸" : a.unlocked ? "✔" : "🔒"), el("span", "", a.ja));
+    if (a.off) li.append(el("span", "ab-note", "設定でオフ"));
+    else if (!a.unlocked) li.append(el("span", "ab-note", `Lv.${a.level} から`));
+    ul.appendChild(li);
+  }
+  const on = list.filter((a) => a.unlocked && !a.off).length;
+  $("abilitiesCount").textContent = list.length ? `(${on} / ${list.length})` : "";
+}
+
+function renderLadder(s) {
   const reached = new Map((s.stage_history || []).map((h) => [h.level, h.ts]));
   const ladder = $("ladder");
   ladder.replaceChildren();
   for (const st of s.stages) {
-    const li = el("li", st.level < s.stage.level ? "done" : st.level === s.stage.level ? "now" : "");
-    li.append(el("strong", "", `Lv.${st.level} ${st.code}`), " ", el("span", "muted", st.note));
-    if (reached.get(st.level)) li.append(" ", el("span", "muted small", `(${shortDate(reached.get(st.level))} に到達)`));
+    const done = st.level < s.stage.level, now = st.level === s.stage.level;
+    const li = el("li", done ? "done" : now ? "now" : "locked");
+    const head = el("div", "ladder-head");
+    head.append(el("span", "ab-icon", done || now ? "🔓" : "🔒"), el("strong", "", `Lv.${st.level} ${st.code}`), " ", st.name);
+    if (reached.get(st.level)) head.append(" ", el("span", "muted small", `${shortDate(reached.get(st.level))} に到達`));
+    else if (now) head.append(" ", el("span", "muted small", "いまここ"));
+    li.append(head, el("div", "muted small", st.note));
+    if (st.level > 0) {
+      li.append(el("div", "ladder-sub", `条件: 会話 ${st.need_turns} 回・覚えたこと ${st.need_memory}・`
+        + `親密度 ${st.need_bond}・話した日 ${st.need_days} 日`));
+    }
+    if ((st.abilities || []).length) li.append(el("div", "ladder-sub", "できるようになること: " + st.abilities.join("、")));
     ladder.appendChild(li);
   }
-  $("statTurns").textContent = s.turns;
-  $("statMemory").textContent = s.memory_size;
-  $("statBond").textContent = Math.round(s.mood.bond);
-  $("statMood").textContent = s.mood.label;
-  $("statLevel").textContent = s.level === "unknown" ? "-" : s.level;
+}
 
-  renderAbc(s);
+function renderStage(s) {
+  $("stageBadge").textContent = `Lv.${s.stage.level} ${s.stage.code}`;
+  $("stageName").textContent = s.stage.name;
+  $("stageNote").textContent = s.stage.note;
+  $("progressBar").style.width = setMeter($("progress"), s.progress, `${Math.round(s.progress * 100)}%`) + "%";
+  renderNext(s);
+  renderGates(s);
+  renderAbilities(s);
+  renderLadder(s);
+}
 
+// 覚えたことの内訳(タイルの小さい字と、カーソルを合わせたときの説明)
+const MEMORY_PARTS_JA = { facts: ["あなた", "あなたについて知ったこと"], episodes: ["思い出", "思い出(日ごとの会話のまとめ)"],
+  traits: ["個性", "ナビの個性・好み"], mistakes: ["ミス", "あなたのミスの記録(2 つで 1)"],
+  expressions: ["表現", "教わった・使えた表現(3 つで 1)"], moments: ["名場面", "ふたりの名場面"] };
+const partJa = (k, i) => (MEMORY_PARTS_JA[k] || [k, k])[i];
+
+function renderTiles(s) {
+  const box = $("statTiles");
+  box.replaceChildren();
+  const tile = (k, v, sub, title) => {
+    const t = el("div", "tile");
+    t.append(el("span", "k", k), el("span", "v", v));
+    if (sub) t.append(el("span", "tile-sub", sub));
+    if (title) t.title = title;
+    box.appendChild(t);
+  };
+  const met = s.met || {};
+  const parts = Object.entries(s.memory_parts || {}).filter(([, v]) => v > 0);
+  tile("会話", `${s.turns} 回`, met.talk_days ? `${met.talk_days} 日話しました` : "");
+  tile("覚えたこと", String(s.memory_size),
+    parts.length ? parts.sort((a, b) => b[1] - a[1]).slice(0, 2).map(([k, v]) => `${partJa(k, 0)} ${v}`).join("・") : "",
+    parts.length ? "内訳\n" + parts.map(([k, v]) => `${partJa(k, 1)}: ${v}`).join("\n") : "");
+  tile("親密度", num1((s.bond || {}).value ?? s.mood.bond), (s.closeness || {}).ja || "");
+  tile("出会って", `${met.days || 0} 日`, met.first_ts ? `${shortDate(met.first_ts)} から` : "まだ話していません");
+  tile("気分", s.mood.label, s.mood.reason_ja || "");
+  tile("あなたの英語", s.level === "unknown" ? "-" : s.level, s.level === "unknown" ? "話すとわかります" : "最近の会話から");
+}
+
+// ---------------------------------------------------------------------------
+// ふたりの関係: 親しさ・出会ってから・記念日・誕生日・親密度の増え方
+// ---------------------------------------------------------------------------
+function longDate(ts) {
+  const d = new Date(ts * 1000);
+  return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+function renderRelation(s) {
+  const c = s.closeness || {};
+  $("closeName").textContent = c.ja ? `💞 ${c.ja}` : "-";
+  const steps = c.max_index ? "●".repeat(c.index + 1) + "○".repeat(c.max_index - c.index) : "";
+  $("closeSteps").textContent = steps;
+  $("closeSteps").title = steps ? `親しさ ${c.index + 1} / ${c.max_index + 1}` : "";
+  const need = [];
+  if (c.left > 0) need.push(`親密度あと ${num1(c.left)}`);
+  if (c.days_left > 0) need.push(`話した日あと ${c.days_left} 日`);
+  const nextText = !c.next_ja ? "いちばん深い親しさです"
+    : `次は「${c.next_ja}」` + (need.length ? `(${need.join("・")})` : "");
+  $("closeBar").style.width = setMeter($("closeMeter"), c.next_ja ? c.ratio : 1, nextText) + "%";
+  $("closeNext").textContent = nextText + "。" + (c.days_left > 0 && !(c.left > 0) ? "深い親しさは、日をまたいで話すうちに育ちます。" : "")
+    + "親しさに合わせて、ナビの話し方が少しずつ打ち解けます(設定した関係・丁寧さの範囲で)。";
+
+  const met = s.met || {}, rows = [];
+  rows.push(["出会った日", met.first_ts ? `${longDate(met.first_ts)}(${met.days} 日前)・話した日 ${met.talk_days} 日` : "まだ話していません"]);
+  const an = s.next_anniversary;
+  if (an) rows.push(["次の記念日", `出会って ${an.days} 日(${an.in === 0 ? "今日" : `あと ${an.in} 日`})`]);
+  const bd = s.birthday;
+  rows.push(["あなたの誕生日", bd ? `${bd.month}/${bd.day}(${bd.in === 0 ? "今日です 🎂" : `あと ${bd.in} 日`})`
+    : "まだ知りません(話すと覚えて、当日にお祝いします)"]);
+  const hours = s.usual_hours || [];
+  if (hours.length) rows.push(["よく話す時間", hours.map((h) => `${h} 時台`).join("・")]);
+  const ul = $("relFacts");
+  ul.replaceChildren();
+  for (const [k, v] of rows) {
+    const li = el("li", "fact-row");
+    li.append(el("span", "k", k), el("span", "", v));
+    ul.appendChild(li);
+  }
+  renderBond(s.bond || {});
+}
+
+let lastBond = null;
+function renderBond(b) {
+  lastBond = b;
+  const labels = b.labels || {};
+  const lab = (k) => labels[k] || k;
+  barChart({
+    chart: $("bondChart"), tip: $("bondTip"), table: $("bondTable"), days: b.days || [],
+    value: (d) => d.total, fmt: num1, aria: "この 14 日に増えた親密度",
+    empty: "この 14 日の記録はまだありません。話すと、日ごとに積み上がります。",
+    tipRows: (d) => (d.total > 0
+      ? [`親密度 +${num1(d.total)}`, ...Object.entries(d.parts).sort((x, y) => y[1] - x[1]).map(([k, v]) => `${lab(k)} +${num1(v)}`)]
+      : ["増えていません"]),
+    columns: [["増えた親密度", (d) => num1(d.total)],
+      ["内訳", (d) => Object.entries(d.parts).sort((x, y) => y[1] - x[1]).map(([k, v]) => `${lab(k)} ${num1(v)}`).join("・") || "-"]],
+  });
+  const parts = Object.entries(b.parts || {});
+  const ul = $("bondParts");
+  ul.replaceChildren();
+  if (!parts.length) ul.appendChild(el("li", "empty", "まだありません"));
+  const max = Math.max(0.01, ...parts.map(([, v]) => v));
+  for (const [k, v] of parts) {
+    const li = el("li");
+    const bar = el("span", "part-bar");
+    const fill = el("span", "part-fill");
+    fill.style.width = Math.max(2, Math.round(v / max * 100)) + "%";
+    bar.append(fill);
+    li.append(el("span", "part-k", lab(k)), bar, el("span", "part-v", `+${num1(v)}`));
+    ul.appendChild(li);
+  }
+  const today = `今日は +${num1(b.today || 0)}。`;
+  $("bondToday").textContent = today + (b.capped
+    ? `1 日の目安(${b.cap})を超えたので、今日はここからゆっくり増えます。毎日少しずつ話すのがいちばんです。`
+    : `1 日に ${b.cap} を超えると、その日はゆっくり増えるようになります。`);
+}
+
+// ---------------------------------------------------------------------------
+// ふたりの歩み・ナビの日記
+// ---------------------------------------------------------------------------
+const EVENT_ICON = { met: "🌱", stage: "✨", closer: "💞", anniv: "🎉", birthday: "🎂", mastered: "🏆", trait: "🌿",
+  moment: "📸", name: "📛", turns: "💬" };
+const TIMELINE_SHOWN = 8;
+let timelineAll = false;
+
+function renderTimeline(s) {
+  const items = (s.timeline || []).slice().reverse();
+  fillList($("timeline"), timelineAll ? items : items.slice(0, TIMELINE_SHOWN), (e) => {
+    const frag = document.createDocumentFragment();
+    frag.append(el("span", "tl-icon", EVENT_ICON[e.kind] || "・"), el("span", "ep-date", shortDate(e.ts)), e.ja);
+    return frag;
+  }, "まだありません(話すうちに、ふたりの出来事がここに残ります)");
+  const more = $("timelineMore");
+  more.hidden = items.length <= TIMELINE_SHOWN;
+  more.textContent = timelineAll ? "最近のものだけ見る" : `もっと見る(全 ${items.length} 件)`;
+}
+
+function renderDiary(s) {
+  fillList($("growthNotes"), (s.growth_notes || []).slice().reverse(), (n) => {
+    const frag = document.createDocumentFragment();
+    frag.append(el("span", "ep-date", shortDate(n.ts)));
+    if (n.level != null) frag.append(el("span", "badge", `Lv.${n.level}`), " ");
+    frag.append(n.text);
+    return frag;
+  }, "まだありません(眠って記憶を整理すると書きます)");
+  const dreamsOn = (s.abilities || []).find((a) => a.key === "dreams");
+  fillList($("dreams"), (s.dreams || []).slice().reverse(), (d) => {
+    const frag = document.createDocumentFragment();
+    frag.append(el("span", "ep-date", shortDate(d.ts)), d.text);
+    if (d.told) frag.append(markEl("💬", "この夢の話を、あなたにしました"));
+    return frag;
+  }, dreamsOn && !dreamsOn.unlocked ? `Lv.${dreamsOn.level} になると、眠ったときに夢を見ます` : "まだ見ていません(眠ると、ときどき夢を見ます)");
+  fillList($("proactiveLog"), (s.proactive_log || []).slice().reverse(), (p) => {
+    const frag = document.createDocumentFragment();
+    frag.append(el("span", "ep-date", shortDate(p.ts)));
+    if (p.kind_ja) frag.append(el("span", "tag-kind", p.kind_ja), " ");
+    frag.append(p.text);
+    if (p.answered) frag.append(markEl("✔", "あなたが返事をしてくれました"));
+    return frag;
+  }, "まだありません(Lv.3 から予定を聞きに来て、Lv.4 からは自分から話しかけます)");
+}
+
+// ---------------------------------------------------------------------------
+// ナビの自己像と個性(種類ごと・育ち具合・固定・足す)
+// ---------------------------------------------------------------------------
+const TRAIT_CAT_JA = { nature: "性格", like: "好きなもの", dislike: "苦手なもの", habit: "口癖・くせ", opinion: "考え" };
+const TRAIT_GRADE = { sprout: [1, "芽生えたばかり"], growing: [2, "育ってきた"], core: [3, "しっかり育った(薄れにくい)"] };
+const TRAIT_SRC = { you: ["✍", "あなたが足した個性"], sleep: ["💤", "眠って記憶を整理したときに育った個性"] };
+
+function renderSelf(s) {
   $("selfDesc").textContent = s.self_description || "まだ何者でもない。話すほど個性が育ちます。";
+  const lv = $("selfLevel");
+  lv.hidden = !s.self_description;
+  lv.textContent = `Lv.${s.self_level || 0} のころに書いた自己像`;
   const hist = s.self_history || [];
   $("selfHistoryBox").hidden = !hist.length;
   fillList($("selfHistory"), hist.slice().reverse(), (h) => {
     const frag = document.createDocumentFragment();
-    frag.append(el("span", "ep-date", shortDate(h.ts)), h.text);
+    frag.append(el("span", "ep-date", shortDate(h.ts)));
+    if (h.level != null) frag.append(el("span", "badge", `Lv.${h.level}`), " ");
+    frag.append(h.text);
     return frag;
   });
-  fillList($("traits"), s.traits, (t) => {
-    const frag = document.createDocumentFragment();
-    frag.append(t, xButton(`${t} を消す`, "この個性を消す", `ナビの個性「${t}」を消しますか?`,
-      () => memoryEdit("/api/memory/trait/forget", { text: t }, "消しました")));
-    return frag;
-  });
+  renderTraits(s);
+}
+
+function traitChip(t, pinsFull) {
+  const li = el("li", "trait" + (t.pin ? " pinned" : ""));
+  const [n, gradeJa] = TRAIT_GRADE[t.grade] || TRAIT_GRADE.sprout;
+  const dots = el("span", "mastery");
+  dots.append(el("span", "on", "●".repeat(n)), "○".repeat(3 - n));
+  dots.title = `${gradeJa}(強さ ${num1(t.v)}・${t.n} 回出てきました${t.first ? `・はじめは ${shortDate(t.first)}` : ""})`;
+  dots.setAttribute("aria-label", dots.title);
+  li.append(dots, el("span", "", t.text));
+  const src = TRAIT_SRC[t.src];
+  if (src) li.append(markEl(src[0], src[1]));
+  const pin = el("button", "chip-x pin-btn" + (t.pin ? " on" : ""), "📌");
+  pin.type = "button";
+  pin.setAttribute("aria-pressed", t.pin ? "true" : "false");
+  pin.setAttribute("aria-label", t.pin ? `${t.text} の固定を外す` : `${t.text} を固定する`);
+  pin.title = t.pin ? "固定を外す(話さなければ薄れるようになります)" : pinsFull ? "固定できる数がいっぱいです" : "固定する(薄れず、消えません)";
+  pin.disabled = !t.pin && pinsFull;
+  pin.addEventListener("click", () => memoryEdit("/api/memory/trait/pin", { text: t.text, pinned: !t.pin },
+    t.pin ? "固定を外しました" : "固定しました"));
+  li.append(pin, xButton(`${t.text} を消す`, "この個性を消す", `ナビの個性「${t.text}」を消しますか?`,
+    () => memoryEdit("/api/memory/trait/forget", { text: t.text }, "消しました")));
+  return li;
+}
+
+function renderTraits(s) {
+  const box = $("traitGroups");
+  box.replaceChildren();
+  const info = s.traits_info || [];
+  const pins = info.filter((t) => t.pin).length, max = s.pins_max || 10;
+  if (!info.length) box.appendChild(el("p", "empty", "まだありません(話すうちに、ナビの好みや口癖が芽生えます)"));
+  for (const cat of Object.keys(TRAIT_CAT_JA)) {
+    const items = info.filter((t) => (TRAIT_CAT_JA[t.cat] ? t.cat : "nature") === cat);
+    if (!items.length) continue;
+    const group = el("div", "trait-group");
+    const ul = el("ul", "chips");
+    for (const t of items) ul.appendChild(traitChip(t, pins >= max));
+    group.append(el("h4", "", TRAIT_CAT_JA[cat]), ul);
+    box.appendChild(group);
+  }
+  $("pinInfo").textContent = `📌 固定 ${pins} / ${max}。固定した個性は、話さなくても薄れず、新しい好みに置き換わりません。`;
+}
+
+let lastStatus = null;
+function render(s) {
+  lastStatus = s;
+  $("naviName").textContent = s.name;
+  document.title = `${s.name}の成長`;
+  renderStage(s);
+  renderTiles(s);
+  renderRelation(s);
+  renderTimeline(s);
+  renderDiary(s);
+  renderAbc(s);
+  renderSelf(s);
   renderTaught(s);
   fillList($("adopted"), (s.adopted || []).map((a) => a.text), (t) => "🎉 " + t);
   fillList($("expressions"), s.expressions, (t) => t);
@@ -393,20 +677,38 @@ let lastDays = [];
 /** この 14 日に英語で話した語数(1 系列の棒・ホバーで内訳・表でも見られる)。 */
 function renderWordsChart(days) {
   lastDays = days;
-  const chart = $("wordsChart");
-  const tip = $("wordsTip");
+  barChart({
+    chart: $("wordsChart"), tip: $("wordsTip"), table: $("wordsTable"), days,
+    value: (d) => d.words, has: (d) => d.msgs > 0, fmt: String, aria: "この 14 日に英語で話した語数",
+    empty: "この 14 日の記録はまだありません。英語で話すと、日ごとに積み上がります。",
+    tipRows: (d) => (d.msgs ? [`英語 ${d.words} 語・発言 ${d.msgs} 回`, `新しく使った語 ${d.new}`]
+      .concat(d.errors || d.ok ? [`ミス ${d.errors}・正しく使えた ${d.ok}`] : []) : ["話していません"]),
+    columns: [["語数", (d) => d.words], ["発言", (d) => d.msgs], ["新しい語", (d) => d.new], ["ミス", (d) => d.errors],
+      ["正しく使えた", (d) => d.ok]],
+  });
+}
+
+/**
+ * 日ごとの 1 系列の棒グラフ(英語の語数・親密度で共用)。
+ * 上の角だけ丸めた棒を基線にそろえ、数字は今日といちばん多かった日だけ。
+ * ホバー(スマホはタップ)で内訳を出し、当たり判定は棒より広い「その日の列」全体。表でも見られる。
+ * opt: { chart, tip, table, days: [{date, ...}], value(d), has(d)(記録のある日。省くと値 > 0), fmt(v), aria, empty,
+ *        tipRows(d) → [文], columns: [[見出し, (d) → 値]] }
+ */
+function barChart(opt) {
+  const { chart, tip, days } = opt;
   chart.replaceChildren();
   tip.hidden = true;
-  if (!days.some((d) => d.msgs > 0)) {
-    chart.appendChild(el("p", "muted small", "この 14 日の記録はまだありません。英語で話すと、日ごとに積み上がります。"));
-    $("wordsTable").replaceChildren();
+  if (!days.some(opt.has || ((d) => opt.value(d) > 0))) {
+    chart.appendChild(el("p", "muted small", opt.empty));
+    opt.table.replaceChildren();
     return;
   }
   // 画面の幅に合わせて描く(スマホでも文字が小さくならないように)
   const W = Math.max(300, Math.min(640, Math.round(chart.clientWidth || 640))), H = 190, L = 36, R = 6, T = 18, B = 24;
   const iw = W - L - R, ih = H - T - B, n = days.length, step = iw / n;
   const bw = Math.min(26, step * 0.6);
-  const max = Math.max(1, ...days.map((d) => d.words));
+  const max = Math.max(1, ...days.map(opt.value));
   const tick = niceStep(max), top = Math.ceil(max / tick) * tick;
   const ys = (v) => T + ih - v / top * ih;
   const cx = (i) => L + step * i + step / 2;
@@ -414,7 +716,7 @@ function renderWordsChart(days) {
   const svg = document.createElementNS(NS, "svg");
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
   svg.setAttribute("role", "img");
-  svg.setAttribute("aria-label", "この 14 日に英語で話した語数");
+  svg.setAttribute("aria-label", opt.aria);
   const mk = (tag, attrs, text, parent = svg) => {
     const node = document.createElementNS(NS, tag);
     for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
@@ -427,18 +729,19 @@ function renderWordsChart(days) {
     mk("text", { x: L - 6, y: ys(v) + 4, class: "tick-label", "text-anchor": "end" }, v);
   }
   const dateOf = (d) => new Date(d.date + "T00:00:00");
-  const peak = days.reduce((a, d, i) => (d.words > days[a].words ? i : a), 0);
+  const vals = days.map(opt.value);
+  const peak = vals.reduce((a, v, i) => (v > vals[a] ? i : a), 0);
   const bars = [];
   days.forEach((d, i) => {
-    const dt = dateOf(d);
+    const dt = dateOf(d), v = vals[i];
     if ((n - 1 - i) % 2 === 0) {
       mk("text", { x: cx(i), y: H - 6, class: "tick-label", "text-anchor": "middle" },
         i === n - 1 ? "今日" : `${dt.getMonth() + 1}/${dt.getDate()}`);
     }
-    if (d.words > 0) {
-      bars[i] = mk("path", { d: barPath(cx(i) - bw / 2, ys(d.words), bw, ys(0) - ys(d.words), 4), class: "bar" });
+    if (v > 0) {
+      bars[i] = mk("path", { d: barPath(cx(i) - bw / 2, ys(v), bw, ys(0) - ys(v), 4), class: "bar" });
       // 数字は今日と、いちばん多かった日だけ
-      if (i === n - 1 || i === peak) mk("text", { x: cx(i), y: ys(d.words) - 5, class: "value-label", "text-anchor": "middle" }, d.words);
+      if (i === n - 1 || i === peak) mk("text", { x: cx(i), y: ys(v) - 5, class: "value-label", "text-anchor": "middle" }, opt.fmt(v));
     }
   });
   mk("line", { x1: L, x2: L + iw, y1: ys(0), y2: ys(0), class: "axis" });
@@ -449,9 +752,7 @@ function renderWordsChart(days) {
   const show = (i) => {
     const d = days[i], dt = dateOf(d);
     tip.replaceChildren(el("strong", "", `${dt.getMonth() + 1}/${dt.getDate()}(${WEEKDAY_JA[dt.getDay()]})${i === n - 1 ? " 今日" : ""}`));
-    const rows = d.msgs ? [`英語 ${d.words} 語・発言 ${d.msgs} 回`, `新しく使った語 ${d.new}`]
-      .concat(d.errors || d.ok ? [`ミス ${d.errors}・正しく使えた ${d.ok}`] : []) : ["話していません"];
-    for (const r of rows) tip.appendChild(el("div", "tip-row", r));
+    for (const r of opt.tipRows(d)) tip.appendChild(el("div", "tip-row", r));
     tip.hidden = false;
     bars.forEach((b, k) => b && b.classList.toggle("dim", k !== i));
     const rect = svg.getBoundingClientRect(), wrap = chart.getBoundingClientRect();
@@ -472,21 +773,24 @@ function renderWordsChart(days) {
   // 表で見る
   const table = el("table", "data");
   const head = el("tr");
-  for (const h of ["日付", "語数", "発言", "新しい語", "ミス", "正しく使えた"]) head.appendChild(el("th", "", h));
+  for (const h of ["日付", ...opt.columns.map((c) => c[0])]) head.appendChild(el("th", "", h));
   table.appendChild(head);
   for (const d of days.slice().reverse()) {
     const tr = el("tr");
     const dt = dateOf(d);
-    for (const c of [`${dt.getMonth() + 1}/${dt.getDate()}`, d.words, d.msgs, d.new, d.errors, d.ok]) tr.appendChild(el("td", "", String(c)));
+    for (const c of [`${dt.getMonth() + 1}/${dt.getDate()}`, ...opt.columns.map((col) => col[1](d))]) tr.appendChild(el("td", "", String(c)));
     table.appendChild(tr);
   }
-  $("wordsTable").replaceChildren(table);
+  opt.table.replaceChildren(table);
 }
 
 let resizeTimer = 0;
 window.addEventListener("resize", () => {
   clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(() => renderWordsChart(lastDays), 150);
+  resizeTimer = setTimeout(() => {
+    renderWordsChart(lastDays);
+    if (lastBond) renderBond(lastBond);
+  }, 150);
 });
 
 // ---------------------------------------------------------------------------
@@ -655,7 +959,8 @@ $("factAdd").addEventListener("submit", (e) => {
   const key = $("factKey").value.trim().toLowerCase().replace(/\s+/g, "_");
   const value = $("factValue").value.trim();
   if (!key || !value) return;
-  memoryEdit("/api/memory/fact", { subject: $("factSubject").value, key, value }, "覚えました").then(() => {
+  memoryEdit("/api/memory/fact", { subject: $("factSubject").value, key, value }, "覚えました").then((ok) => {
+    if (!ok) return;
     $("factKey").value = "";
     $("factValue").value = "";
   });
@@ -665,6 +970,28 @@ for (const k of KEY_ORDER) {
   o.value = k;
   o.label = KEY_JA[k];
   $("factKeys").appendChild(o);
+}
+
+$("traitAdd").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const text = $("traitText").value.trim();
+  if (!text) return;
+  memoryEdit("/api/memory/trait/add", { text }, "📌 個性を足して固定しました").then((ok) => { if (ok) $("traitText").value = ""; });
+});
+
+$("timelineMore").addEventListener("click", () => {
+  timelineAll = !timelineAll;
+  if (lastStatus) renderTimeline(lastStatus);
+});
+
+/** 成長した・親しくなったときの知らせ(段階のカードを少し光らせる)。 */
+function celebrateStage(ev) {
+  const ab = (ev.abilities || []).slice(0, 3);
+  toast(`✨ 成長しました → Lv.${ev.level} ${ev.code}(${ev.name})` + (ab.length ? `。できるようになったこと: ${ab.join("、")}` : ""), 8000);
+  const card = $("stageCard");
+  card.classList.remove("glow");
+  void card.offsetWidth;          // 続けて成長しても、もう一度光らせる
+  card.classList.add("glow");
 }
 
 $("resetAbc").addEventListener("click", async () => {
@@ -682,6 +1009,7 @@ $("resetAbc").addEventListener("click", async () => {
     const ev = JSON.parse(m.data);
     if (ev.type === "navi_switched") { location.reload(); return; }
     if (ev.type === "status") render(ev.status);
-    if (ev.type === "stage_up") toast(`✨ 成長しました → Lv.${ev.level} ${ev.code}(${ev.name})`, 6000);
+    if (ev.type === "stage_up") celebrateStage(ev);
+    if (ev.type === "closer") toast(`💞 ナビとの親しさが「${ev.ja}」になりました`, 6000);
   };
 })();

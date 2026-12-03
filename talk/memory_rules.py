@@ -39,7 +39,8 @@ KEY_ALIASES: Dict[str, str] = {
     "family_member": "family", "family_members": "family", "siblings": "family", "children": "family",
     "kids": "family",
     # そのほか
-    "birth_date": "birthday", "date_of_birth": "birthday", "bday": "birthday", "years_old": "age",
+    "birth_date": "birthday", "date_of_birth": "birthday", "bday": "birthday", "dob": "birthday",
+    "born_on": "birthday", "birthdate": "birthday", "birth_day": "birthday", "years_old": "age",
     "goals": "goal", "dream": "goal", "english_goal": "goal", "learning_goal": "goal",
     "language": "languages", "speaks": "languages", "skill": "skills",
 }
@@ -231,6 +232,52 @@ def opposite_traits(a: str, b: str) -> bool:
     return sa * sb == -1 and bool(ca) and ca == cb
 
 
+# 「AI なので好みはありません」「言語モデルです」のような決まり文句(個性・自己像・成長日記にしない)
+_AI_RX = re.compile(
+    r"\b(?:as an ai\b|i(?:'m| am) (?:just |only )?an? (?:ai|artificial intelligence|language model|chatbot)\b|"
+    r"(?:large )?language model\b|"
+    r"(?:do not|don't|does not|doesn't|can't|cannot) (?:really |actually )?(?:have|feel|experience) (?:any |real )?"
+    r"(?:personal )?(?:preferences|feelings|emotions|opinions|likes|tastes)\b|"
+    r"no (?:real |personal )?(?:preferences|feelings|emotions|opinions) of (?:my|its) own\b)", re.I)
+_AI_ONLY_RX = re.compile(r"^(?:i am |i'm |is |am |being )?(?:just |only )?(?:an? )?(?:ai|assistant|robot|"
+                         r"program|chatbot|navi|ai assistant|digital companion)$", re.I)
+
+
+def is_ai_disclaimer(text: str) -> bool:
+    """AI の決まり文句か(「as an AI I don't have preferences」「an AI」だけ、など)。"""
+    s = " ".join(str(text or "").split()).strip(" .!")
+    return bool(_AI_RX.search(s) or _AI_ONLY_RX.match(s))
+
+
+# 個性の種類: 好き・苦手・口癖・考え・性格(成長画面の並びと、指示での書き方)
+TRAIT_CATEGORIES: Tuple[str, ...] = ("like", "dislike", "habit", "opinion", "nature")
+_HABIT_RX = re.compile(r"^(?:often |always |usually |sometimes |tends to )?(?:says?|uses?|likes to say|loves to say|"
+                       r"keeps saying|calls)\b|[\"“”]|\bcatch ?phrase\b|\bhabit\b|\bquirk\b", re.I)
+_OPINION_RX = re.compile(r"^(?:thinks?|believes?|feels? that|is (?:sure|convinced) that|finds? that)\b|"
+                         r"\bopinion\b", re.I)
+_DISLIKE_RX = re.compile(r"\b(?:afraid of|scared of|can't stand|cannot stand|not a fan|not into|bored by|"
+                         r"tired of|annoyed by)\b", re.I)
+_LIKE_RX = re.compile(r"\b(?:favou?rite|fan of|into|crazy about|excited about|interested in|curious about|"
+                      r"fascinated by|prefers?)\b", re.I)
+
+
+def trait_category(trait: str) -> str:
+    """個性の種類(口癖 → 考え → 苦手 → 好き → 性格 の順に決まりで見る)。"""
+    t = " ".join(str(trait or "").lower().split())
+    if _HABIT_RX.search(t):
+        return "habit"
+    if _OPINION_RX.search(t):
+        return "opinion"
+    if _DISLIKE_RX.search(t):
+        return "dislike"
+    sign, _ = trait_polarity(t)
+    if sign < 0:
+        return "dislike"
+    if sign > 0 or _LIKE_RX.search(t):
+        return "like"
+    return "nature"
+
+
 def about_operator(trait: str, user_name: str = "") -> bool:
     """「the operator likes soccer」「Kei is …」など、あなたについての文(ナビの個性ではない)。"""
     low = " ".join(words(trait))
@@ -311,6 +358,14 @@ def is_question(text: str) -> bool:
     if "?" in t:
         return True
     return any(_Q_START.match(s) for s in re.split(r"(?<=[.!])\s+", t) if s)
+
+
+_YOU_RX = re.compile(r"\b(?:you|your|yours|yourself)\b", re.I)
+
+
+def asks_about_navi(text: str) -> bool:
+    """ナビ自身のことを聞いているか(「What do you like?」「How about you?」など)。"""
+    return is_question(text) and bool(_YOU_RX.search(str(text or "")))
 
 
 # ---------------------------------------------------------------------------
@@ -522,3 +577,62 @@ def until(ts: float, now: float) -> str:
     if days == 1:
         return "tomorrow"
     return f"in {days} days ({datetime.fromtimestamp(ts).strftime('%A')})"
+
+
+def parse_month_day(text: str) -> Optional[Tuple[int, int]]:
+    """誕生日などの値から月と日を読む(1990-03-03・March 3・3rd of March・3/3・3月3日)。読めなければ None。"""
+    s = " ".join(str(text or "").lower().split())
+
+    def md(m: int, d: int) -> Optional[Tuple[int, int]]:
+        return (m, d) if _make_date(2000, m, d) else None          # 2000 年はうるう年(2/29 も通す)
+
+    m = re.search(r"\b(?:19|20)\d\d[-/.](\d{1,2})[-/.](\d{1,2})\b", s)
+    if m:
+        return md(int(m.group(1)), int(m.group(2)))
+    m = re.search(r"(\d{1,2})月(\d{1,2})日", s)
+    if m:
+        return md(int(m.group(1)), int(m.group(2)))
+    m = re.search(r"\b" + _MONTH_RX + r" (\d{1,2})(?:st|nd|rd|th)?\b", s)
+    if m:
+        return md(_MONTHS[m.group(1)[:3]], int(m.group(2)))
+    m = re.search(r"\b(\d{1,2})(?:st|nd|rd|th)? (?:of )?" + _MONTH_RX, s)
+    if m:
+        return md(_MONTHS[m.group(2)[:3]], int(m.group(1)))
+    m = re.search(r"(?<![\d/-])(\d{1,2})[/-](\d{1,2})(?![\d/-])", s)
+    if m:
+        return md(int(m.group(1)), int(m.group(2)))
+    return None
+
+
+def birthday_in(year: int, md: Tuple[int, int]) -> date:
+    """その年の誕生日(2/29 は、うるう年でなければ 2/28)。"""
+    return _make_date(year, md[0], md[1]) or date(year, md[0], md[1] - 1)
+
+
+def time_of_day(hour: int) -> str:
+    """朝(5〜11 時)・昼(11〜17 時)・夕方(17〜22 時)・夜。"""
+    return ("morning" if 5 <= hour < 11 else "afternoon" if 11 <= hour < 17
+            else "evening" if 17 <= hour < 22 else "night")
+
+
+def late_night(hour: int) -> bool:
+    """夜遅い時間(23〜4 時)。"""
+    return hour >= 23 or hour < 4
+
+
+def parse_hours(spec: str) -> Optional[Tuple[int, int]]:
+    """「23-7」のような時間帯(始まり, 終わり)。読めなければ None。"""
+    m = re.fullmatch(r"\s*(\d{1,2})\s*-\s*(\d{1,2})\s*", str(spec or ""))
+    if not m:
+        return None
+    a, b = int(m.group(1)) % 24, int(m.group(2)) % 24
+    return (a, b) if a != b else None
+
+
+def in_hours(hour: int, spec: str) -> bool:
+    """その時刻(時)が時間帯に入るか(「23-7」のように日をまたいでもよい)。"""
+    r = parse_hours(spec)
+    if not r:
+        return False
+    a, b = r
+    return a <= hour < b if a < b else (hour >= a or hour < b)

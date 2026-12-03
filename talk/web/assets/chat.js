@@ -43,10 +43,27 @@ function sysLine(text, cls = "") {
   scrollDown();
 }
 
+// ナビから話しかけた種類(サーバの PROACTIVE_KINDS_JA と同じ)
+const PROACTIVE_JA = { check_in: "予定を聞きに来た", dream: "夢の話", memory: "思い出話", topic: "話題をふった", thought: "ひとりごと" };
+
+/** 成長した・親しくなったときの知らせ(成長画面へのリンク付き)。 */
+function growLine(text) {
+  const line = el("div", "sys grow", text);
+  const a = el("a", "small", "成長を見る →");
+  a.href = "growth.html";
+  line.append(a);
+  chatEl.appendChild(line);
+  scrollDown();
+}
+
 /** メッセージを 1 件追加する。各メッセージの下に「日本語訳」ボタンを付ける。 */
 function addMessage(m) {
   const isNavi = m.role === "assistant";
   const wrap = el("div", "msg " + (isNavi ? "navi" : "user") + (m.proactive ? " proactive" : ""));
+  if (m.proactive) {
+    const kind = m.kindJa || PROACTIVE_JA[m.kind];
+    wrap.appendChild(el("span", "from-label", kind ? `ナビから・${kind}` : "ナビから"));
+  }
   const bubble = el("div", "bubble", m.text || "");
   wrap.appendChild(bubble);
 
@@ -940,9 +957,12 @@ function connectEvents() {
         else if (ev.origin === "api") onApiChat(ev);
         break;
       case "proactive":
-        addMessage({ id: ev.id, role: "assistant", text: ev.text, proactive: true });
+        addMessage({ id: ev.id, role: "assistant", text: ev.text, proactive: true, kindJa: ev.kind_ja });
         if (!state.busy && pcSpeaks()) tts.say(ev.text);
         break;
+      case "stage_up": growLine(`✨ ナビが成長しました: Lv.${ev.level} ${ev.code}(${ev.name})`
+        + ((ev.abilities || []).length ? `。できるようになったこと: ${ev.abilities.slice(0, 3).join("、")}` : "")); break;
+      case "closer": growLine(`💞 ナビとの親しさが「${ev.ja}」になりました`); break;
       case "remote_mic": setConvMode(ev.on); break;
       case "phone_state": setPhoneSpeaker(ev.phone_speaker); break;
       case "phone_spoken": if (remote.wait && remote.wait.id === ev.id) finishWait(); break;
@@ -955,7 +975,7 @@ function connectEvents() {
         break;
       case "notice": if (/失敗|エラー|error/i.test(ev.message)) toast(ev.message, 5000); break;
       case "navi_switched": location.reload(); break;   // ほかの画面でナビを切り替えた
-      default: break;     // 成長・内面の通知は成長画面で見る
+      default: break;     // ほかの成長・内面の通知は成長画面で見る
     }
   };
 }

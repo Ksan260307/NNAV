@@ -47,6 +47,7 @@ class Config:
     sleep_min_new_turns: int = 6        # 前回の睡眠から何往復あれば整理するか
     proactive_idle_sec: float = 180.0   # 自発的に話しかけるまでの無操作時間
     proactive_max_per_session: int = 2  # 返事がないまま話しかけ続けない
+    quiet_hours: str = "23-7"           # この時間帯(時)は自分から話しかけない(空ならいつでも)
 
     # --- サーバ -----------------------------------------------------------
     host: str = "127.0.0.1"

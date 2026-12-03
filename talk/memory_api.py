@@ -3,6 +3,8 @@
   POST /api/memory/forget            {"subject", "key", "value"?}  覚えたことを忘れる(value を省くと項目ごと)
   POST /api/memory/fact              {"subject", "key", "value", "old"?}  覚えたことを直す・足す
   POST /api/memory/trait/forget      {"text"}  ナビの個性・好みを消す
+  POST /api/memory/trait/pin         {"text", "pinned"}  個性を固定する(薄れない・置き換わらない)・外す(10 個まで)
+  POST /api/memory/trait/add         {"text"}  ナビの個性・好みを足す(固定して足す)
   POST /api/memory/mistake/forget    {"text"}  「よくあるミス」から外す
   POST /api/memory/followup/done     {"id"}    気にかけていること(予定)を、もう聞かなくていいことにする
   POST /api/memory/topic/forget      {"text"}  話題の好みの記録を消す
@@ -35,6 +37,11 @@ class IdBody(BaseModel):
     id: str = Field(min_length=1, max_length=40)
 
 
+class PinBody(BaseModel):
+    text: str = Field(min_length=1, max_length=200)
+    pinned: bool = True
+
+
 def mount_memory(app: Any, navi: Any) -> None:
     from fastapi import HTTPException
 
@@ -45,8 +52,9 @@ def mount_memory(app: Any, navi: Any) -> None:
             raise HTTPException(409, "名前は設定画面で変えてください")
         except KeyError:
             raise HTTPException(404, "見つかりませんでした(もう消えているかもしれません)")
-        except ValueError:
-            raise HTTPException(400, "覚えられない値です")
+        except ValueError as exc:
+            raise HTTPException(400, f"固定できるのは {navi.memory.MAX_PINS} 個までです" if str(exc) == "pins"
+                                else "覚えられない値です")
 
     @app.post("/api/memory/forget")
     def memory_forget(body: FactBody) -> Dict[str, Any]:
@@ -61,6 +69,16 @@ def mount_memory(app: Any, navi: Any) -> None:
     @app.post("/api/memory/trait/forget")
     def memory_trait_forget(body: TextBody) -> Dict[str, Any]:
         return run(navi.forget_trait, body.text)
+
+    @app.post("/api/memory/trait/pin")
+    def memory_trait_pin(body: PinBody) -> Dict[str, Any]:
+        return run(navi.pin_trait, body.text, body.pinned)
+
+    @app.post("/api/memory/trait/add")
+    def memory_trait_add(body: TextBody) -> Dict[str, Any]:
+        if not body.text.strip():
+            raise HTTPException(400, "個性を書いてください")
+        return run(navi.add_trait, body.text)
 
     @app.post("/api/memory/mistake/forget")
     def memory_mistake_forget(body: TextBody) -> Dict[str, Any]:

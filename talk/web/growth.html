@@ -16,7 +16,7 @@
   <div class="conn" id="conn" hidden></div>
 
   <main class="content">
-    <section class="card">
+    <section class="card" id="stageCard">
       <div class="stage-head">
         <span class="badge big" id="stageBadge">Lv.0 EGG</span>
         <div>
@@ -24,17 +24,57 @@
           <div class="muted" id="stageNote"></div>
         </div>
       </div>
-      <div class="progress" title="次の段階まで"><div class="bar" id="progressBar"></div></div>
+      <div class="progress" id="progress" role="progressbar" aria-label="次の段階まで" aria-valuemin="0" aria-valuemax="100"><div class="bar" id="progressBar"></div></div>
       <p class="muted small" id="nextStage"></p>
-      <ol class="ladder" id="ladder"></ol>
+      <ul class="gates" id="gates"></ul>
+      <p class="small hint-line" id="bottleneck" hidden></p>
+      <details class="abilities-box" id="abilitiesBox">
+        <summary>ナビにできること <span class="muted small" id="abilitiesCount"></span></summary>
+        <ul class="abilities" id="abilities"></ul>
+      </details>
+      <details class="abilities-box">
+        <summary>成長の段階と条件</summary>
+        <ol class="ladder" id="ladder"></ol>
+      </details>
     </section>
 
-    <section class="tiles">
-      <div class="tile"><span class="k">会話</span><span class="v" id="statTurns">0</span></div>
-      <div class="tile"><span class="k">覚えたこと</span><span class="v" id="statMemory">0</span></div>
-      <div class="tile"><span class="k">親密度</span><span class="v" id="statBond">0</span></div>
-      <div class="tile"><span class="k">気分</span><span class="v" id="statMood">-</span></div>
-      <div class="tile"><span class="k">あなたの英語</span><span class="v" id="statLevel">-</span></div>
+    <section class="tiles stat-tiles" id="statTiles" aria-label="成長の数字"></section>
+
+    <section class="card">
+      <h2>ふたりの関係</h2>
+      <div class="rel-head">
+        <span class="rel-now" id="closeName">-</span>
+        <span class="rel-steps" id="closeSteps" aria-hidden="true"></span>
+      </div>
+      <div class="meter rel-meter" id="closeMeter" role="progressbar" aria-label="次の親しさまで" aria-valuemin="0" aria-valuemax="100"><div class="fill s1" id="closeBar"></div></div>
+      <p class="muted small" id="closeNext"></p>
+      <ul class="facts" id="relFacts"></ul>
+      <h3>親密度の増え方 <span class="muted small">(この 14 日。棒を押すかカーソルを合わせると内訳)</span></h3>
+      <div class="chart-wrap">
+        <div class="chart" id="bondChart"></div>
+        <div class="tooltip" id="bondTip" hidden></div>
+      </div>
+      <details class="table-view"><summary>表で見る</summary><div id="bondTable"></div></details>
+      <h3>この 30 日、何で親しくなったか</h3>
+      <ul class="bond-parts" id="bondParts"></ul>
+      <p class="muted small" id="bondToday"></p>
+    </section>
+
+    <section class="card two-col">
+      <div>
+        <h2>ふたりの歩み</h2>
+        <ol class="timeline" id="timeline"></ol>
+        <button class="link-btn" id="timelineMore" type="button" hidden>もっと見る</button>
+      </div>
+      <div>
+        <h2>ナビの日記</h2>
+        <p class="muted small">眠るたびに、その日に気づいたことを書きます。</p>
+        <ul class="episodes" id="growthNotes"></ul>
+        <h3>見た夢</h3>
+        <ul class="episodes" id="dreams"></ul>
+        <h3>ナビから話しかけたこと</h3>
+        <ul class="episodes" id="proactiveLog"></ul>
+      </div>
     </section>
 
     <section class="card">
@@ -62,11 +102,17 @@
     </section>
 
     <section class="card">
-      <h2>ナビの自己像</h2>
+      <h2>ナビの自己像 <span class="badge" id="selfLevel" hidden></span></h2>
       <p id="selfDesc">まだ何者でもない。</p>
       <details class="self-history" id="selfHistoryBox" hidden><summary>前の自己像</summary><ul class="episodes" id="selfHistory"></ul></details>
-      <h3>個性・好み <span class="muted small">会話に出なくなった個性は、眠るたびに少しずつ薄れます。× で消せます。</span></h3>
-      <ul class="chips" id="traits"></ul>
+      <h3>個性・好み</h3>
+      <p class="muted small">会話に出なくなった個性は、話すうちに少しずつ薄れます(●●● までしっかり育った個性は薄れにくく、📌 で固定した個性は薄れも消えもしません)。× で消せます。</p>
+      <div id="traitGroups"></div>
+      <form class="fact-add" id="traitAdd">
+        <input id="traitText" placeholder="ナビの個性を足す(英語で。例: loves rainy days)" maxlength="60" required aria-label="足す個性">
+        <button type="submit" class="icon-btn">📌 足す</button>
+      </form>
+      <p class="muted small" id="pinInfo"></p>
     </section>
 
     <section class="card two-col">
