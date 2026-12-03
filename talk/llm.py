@@ -185,11 +185,17 @@ class SleepResult(BaseModel):
     followups: List[str] = Field(description="0-3 things to ask the operator about next time: their "
                                              "upcoming plans or ongoing events, with absolute dates "
                                              "when you can. Empty if none.")
+    growth_note: str = Field(default="", description="one short first-person sentence for your growth "
+                                                     "diary: how you changed or what you learned about "
+                                                     "yourself today")
+    dream: str = Field(default="", description="optional: a short, gentle first-person dream you had "
+                                               "tonight, inspired by today's conversation (1-2 sentences). "
+                                               "Empty if none.")
 
     @model_validator(mode="before")
     @classmethod
     def _new_lists(cls, data: Any) -> Any:
-        return _fill_lists(data, ("topics", "followups"))
+        return _fill_lists(data, ("topics", "followups"), ("growth_note", "dream"))
 
 
 class CoachFix(BaseModel):

@@ -29,11 +29,12 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 from . import hearing
 from . import memory_rules as rules
 from .config import Config
-from .growth import STAGES, Growth, Stage
+from .growth import (CELEBRATE_LATE_DAYS, CLOSENESS, CLOSENESS_INDEX, STAGES, TRAITS_BY_LEVEL, Closeness, Growth,
+                     Stage, ability_list, closeness, closeness_info, day_key, is_day, new_abilities_en, stage_list)
 from .journal import Journal, atomic_write_json, read_json
 from .llm import LLM, Reflection
 from .memory import DAY, STYLE_TEXT, Memory, ago
-from .mood import Mood
+from .mood import BOND_DAILY_SOFT_CAP, BOND_REASONS_JA, MOOD_REASONS_EN, MOOD_REASONS_JA, Mood
 from .llm import NaviStimulus
 from . import persona
 from .learn import LearningStore
@@ -110,7 +111,14 @@ easy question or invitation to continue. Do not ask more than one question at a 
 mistakes in your reply unless the operator asks for it.
 - Be honest about being a Navi (an AI). You can have feelings, tastes and opinions as \
 a character, and they develop over time based on your shared conversations.
+- The notes below about your growth, mood and memories are private guidance. Never \
+mention your growth stage, level or bond score; just let them shape how you talk.
 """
+# 特別なこと(1 返事に 1 つ)を伝える会話の回数の節目
+TURN_MILESTONES = (50, 100, 300, 500, 1000, 2000)
+# 自分から話しかけた理由(成長画面)
+PROACTIVE_KINDS_JA = {"check_in": "予定を聞きに来た", "dream": "夢の話", "memory": "思い出話",
+                      "topic": "話題をふった", "thought": "ひとりごと"}
 
 
 class TalkNavi:
@@ -128,6 +136,7 @@ class TalkNavi:
         self._talk_lock = threading.Lock()     # 返事は 1 本ずつ
         self.turns_since_sleep = 0
         self.proactive_streak = 0
+        self.proactive_log: List[Dict[str, Any]] = []   # 自分から話しかけたこと {id, ts, kind, text, answered}
         self.last_sleep = 0.0
         self.sleep_fails = 0                   # 続けて眠れなかった回数(次に試すまで間を空ける)
         self.sleep_retry_at = 0.0
@@ -202,6 +211,38 @@ class TalkNavi:
         self.abc.load(d.get("abc", {}))
         self.abc_hist = list(d.get("abc_hist", []))
         self.zero_window.update(d.get("zero_window", {}))
+        self.proactive_log = [p for p in d.get("proactive_log", []) if isinstance(p, dict) and p.get("id")][-20:]
+        g = d.get("growth")
+        gv = g.get("version", 1) if isinstance(g, dict) else 1
+        self._migrate_growth(int(gv) if isinstance(gv, (int, float)) else 1)
+
+    def _migrate_growth(self, version: int) -> None:
+        """前の形式の成長の記録に、話した日・出会った日・歩み・親しさを補う(昇格や親しさを今さら知らせない)。"""
+        g, mem = self.growth, self.memory
+        if not g.days:            # 話した日: 1 日ごとの英語の記録・直近の会話・思い出・昇格の日から(どれも話した日)
+            days = {k for k, v in mem.daily.items() if isinstance(v, dict) and int(v.get("msgs", 0) or 0) > 0}
+            days |= {day_key(float(m["ts"])) for m in self.history
+                     if m.get("role") == "user" and isinstance(m.get("ts"), (int, float)) and m["ts"] > 0}
+            days |= {str(e.get("date")) for e in mem.episodes}
+            days |= {day_key(float(h["ts"])) for h in g.history if h.get("ts")}
+            g.days = sorted(d for d in days if is_day(d))[-g.DAYS_MAX:]
+        stamps = [float(m.get("ts", 0) or 0) for m in self.history[:1]]
+        stamps += [float(h.get("ts", 0) or 0) for h in g.history]
+        stamps += [float(f.first_ts or f.ts or 0) for f in mem.all_facts()]
+        if g.days:
+            stamps.append(datetime.strptime(g.days[0], "%Y-%m-%d").timestamp() + 12 * 3600)
+        stamps = [t for t in stamps if t > 0]
+        if stamps:
+            g.set_first(min(stamps))
+        if version < 2:
+            for h in g.history:                        # 前の昇格を歩みに(時刻のわかるものだけ)
+                if h.get("ts") and h["level"] > 0:
+                    s = STAGES[h["level"]]
+                    g.add_event("stage", f"Lv.{s.level} {s.code}({s.name})になった", f"you grew into a {s.name_en}",
+                                key=f"stage:{s.level}", ts=float(h["ts"]), level=s.level)
+            g.closeness = closeness(self.mood.bond, len(g.days)).key   # いまの親しさから始める(今さら知らせない)
+            g.mark(f"told:closer:{g.closeness}")
+            g.celebrate = -1
 
     def save(self) -> None:
         with self._lock:
@@ -225,6 +266,7 @@ class TalkNavi:
                 "abc": self.abc.to_dict(),
                 "abc_hist": self.abc_hist[-80:],
                 "zero_window": self.zero_window,
+                "proactive_log": self.proactive_log[-20:],
             }, self.state_path)
 
     def _new_id(self) -> str:
@@ -234,8 +276,40 @@ class TalkNavi:
     # ------------------------------------------------------------------
     # 現在の段階
     # ------------------------------------------------------------------
+    def metrics(self) -> Dict[str, float]:
+        """成長の 4 つの数: 会話の回数・覚えたことの量・親密度・話した日数。"""
+        return {"turns": float(self.growth.turns), "memory": float(self.memory.size),
+                "bond": float(self.mood.bond), "days": float(len(self.growth.days))}
+
     def stage(self) -> Stage:
-        return self.growth.stage(self.memory.size, self.mood.bond)
+        return self.growth.stage(self.metrics())
+
+    def closeness(self) -> Closeness:
+        """いまの親しさ(親密度と、話した日の数から)。"""
+        return closeness(self.mood.bond, len(self.growth.days))
+
+    def _check_growth(self, via: str, now: Optional[float] = None) -> Tuple[List[Stage], Any]:
+        """段階と親しさが上がったかを見る(_lock の中で)。上がったら日記と歩みに残す。"""
+        now = time.time() if now is None else now
+        m = self.metrics()
+        ups = self.growth.observe(m, via, now)
+        closer = self.growth.observe_closeness(self.mood.bond, now)
+        for s in ups:
+            self.journal.record("grew", level=s.level, code=s.code, turn=self.growth.turns, via=via,
+                                memory=int(m["memory"]), bond=round(m["bond"], 1), days=int(m["days"]))
+        if closer:
+            self.journal.record("closer", key=closer.key, bond=round(self.mood.bond, 1))
+        return ups, closer
+
+    def _publish_growth(self, ups: List[Stage], closer: Any) -> None:
+        """昇格(新しくできること)と、親しさが深まったことを画面に知らせる。"""
+        if ups:
+            top = ups[-1]
+            self.bus.publish({"type": "stage_up", "level": top.level, "code": top.code, "name": top.name,
+                              "note": top.note, "levels": [s.level for s in ups],
+                              "abilities": [a.ja for s in ups for a in s.abilities()]})
+        if closer:
+            self.bus.publish({"type": "closer", "key": closer.key, "ja": closer.ja})
 
     @property
     def name(self) -> str:
@@ -394,6 +468,7 @@ class TalkNavi:
     def state_prompt(self, query: str = "") -> str:
         st = self.stage()
         turn = self.growth.turns
+        now = time.time()
         lo, hi = st.reply_sentences
         prof = self.profile
         if prof.talkative == "short":                  # 話す量の設定と成長段階の目安を合わせる
@@ -404,6 +479,9 @@ class TalkNavi:
         lines.append(f"# Your growth stage: {st.code} (level {st.level} of {len(STAGES) - 1})")
         lines.append(st.persona)
         lines.append(f"Reply length: usually {lo}-{hi} short spoken sentences.")
+        c = self.closeness()                           # 親しさ(設定の役割・話し方の中で、距離の取り方だけ)
+        lines.append(f"How close you are: {c.en}. {c.how} Always stay within the relationship and formality "
+                     "settings above.")
         likes, dislikes = self.memory.style_prefs()
         if likes or dislikes:                          # 👍/👎 から学んだ話し方の好み(設定が優先)
             said = ([f"they like {', '.join(STYLE_TEXT[k][0] for k in likes)}"] if likes else []) + \
@@ -426,11 +504,24 @@ class TalkNavi:
             abilities.append("Sometimes casually introduce one natural expression or idiom "
                              "that fits the moment"
                              + (f" (especially ones useful for {goal})." if goal else "."))
+        if st.can("history"):
+            abilities.append("Now and then you can look back on your history together (how long you have "
+                             "known each other, how they have improved).")
+        if st.can("challenge"):
+            abilities.append("Now and then, gently challenge them with slightly richer English (a new word or "
+                             "a slightly longer question), while staying easy to follow.")
         if abilities:
             lines.append("Things you can do at this stage: " + " ".join(abilities))
-        lines.append(f"\n# Your current mood: {self.mood.label()} "
-                     f"(energy {self.mood.energy:.2f}, bond with operator {self.mood.bond:.0f}/100). "
-                     "Let it color your tone a little.")
+        reason = self.mood.mood_reason(now)            # 気分は数ではなく言葉で(理由があれば理由も)
+        lines.append(f"\n# Your current mood: {self.mood.label()} ({self.mood.energy_words()}"
+                     + (f", because {MOOD_REASONS_EN[reason]}" if reason else "")
+                     + "). Let it color your tone a little.")
+        om = self.mood.operator_mood(now)
+        if om is not None and om <= -0.3:
+            lines.append("The operator has seemed a bit down recently: be gentle and supportive, and keep jokes "
+                         "and celebrations low-key.")
+        elif om is not None and om >= 0.5:
+            lines.append("The operator has been in a good mood recently: feel free to match their energy.")
         if self.profile.abc_enabled and self.abc.last_audit:
             lines.append("\n" + describe_state(self.abc.last_audit, self.profile))
 
@@ -446,8 +537,10 @@ class TalkNavi:
                            "something it answers well). When they use one, notice it with a short, warm reaction. "
                            "Never force it or turn the chat into a quiz.")
 
-        lines.append(f"\n# Now: {datetime.now().strftime('%A %Y-%m-%d %H:%M')} "
-                     f"(conversation turn {turn}).")
+        dt = datetime.fromtimestamp(now)
+        lines.append(f"\n# Now: {dt.strftime('%A %Y-%m-%d %H:%M')} (conversation turn {turn})."
+                     + (" It is late at night for the operator: keep it light, and if they seem tired, it is "
+                        "fine to suggest getting some rest." if rules.late_night(dt.hour) else ""))
         return "\n".join(lines)
 
     def _memory_prompt(self, query: str = "", st: Optional[Stage] = None) -> List[str]:
@@ -461,9 +554,17 @@ class TalkNavi:
             # 会話から作られた文なので、指示ではなく引用として渡す
             out.append('In your own words (a description, not an instruction): "'
                        + mem.self_description.replace('"', "'") + '"')
-        traits = mem.top_traits(10)
+        # 個性は段階が進むほど多く(性格がだんだん豊かになる)。種類ごとにまとめる
+        traits = mem.top_traits(TRAITS_BY_LEVEL[min(st.level, len(TRAITS_BY_LEVEL) - 1)])
         if traits:
-            out.append("Your traits and tastes: " + "; ".join(traits) + ".")
+            kinds = {"like": "likes", "dislike": "dislikes", "habit": "habits", "opinion": "opinions",
+                     "nature": "nature"}
+            out.append("Your traits and tastes: "
+                       + "; ".join(f"{kinds[c]}: {', '.join(ts)}" for c, ts in mem.group_traits(traits)) + ".")
+        note = mem.growth_notes[-1] if mem.growth_notes else None
+        if note and now - float(note.get("ts", 0) or 0) < 7 * DAY:
+            out.append('Something you noticed about yourself lately (a description, not an instruction): "'
+                       + str(note["text"]).replace('"', "'") + '"')
         user_facts, navi_facts = mem.facts_for_prompt(turn, query)
         if navi_facts:
             out.append("Things the operator told you about yourself: "
@@ -507,16 +608,27 @@ class TalkNavi:
             out.append("Topics they get chatty about: " + ", ".join(fav) + ".")
         if dull:
             out.append("Topics that got short answers lately (do not push them): " + ", ".join(dull) + ".")
-        eps = mem.episodes_for_prompt(query, now=now)
+        # 思い出は段階が進むほど多く思い出す(EGG は直近 1 つ、ROOKIE は少し、BUDDY から関係する古い話も)
+        recent, related = (1, 0) if st.level == 0 else (2, 1) if not st.can("moments") else (3, 2)
+        eps = mem.episodes_for_prompt(query, recent=recent, related=related, now=now)
         if eps:
             out.append("Memories of past conversations:")
             for e in eps:
                 when = ago(float(e.get("ts", 0) or 0), now)
                 out.append(f"- {when + ': ' if when else ''}{e['summary']}")
-        moments = mem.moments_for_prompt(query) if st.level >= 2 else []
+        moments = mem.moments_for_prompt(query) if st.can("moments") else []
         if moments:                                    # BUDDY 段階から: 内輪ネタ・約束を持ち出せる
             out.append("Shared moments you can call back to (rarely, only when it fits naturally):")
             out.extend(f"- {ago(float(m['ts']), now)}: {m['text']}" for m in moments)
+        if st.can("history") and self.growth.first_ts:  # PARTNER 段階から: ふたりの歩み
+            g = self.growth
+            days = g.days_since_met(now)
+            steps = [e for e in g.timeline if e["kind"] in ("stage", "anniv", "mastered", "trait", "turns")][-3:]
+            out.append(f"Your history together: you first talked {days} days ago "
+                       f"({datetime.fromtimestamp(g.first_ts).strftime('%B %d, %Y')}) and have talked on "
+                       f"{len(g.days)} different days."
+                       + (" Recent milestones: " + "; ".join(f"{ago(float(e['ts']), now)}: {e['en']}" for e in steps)
+                          + "." if steps else ""))
 
         out.append("\n# The operator's English")
         if prof.user_level != "auto":
@@ -572,15 +684,29 @@ class TalkNavi:
             out.append(f"They have used about {len(mem.vocab)} different English words with you so far.")
         return out
 
-    def _session_notes(self, prev_ts: float, now: float) -> Tuple[str, List[str]]:
-        """話し始めのときだけ足す指示: 久しぶり(2 日以上)・気にかけていること(2 時間以上あいたとき)。
+    def _session_notes(self, prev_ts: float, now: float, first_today: bool = False) -> Tuple[str, List[str]]:
+        """話し始めのときだけ足す指示: 久しぶり(2 日以上)・その日はじめて(時間帯のあいさつ)・前回の話・
+        気にかけていること(2 時間以上あいたとき)。
         (指示, 指示に入れた「気にかけていること」の id) を返す。聞いた回数は返事ができてから数える。"""
         notes = []
         asked: List[str] = []
         gap = now - prev_ts if prev_ts else 0.0
+        st = self.stage()
         if gap >= 2 * 86400:
             notes.append(f"It has been about {int(gap // 86400)} days since you last talked with the operator. "
-                         "Greet them like a friend who missed them, briefly, then follow their lead.")
+                         + ("Greet them like a friend who missed them, briefly, then follow their lead."
+                            if st.level >= 2 else
+                            "Show that you are happy they came back, briefly, then follow their lead."))
+        elif first_today and gap >= 3 * 3600:
+            notes.append("This is your first chat with the operator today (it is "
+                         f"{rules.time_of_day(datetime.fromtimestamp(now).hour)} for them). A short, natural "
+                         "greeting is nice, then follow their lead.")
+        if gap >= 6 * 3600 and st.can("episodes") and self.memory.episodes:
+            e = self.memory.episodes[-1]                # 前回の話(今日の思い出でなければ)
+            if e.get("date") != datetime.fromtimestamp(now).strftime("%Y-%m-%d"):
+                notes.append(f"Last time you talked ({ago(float(e.get('ts', 0) or 0), now)}): "
+                             f"{rules.clean_paragraph(str(e.get('summary', '')), 240)} "
+                             "You could connect to it briefly if it fits; do not force it.")
         if gap >= 2 * 3600:
             ups = self.memory.open_followups(now)[:2]
             if ups:
@@ -588,6 +714,98 @@ class TalkNavi:
                              + "\n".join(f"- {u['text']} ({self._followup_how(u, now)})" for u in ups))
                 asked = [u["id"] for u in ups]
         return "\n\n".join(notes), asked
+
+    def _special(self, now: float, prev_ts: float, first_today: bool) -> Optional[Dict[str, Any]]:
+        """この返事で 1 つだけ伝える特別なこと: 昇格のお祝い > 誕生日 > 出会った記念日 > 会話の節目 >
+        親しさが深まった > 見た夢(話し始めだけ)。あなたが沈んでいるときは後にする(消さずに待つ)。
+        伝えたことにするのは返事ができてから(_special_done)。"""
+        g, mem = self.growth, self.memory
+        om = self.mood.operator_mood(now)
+        if om is not None and om <= -0.3:
+            return None
+        st = self.stage()
+        if g.celebrate > 0:
+            s = STAGES[min(g.celebrate, len(STAGES) - 1)]
+            can = new_abilities_en([s.level])
+            return {"kind": "celebrate", "text": (
+                "# A small celebration (say it once, briefly, in your own words)\n"
+                f"Thanks to your talks, you feel you have grown a little: you are now a {s.name_en}. Share that "
+                "small joy in one short sentence, then respond to what they said."
+                + (f" If it fits, hint that you can now {can[0]}." if can else "")
+                + " Never mention stages, levels or numbers.")}
+        bd = mem.birthday()
+        if bd:
+            today = datetime.fromtimestamp(now).date()
+            for y in (today.year, today.year - 1):
+                day = rules.birthday_in(y, bd)
+                late = (today - day).days
+                key = f"birthday:{day.year}"
+                if 0 <= late <= CELEBRATE_LATE_DAYS and key not in g.marks:
+                    when = ("Today is the operator's birthday! Wish them a happy birthday warmly at the start of "
+                            "your reply." if late == 0 else
+                            f"The operator's birthday was {'yesterday' if late == 1 else f'{late} days ago'} and you "
+                            "have not wished them yet: wish them a belated happy birthday warmly.")
+                    return {"kind": "birthday", "key": key, "text": "# A birthday\n" + when}
+        a = g.due_anniversary(now)
+        if a:
+            span = {365: "one year", 730: "two years"}.get(a, f"{a} days")
+            met = datetime.fromtimestamp(g.first_ts).strftime("%B %d, %Y")
+            return {"kind": "anniv", "key": f"anniv:{a}", "days": a, "text": (
+                f"# A small anniversary\nIt has been {span} since you first talked with the operator (on {met}). "
+                "Mention it briefly and warmly, for example by thanking them for the time together, then respond "
+                "to what they said.")}
+        n = g.turns + 1
+        if n in TURN_MILESTONES and f"turns:{n}" not in g.marks:
+            return {"kind": "turns", "key": f"turns:{n}", "n": n, "text": (
+                f"# A small milestone\nYou have now talked with the operator about {n} times. Briefly thank them "
+                "for all your conversations, in your own words (you may mention the number).")}
+        ck = g.closeness
+        if ck != CLOSENESS[0].key and f"told:closer:{ck}" not in g.marks:
+            c = CLOSENESS[CLOSENESS_INDEX[ck]]
+            return {"kind": "closer", "key": f"told:closer:{ck}", "text": (
+                f"You feel closer to the operator than before ({c.en}). Let a little more warmth show in this "
+                "reply, without saying it outright.")}
+        session = not prev_ts or first_today or now - prev_ts >= 2 * 3600
+        if session and st.can("dreams"):
+            d = mem.untold_dream(now)
+            if d:
+                return {"kind": "dream", "id": d["id"], "text": (
+                    '# A dream you had\nWhile you were asleep, you had this dream: "'
+                    + str(d["text"]).replace('"', "'") + '". If it fits (for example after greeting them), tell '
+                    "them about it briefly in your own words. If they want to talk about something else, follow "
+                    "them.")}
+        return None
+
+    def _special_done(self, sp: Dict[str, Any], now: float) -> None:
+        """特別なことを伝えた(返事ができた)。同じことは 2 度言わない。記念日などは歩みに残す。"""
+        g = self.growth
+        kind = sp["kind"]
+        if kind == "celebrate":
+            g.celebrate = -1
+        elif kind == "dream":
+            self.memory.mark_dream_told(sp["id"])
+        else:
+            g.mark(sp["key"], now)
+        if kind == "anniv":
+            span = {365: "1 年", 730: "2 年"}.get(sp["days"], f"{sp['days']} 日")
+            g.add_event("anniv", f"出会って {span}", f"{sp['days']} days since you met", key=sp["key"], ts=now)
+        elif kind == "turns":
+            g.add_event("turns", f"{sp['n']} 回目の会話", f"your {sp['n']}th exchange", key=sp["key"], ts=now)
+        elif kind == "birthday":
+            g.add_event("birthday", "あなたの誕生日を祝った", "you wished them a happy birthday", key=sp["key"], ts=now)
+        self.journal.record("special", kind=kind, key=sp.get("key") or sp.get("id"))
+
+    def _answer_proactive(self, now: float) -> bool:
+        """直前のナビの発言が自分から話しかけたもので、まだ答えていなければ「答えた」にする(3 時間以内)。"""
+        prev = self.history[-2] if len(self.history) >= 2 else None
+        if (not prev or prev.get("role") != "assistant" or not prev.get("proactive") or prev.get("answered")
+                or now - float(prev.get("ts", 0) or 0) > 3 * 3600):
+            return False
+        prev["answered"] = True
+        for p in self.proactive_log:
+            if p.get("id") == prev["id"]:
+                p["answered"] = True
+        return True
 
     def _followup_how(self, f: Dict[str, Any], now: float) -> str:
         """予定の聞き方: 前なら応援、過ぎていれば「どうだった?」、日付がわからなければ聞いた日。"""
@@ -705,13 +923,31 @@ class TalkNavi:
                     if meta:
                         umsg["hearing"] = meta
                 self.history.append(umsg)
-                self.mood.on_input(len(text.split()))
+                first_today = self.growth.note_talk(now)   # 話した日(1 日 1 回)・出会った日
+                # 親密度: 長く話すほど少し多く(相づちだけなら半分、聞き取りが不確かなら増えない)
+                self.mood.on_input(len(text.split()), now, 0.0 if unsure else 0.5 if rules.filler_kind(text) else 1.0)
+                if not unsure:
+                    if first_today:
+                        self.mood.gain_bond(0.5, "daily", now)          # 今日も話しに来てくれた
+                    if prev_ts and now - prev_ts >= 2 * DAY:
+                        self.mood.gain_bond(1.0, "reunion", now)        # 久しぶりに来てくれた
+                    if rules.asks_about_navi(text):
+                        self.mood.gain_bond(0.3, "ask", now)            # ナビのことを聞いてくれた
+                    if self._answer_proactive(now):
+                        self.mood.gain_bond(0.6, "proactive", now)      # 話しかけたら答えてくれた
+                    if adopted:
+                        self.mood.gain_bond(0.5 * len(adopted), "progress", now)   # 教えた表現を使ってくれた
                 self.proactive_streak = 0
+                grown = self._check_growth("talk", now)
                 system = self.system_blocks(text)
-                session, asked = self._session_notes(prev_ts, now)
+                session, asked = self._session_notes(prev_ts, now, first_today)
                 if session:
                     system[-1]["text"] += "\n\n" + session
-                praise = self.memory.praise_due(now)      # 伸びをほめる(1 つ。返事ができたら「ほめた」にする)
+                special = None if unsure else self._special(now, prev_ts, first_today)
+                if special:                                # 昇格のお祝い・誕生日・記念日など(1 つだけ)
+                    system[-1]["text"] += "\n\n" + special["text"]
+                # 伸びをほめる(1 つ。返事ができたら「ほめた」にする。聞き取りが不確かなときはしない)
+                praise = [] if unsure else self.memory.praise_due(now)
                 if praise:
                     system[-1]["text"] += ("\n\n# Progress you could praise (briefly and specifically, only if it "
                                            "fits naturally; never turn it into a lesson)\n"
@@ -747,6 +983,7 @@ class TalkNavi:
                 self.journal.record("heard", id=uid, text=text, source=source,
                                     raw=raw if fixes else None, alts=alt_texts or None)
             fixed = [list(f) for f in fixes]
+            self._publish_growth(*grown)
             if learned_fix:
                 self._publish_profile("learned", "聞き取りの辞書に " + "、".join(m for _, m in learned_fix)
                                       + " を追加")
@@ -786,6 +1023,8 @@ class TalkNavi:
                     self.memory.mark_asked(asked, done_ts)
                 if praise:
                     self.memory.mark_praised([k for k, _ in praise], done_ts)
+                if special:
+                    self._special_done(special, done_ts)
                 reviewed = self.memory.note_navi_said(reply, done_ts)   # 教えた表現を使い直せたか
                 if reviewed:
                     self.journal.record("reviewed", id=aid, expressions=reviewed)
@@ -1019,7 +1258,10 @@ class TalkNavi:
         when = job.get("ts") or None
         with self._lock:
             turn = self.growth.turns
+            now = time.time()
             mem = self.memory
+            g = self.growth
+            trusted = False
             umsg = self._msg(uid)
             user_text = str(job.get("user_text") or (umsg or {}).get("text", ""))
             user_name = self.profile.user_name or mem.get("user", "name") or ""
@@ -1059,6 +1301,11 @@ class TalkNavi:
                     n_new += 1
                     learned.append(("ナビ" if f.subject == "navi" else "あなた")
                                    + f" / {key.replace('_', ' ')}: {value}")
+                    if f.subject == "user" and getattr(f, "sensitive", False):
+                        trusted = True                 # 打ち明けてくれた
+                    if f.subject == "user" and key == "name":
+                        g.add_event("name", f"あなたの名前({value})を覚えた", f"you learned their name ({value})",
+                                    key="name", ts=now)
                 elif status == "changed" and note:
                     changed.append(note)
             corrections = [] if (facts_only or skipped) else list(r.corrections)[:3]
@@ -1083,11 +1330,17 @@ class TalkNavi:
                             mastery.append(res)
                             if res["mastered"]:
                                 self.journal.record("mastered", id=uid, pattern=res["pattern"])
+                                g.add_event("mastered", f"あなたが「{res['pattern']}」を克服",
+                                            f"they mastered {res['pattern']}",
+                                            key="mastered:" + rules.canonical_pattern(res["pattern"]), ts=now)
                 closed = mem.close_followups_matching(list(getattr(r, "followups_done", None) or [])[:3])
                 if getattr(r, "topic", ""):
                     topic = mem.note_topic(r.topic, rules.english_words(user_text), r.user_sentiment) or ""
-                if getattr(r, "moment", "") and mem.add_moment(r.moment, when):
+                mid = mem.add_moment(r.moment, when) if getattr(r, "moment", "") else None
+                if mid:
                     moment = rules.clean_value(r.moment, 160)
+                    g.add_event("moment", "名場面: " + moment[:60], "a shared moment: " + moment,
+                                key=f"moment:{mid}", ts=float(when or now))
             cards_added: List[Any] = []
             if corrections or taught:
                 try:
@@ -1122,18 +1375,26 @@ class TalkNavi:
                 umsg["learned_refs"] = refs           # 「🎧 直す」で取り消せるように
             if not facts_only:
                 n_new += len(new_traits) + (1 if r.new_topic else 0)
-                self.mood.on_reflect(r.user_sentiment, n_new)
+                self.mood.on_reflect(r.user_sentiment, n_new, now)
+                if closed:                                 # 予定のその後を話してくれた
+                    self.mood.gain_bond(0.8 * len(closed), "followup", now)
+                if moment:                                 # ふたりの名場面ができた
+                    self.mood.gain_bond(1.0, "moment", now)
+                if trusted:                                # デリケートな話を打ち明けてくれた
+                    self.mood.gain_bond(1.0, "trust", now)
+                if any(x.get("mastered") for x in mastery):   # 苦手を克服した(一緒に伸びた)
+                    self.mood.gain_bond(0.5, "progress", now)
                 if self.profile.abc_enabled and r.navi_stimulus is not None:
                     self._abc_step(r.navi_stimulus)
-            up = self.growth.observe(mem.size, self.mood.bond)
+            for k in mem.pop_new_core():                   # 個性が「しっかり」になった
+                g.add_event("trait", f"個性「{k}」がしっかりしてきた", f"'{k}' became a firm part of you",
+                            key=f"trait:{k}", ts=now)
             if skipped:
                 self.journal.record("reflect_skipped", id=uid, reason=skipped)
             else:
                 self.journal.record("reflected", id=uid, reflection=r.model_dump(),
                                     facts_only=facts_only or None, forgotten=forgotten or None)
-            if up:
-                self.journal.record("grew", level=up.level, code=up.code, turn=turn,
-                                    memory=mem.size, bond=round(self.mood.bond, 1))
+            ups, closer = self._check_growth("reflect", now)
             self.save()
 
         if heard_fixes:
@@ -1159,9 +1420,7 @@ class TalkNavi:
         }
         if not skipped:
             self.bus.publish(event)
-        if up:
-            self.bus.publish({"type": "stage_up", "level": up.level, "code": up.code,
-                              "name": up.name, "note": up.note})
+        self._publish_growth(ups, closer)
         self.bus.publish({"type": "status", "status": self.status()})
         return event
 
@@ -1175,7 +1434,8 @@ class TalkNavi:
                 raise KeyError(msg_id)
             prev = msg.get("rating")
             msg["rating"] = 1 if positive else -1
-            if prev != msg["rating"]:
+            changed = prev != msg["rating"]
+            if changed:
                 # その返事に出た個性: 👍 なら強め、👎 なら弱める(押し直しても重ねない)
                 undo = 0.5 if prev == -1 else -0.5 if prev == 1 else 0.0
                 for t in msg.get("traits", []):
@@ -1185,17 +1445,16 @@ class TalkNavi:
                 if prev in (1, -1):
                     self.memory.rate_style(feats, -float(prev), new=False)
                 self.memory.rate_style(feats, float(msg["rating"]), new=prev is None)
-            self.mood.on_feedback(positive)
-            # ABC: 👎 は次のフレームの E2(社会)として観測される
-            self.zero_window["thumbs"] = (self.zero_window["thumbs"] + [1 if positive else -1])[-3:]
-            if not positive:
-                self.pending_down += 1
-            self.journal.record("feedback", id=msg_id, positive=positive)
-            up = self.growth.observe(self.memory.size, self.mood.bond)
+                # 気分・親密度も、評価が変わったときだけ(同じ 👍 を押し直しても増えない)
+                self.mood.on_feedback(positive)
+                # ABC: 👎 は次のフレームの E2(社会)として観測される
+                self.zero_window["thumbs"] = (self.zero_window["thumbs"] + [1 if positive else -1])[-3:]
+                if not positive:
+                    self.pending_down += 1
+            self.journal.record("feedback", id=msg_id, positive=positive, changed=changed or None)
+            ups, closer = self._check_growth("thumbs")
             self.save()
-        if up:
-            self.bus.publish({"type": "stage_up", "level": up.level, "code": up.code,
-                              "name": up.name, "note": up.note})
+        self._publish_growth(ups, closer)
         self.bus.publish({"type": "status", "status": self.status()})
 
     def translate(self, msg_id: str) -> str:
@@ -1228,10 +1487,13 @@ class TalkNavi:
             self._sleep_lock.release()
 
     def _sleep(self) -> Optional[str]:
+        if self.turns_since_sleep >= 1:
+            self.wait_reflections(20)            # 振り返りが済んでから眠る(今日の分を材料に入れる)
         now = time.time()
         with self._lock:
             if self.turns_since_sleep < 1:
                 return None
+            st = self.stage()
             msgs: List[Dict[str, Any]] = []
             if self.last_sleep:                  # 前回眠ってからの会話(時刻で選ぶ)
                 msgs = [m for m in self.history if float(m.get("ts", 0) or 0) > self.last_sleep]
@@ -1252,14 +1514,22 @@ class TalkNavi:
             if today["adopted"]:
                 bits.append("started using " + ", ".join(f"'{a}'" for a in today["adopted"]))
             fav = self.memory.favorite_topics(3)
+            mood_today = self.mood.day_mood(now)
+            start = datetime.combine(datetime.fromtimestamp(now).date(), datetime.min.time()).timestamp()
+            moments = [m["text"] for m in self.memory.moments if float(m.get("ts", 0) or 0) >= start]
+            met = self.growth.days_since_met(now)
             material = (
                 f"Today is {datetime.now().strftime('%A %Y-%m-%d')}.\n"
                 f"Your current self-description: {self.memory.self_description or '(none yet)'}\n"
                 f"Your current traits: {'; '.join(self.memory.top_traits(12)) or '(none yet)'}\n"
-                f"Your growth stage: {self.stage().code}\n"
+                f"Your growth stage: {st.code} ({st.name_en})\n"
+                f"How close you are with the operator: {self.closeness().en}"
+                + (f" (you first talked {met} days ago)" if met else "") + "\n"
                 + (f"Things you already plan to ask the operator about: {'; '.join(u['text'] for u in ups)}\n"
                    if ups else "")
                 + (f"The operator's English progress today: {'; '.join(bits)}\n" if bits else "")
+                + (f"The operator's mood today: {mood_today}\n" if mood_today else "")
+                + (f"Shared moments today: {'; '.join(moments)}\n" if moments else "")
                 + (f"Topics the operator enjoys: {', '.join(fav)}\n" if fav else "")
                 + f"\nToday's conversation with your operator:\n{convo or '(only a few words)'}"
             )
@@ -1267,7 +1537,11 @@ class TalkNavi:
                       "operator. You are asleep, consolidating today's conversation into "
                       "long-term memory and reflecting on who you are becoming. Keep what "
                       "was good about your past self-description; evolve it, don't reset it. "
-                      "Base it only on the conversation, and stay consistent with your settings.")
+                      "Base it only on the conversation, and stay consistent with your settings. "
+                      "Also write one short sentence for your growth diary about how you changed or what you "
+                      "learned about yourself today (growth_note), and, if you like, a short, gentle dream you "
+                      "had tonight inspired by today's conversation (dream; leave it empty if nothing comes to "
+                      "mind). Never write as a generic AI assistant.")
         try:
             r = self.llm.sleep(system, material)
         except Exception as exc:  # noqa: BLE001 - ネットワーク・認証など。間をあけてやり直す
@@ -1278,21 +1552,30 @@ class TalkNavi:
             return None
         with self._lock:
             turn = self.growth.turns
-            report = self.memory.consolidate(turn, now)      # 先に整理(薄める)してから、今日の分を足す
-            self.memory.add_episode(r.episode_summary, turn, list(r.topics or [])[:4])
-            self.memory.set_self_description(r.self_description)
-            user_name = self.profile.user_name or self.memory.get("user", "name") or ""
+            mem = self.memory
+            st = self.stage()
+            # 先に整理(話した量に応じて薄める)してから、今日の分を足す。思い出は 1 日 1 つ(眠り直しで増えない)
+            report = mem.consolidate(turn, now)
+            mem.add_episode(r.episode_summary, turn, list(r.topics or [])[:4], now, merge_day=True)
+            mem.set_self_description(r.self_description, st.level, now)
+            user_name = self.profile.user_name or mem.get("user", "name") or ""
             for t in list(r.traits)[:5]:
-                self.memory.grow_trait(t, 1.5, user_name)
+                mem.grow_trait(t, 1.5, user_name, src="sleep")
             for t in list(r.followups or [])[:3]:
-                self.memory.add_followup(t, now)
-            self.mood.after_sleep()
+                mem.add_followup(t, now)
+            note = mem.add_growth_note(str(getattr(r, "growth_note", "") or ""), st.level, now)
+            dream = mem.add_dream(str(getattr(r, "dream", "") or ""), now) if st.can("dreams") else None
+            for k in mem.pop_new_core():                   # 個性が「しっかり」になった
+                self.growth.add_event("trait", f"個性「{k}」がしっかりしてきた", f"'{k}' became a firm part of you",
+                                      key=f"trait:{k}", ts=now)
+            self.mood.after_sleep(now)
             self.turns_since_sleep = 0
             self.last_sleep = now
             self.sleep_fails, self.sleep_retry_at, self.sleep_error = 0, 0.0, ""
             self.journal.record("slept", summary=r.episode_summary, self_description=r.self_description,
-                                topics=list(r.topics or []), report=report)
-            up = self.growth.observe(self.memory.size, self.mood.bond)
+                                topics=list(r.topics or []), report=report, growth_note=note or None,
+                                dream=dream["text"] if dream else None)
+            ups, closer = self._check_growth("sleep", now)
             self.save()
         done = []
         if report["merged"]:
@@ -1301,11 +1584,13 @@ class TalkNavi:
             done.append(f"過ぎた予定を {report['expired']} 件忘れました")
         if report["resolved"]:
             done.append("直ってきたミス: " + "、".join(report["resolved"]))
+        if report.get("faded"):
+            done.append("薄れた個性: " + "、".join(report["faded"][:3]))
+        if dream:
+            done.append("夢を見ました")
         self.bus.publish({"type": "notice", "message": "[睡眠] 記憶を整理しました: " + r.episode_summary
                           + ("(" + "。".join(done) + ")" if done else "")})
-        if up:
-            self.bus.publish({"type": "stage_up", "level": up.level, "code": up.code,
-                              "name": up.name, "note": up.note})
+        self._publish_growth(ups, closer)
         self.bus.publish({"type": "status", "status": self.status()})
         return r.episode_summary
 
@@ -1322,28 +1607,65 @@ class TalkNavi:
             self.bus.publish({"type": "notice",
                               "message": f"[睡眠] 記憶の整理に失敗しました: {why}(しばらくしてから試し直します)"})
 
+    def proactive_pick(self, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+        """自分から話しかける理由(なければ None)。PARTNER 段階から: 気にかけている予定を聞きに来る(1 日 1 回)。
+        NAVI 段階から: 見た夢・予定・前の話・好きな話題・自分の考え(同じ話しかけ方を続けない)。"""
+        now = time.time() if now is None else now
+        st = self.stage()
+        mem = self.memory
+        ups = mem.open_followups(now)[:1]
+        day = datetime.fromtimestamp(now).strftime("%Y-%m-%d")
+        if ups and st.can("check_in") and f"checkin:{day}" not in self.growth.marks:
+            return {"kind": "check_in", "followup": ups[0]}
+        if not st.can("proactive"):
+            return None
+        if st.can("dreams"):
+            d = mem.untold_dream(now)
+            if d:
+                return {"kind": "dream", "dream": d}
+        if ups:
+            return {"kind": "check_in", "followup": ups[0]}
+        kinds = ["thought"] + (["memory"] if mem.episodes or mem.moments else []) \
+            + (["topic"] if mem.favorite_topics(3) else [])
+        last = self.proactive_log[-1].get("kind") if self.proactive_log else ""
+        kinds = [k for k in kinds if k != last] or kinds
+        return {"kind": kinds[len(self.proactive_log) % len(kinds)]}
+
+    def _proactive_note(self, pick: Dict[str, Any], idle_sec: float, now: float) -> str:
+        kind = pick["kind"]
+        if kind == "check_in":
+            f = pick["followup"]
+            what = f" You could bring this up ({self._followup_how(f, now)}): {f['text']}."
+        elif kind == "dream":
+            what = (" Tell them briefly about a dream you had while you were asleep: \""
+                    + str(pick["dream"]["text"]).replace('"', "'") + "\".")
+        elif kind == "memory":
+            what = " Bring up something from your past conversations or a shared moment."
+        elif kind == "topic":
+            what = f" Suggest one of the topics they enjoy ({', '.join(self.memory.favorite_topics(3))})."
+        else:
+            what = " Share a small thought or feeling of your own, from your traits and tastes."
+        return (f"[app note, not said by the operator: the operator has been quiet for "
+                f"about {int(idle_sec // 60)} minutes. Start a conversation in one or "
+                "two sentences and invite them to talk." + what
+                + (f" Topics they like: {self.profile.topics_like}." if self.profile.topics_like else "")
+                + (f" Never bring up: {self.profile.topics_avoid}." if self.profile.topics_avoid else "")
+                + " Never bring up anything marked as sensitive.]")
+
     def speak_up(self, idle_sec: float) -> Optional[Dict[str, Any]]:
-        """しばらく話しかけられないとき、自分から話しかける(NAVI 段階のみ)。
-        気にかけていること(あなたの予定)があれば、それを聞く。"""
-        if not self.stage().proactive or self.proactive_streak >= self.cfg.proactive_max_per_session:
+        """しばらく話しかけられないとき、自分から話しかける(proactive_pick: PARTNER 段階から予定を聞きに来る、
+        NAVI 段階から自由に)。返事がないまま話しかけ続けない(proactive_max_per_session)。"""
+        if self.proactive_streak >= self.cfg.proactive_max_per_session:
             return None
         if not self._talk_lock.acquire(blocking=False):
             return None
         try:
             with self._lock:
                 now = time.time()
-                ups = self.memory.open_followups(now)[:1]
-                note = (f"[app note, not said by the operator: the operator has been quiet for "
-                        f"about {int(idle_sec // 60)} minutes. Start a conversation in one or "
-                        "two sentences: mention something you remember about them or a shared "
-                        "memory, or share a thought of your own, and invite them to talk."
-                        + (f" You could bring this up ({self._followup_how(ups[0], now)}): {ups[0]['text']}."
-                           if ups else "")
-                        + (f" Topics they like: {self.profile.topics_like}."
-                           if self.profile.topics_like else "")
-                        + (f" Never bring up: {self.profile.topics_avoid}."
-                           if self.profile.topics_avoid else "")
-                        + " Never bring up anything marked as sensitive.]")
+                pick = self.proactive_pick(now)
+                if pick is None:
+                    return None
+                note = self._proactive_note(pick, idle_sec, now)
                 system = self.system_blocks()
                 messages = self.api_messages(extra_user=note)
             text = "".join(self.llm.stream_reply(system, messages)).strip()
@@ -1351,19 +1673,35 @@ class TalkNavi:
                 return None
             with self._lock:
                 aid = self._new_id()
-                msg = {"id": aid, "role": "assistant", "text": text, "ts": time.time(),
-                       "proactive": True}
+                ts = time.time()
+                kind = pick["kind"]
+                msg = {"id": aid, "role": "assistant", "text": text, "ts": ts, "proactive": True, "kind": kind}
                 self.history.append(msg)
                 self.proactive_streak += 1
-                if ups:
-                    self.memory.mark_asked([ups[0]["id"]], time.time())
+                f = pick.get("followup")
+                if f:
+                    self.memory.mark_asked([f["id"]], ts)
+                    self.growth.mark("checkin:" + datetime.fromtimestamp(ts).strftime("%Y-%m-%d"), ts)
+                if kind == "dream":
+                    self.memory.mark_dream_told(pick["dream"]["id"])
+                self.proactive_log.append({"id": aid, "ts": ts, "kind": kind, "text": text[:200], "answered": False})
+                del self.proactive_log[:-20]
                 self.memory.note_navi_said(text)
-                self.journal.record("spoke_up", id=aid, text=text, followup=ups[0]["text"] if ups else None)
+                self.journal.record("spoke_up", id=aid, text=text, kind=kind, followup=f["text"] if f else None)
                 self.save()
-            self.bus.publish({"type": "proactive", "id": aid, "text": text})
+            self.bus.publish({"type": "proactive", "id": aid, "text": text, "kind": kind,
+                              "kind_ja": PROACTIVE_KINDS_JA.get(kind, "")})
             return msg
         finally:
             self._talk_lock.release()
+
+    def idle_tick(self, now: Optional[float] = None) -> float:
+        """時間による気分の変化(daemon から)。最後に話しかけられてからの秒数を返す。"""
+        now = time.time() if now is None else now
+        with self._lock:
+            idle = max(0.0, now - self.mood.last_input_at)
+            self.mood.tick(idle, now)
+        return idle
 
     # ------------------------------------------------------------------
     def busy(self) -> bool:
@@ -1373,27 +1711,56 @@ class TalkNavi:
     def status(self) -> Dict[str, Any]:
         with self._lock:
             mem = self.memory
-            turn = self.growth.turns
+            g = self.growth
+            turn = g.turns
             now = time.time()
-            cur, nxt, ratio = self.growth.progress(mem.size, self.mood.bond)
+            m = self.metrics()
+            cur, nxt, ratio = g.progress(m)
             mood = {k: (round(v, 3) if isinstance(v, float) else v) for k, v in self.mood.to_dict().items()}
             focus = mem.practice_focus(turn) if (self.profile.correction != "off" and cur.inline_correction) else None
             likes, dislikes = mem.style_prefs()
             topics = sorted(mem.topics.items(), key=lambda kv: -mem.topic_score(kv[1]))[:12]
             adopted = {rules.norm_text(a["text"]) for a in mem.adopted}
+            reason = self.mood.mood_reason(now)
+            bd = mem.birthday()
+            birthday = None
+            if bd:
+                today = datetime.fromtimestamp(now).date()
+                day = rules.birthday_in(today.year, bd)
+                if day < today:
+                    day = rules.birthday_in(today.year + 1, bd)
+                birthday = {"month": bd[0], "day": bd[1], "in": (day - today).days}
             return {
                 "name": self.name,
-                "stage": {"level": cur.level, "code": cur.code, "name": cur.name,
+                "stage": {"level": cur.level, "code": cur.code, "name": cur.name, "name_en": cur.name_en,
                           "note": cur.note, "max_level": len(STAGES) - 1},
                 "next": ({"code": nxt.code, "name": nxt.name, "need_turns": nxt.need_turns,
-                          "need_memory": nxt.need_memory, "need_bond": nxt.need_bond}
+                          "need_memory": nxt.need_memory, "need_bond": nxt.need_bond, "need_days": nxt.need_days}
                          if nxt else None),
-                "needs": self.growth.needs(mem.size, self.mood.bond),
-                "stage_history": self.growth.reached(),
+                "needs": g.needs(m),
+                "gates": g.gates(m),
+                "bottleneck": g.bottleneck(m),
+                "eta_days": g.eta_days(m, now),
+                "metrics": {"turns": turn, "memory": int(m["memory"]), "bond": round(m["bond"], 1),
+                            "days": int(m["days"])},
+                "memory_parts": mem.size_parts(),
+                "abilities": ability_list(cur.level, {"correction": self.profile.correction}),
+                "closeness": closeness_info(self.mood.bond, len(g.days)),
+                "bond": {"value": round(self.mood.bond, 1), "today": round(self.mood.today(now), 2),
+                         "capped": self.mood.capped_today(now), "cap": BOND_DAILY_SOFT_CAP,
+                         "days": self.mood.bond_days(14, now), "parts": self.mood.bond_parts(30, now),
+                         "labels": BOND_REASONS_JA},
+                "met": {"first_ts": g.first_ts, "days": g.days_since_met(now), "talk_days": len(g.days)},
+                "next_anniversary": g.next_anniversary(now),
+                "birthday": birthday,
+                "timeline": g.timeline[-g.TIMELINE_MAX:],
+                "celebrate": g.celebrate,
+                "stage_history": g.reached(),
                 "progress": round(ratio, 3),
                 "turns": turn,
-                "memory_size": mem.size,
-                "mood": {**mood, "label": self.mood.label_ja()},
+                "memory_size": int(m["memory"]),
+                "mood": {**mood, "label": self.mood.label_ja(), "reason": reason,
+                         "reason_ja": MOOD_REASONS_JA.get(reason, ""), "energy_words": self.mood.energy_words()},
                 "level": mem.level,
                 "level_votes": list(mem.level_votes),
                 "facts": [{"subject": f.subject, "key": f.key, "value": f.value,
@@ -1404,8 +1771,17 @@ class TalkNavi:
                            "pinned": self._name_pinned(f.subject, f.key)}
                           for f in mem.top_facts(turn, 120)],
                 "traits": mem.top_traits(12),
+                "traits_info": mem.traits_info(),
+                "pins_max": mem.MAX_PINS,
                 "self_description": mem.self_description,
-                "self_history": mem.self_history[-3:],
+                "self_level": mem.self_level,
+                "self_history": mem.self_history[-5:],
+                "growth_notes": mem.growth_notes[-10:],
+                "dreams": mem.dreams[-5:],
+                "proactive_log": [{**p, "kind_ja": PROACTIVE_KINDS_JA.get(p.get("kind", ""), "")}
+                                  for p in self.proactive_log[-10:]],
+                "usual_hours": mem.usual_hours(3),
+                "hours": [round(h, 2) for h in mem.hours],
                 "mistakes": [{"pattern": m.pattern, "wrong": m.wrong, "right": m.right,
                               "count": round(m.count, 1), "examples": m.examples,
                               "ok": m.ok, "streak": m.streak, "need": mem.MASTERY_STREAK, "good": m.good,
@@ -1434,9 +1810,7 @@ class TalkNavi:
                 "last_sleep": self.last_sleep,
                 "sleep_error": self.sleep_error,
                 "unreflected": len(self.unreflected),
-                "stages": [{"level": s.level, "code": s.code, "name": s.name, "note": s.note,
-                            "need_turns": s.need_turns, "need_memory": s.need_memory,
-                            "need_bond": s.need_bond} for s in STAGES],
+                "stages": stage_list(),
                 "abc_enabled": self.profile.abc_enabled,
                 "base_ja": persona.describe_base_ja(self.profile.personality),
                 "preset": persona.match_preset(self.profile),
@@ -1478,9 +1852,36 @@ class TalkNavi:
 
     def forget_trait(self, trait: str) -> Dict[str, Any]:
         with self._lock:
-            if not self.memory.forget_trait(trait):
+            k = self.memory.forget_trait(trait)
+            if not k:
                 raise KeyError(trait)
+            self.growth.drop_event(f"trait:{k}")
             st = self._memory_edited("forget_trait", trait=trait)
+        return self._publish_status(st)
+
+    def pin_trait(self, trait: str, pinned: bool = True) -> Dict[str, Any]:
+        """個性を固定する(薄れない・逆の好みに置き換わらない・👎 でも消えない)・外す。
+        見つからなければ KeyError、固定が多すぎれば ValueError("pins")。"""
+        with self._lock:
+            k = self.memory.pin_trait(trait, pinned)
+            if k is None:
+                raise KeyError(trait)
+            st = self._memory_edited("pin_trait", trait=k, pinned=bool(pinned))
+        return self._publish_status(st)
+
+    def add_trait(self, trait: str) -> Dict[str, Any]:
+        """あなたがナビの個性・好みを足す(固定できれば固定して、薄れないようにする)。
+        覚えられない文(意味のない文・あなたについての文・AI の決まり文句)は ValueError。"""
+        with self._lock:
+            user_name = self.profile.user_name or self.memory.get("user", "name") or ""
+            k = self.memory.grow_trait(trait, 2.0, user_name, src="you")
+            if not k:
+                raise ValueError(trait)
+            try:
+                self.memory.pin_trait(k, True)
+            except ValueError:
+                pass                                   # 固定が多すぎるときは、固定せずに足す
+            st = self._memory_edited("add_trait", trait=k)
         return self._publish_status(st)
 
     def forget_mistake(self, pattern: str) -> Dict[str, Any]:
@@ -1511,6 +1912,7 @@ class TalkNavi:
         with self._lock:
             if not self.memory.forget_moment(mid):
                 raise KeyError(mid)
+            self.growth.drop_event(f"moment:{mid}")
             st = self._memory_edited("forget_moment", id=mid)
         return self._publish_status(st)
 

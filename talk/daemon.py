@@ -4,14 +4,18 @@
                ナビの自己像を書き直す(人格がゆっくり育つ)。
                眠れなかったら(Claude に届かないなど)、間をあけてから試し直す
   * やり直し … 失敗した振り返りを、静かなときに 1 本ずつやり直す
-  * 自発発話 … NAVI 段階まで育つと、放っておかれたときに自分から話しかける
-  * 気分     … 時間経過で元気が落ち、好奇心が溜まる
+  * 自発発話 … PARTNER 段階から気にかけている予定を聞きに来て、NAVI 段階まで育つと、
+               放っておかれたときに自分から話しかける。夜(quiet_hours)は話しかけない
+  * 気分     … 時間経過で元気が落ち、好奇心が溜まる(経過時間で計算する)
 """
 
 from __future__ import annotations
 
 import threading
 import time
+from datetime import datetime
+
+from . import memory_rules as rules
 
 
 class NaviDaemon(threading.Thread):
@@ -35,8 +39,7 @@ class NaviDaemon(threading.Thread):
 
     def tick(self, now: float | None = None) -> None:
         now = now or time.time()
-        idle = now - self.navi.mood.last_input_at
-        self.navi.mood.tick(idle)
+        idle = self.navi.idle_tick(now)
 
         if (idle >= self.cfg.sleep_idle_sec
                 and self.navi.turns_since_sleep >= self.cfg.sleep_min_new_turns
@@ -47,8 +50,9 @@ class NaviDaemon(threading.Thread):
         if idle >= 60 and getattr(self.navi, "unreflected", None) and not self.navi.busy():
             self.navi.retry_reflections(now)
 
-        # 画面が開かれていないときに話しかけても届かない
-        if (self.navi.bus.listeners() > 0
+        # 画面が開かれていないときに話しかけても届かない。夜(quiet_hours)は話しかけない
+        quiet = rules.in_hours(datetime.fromtimestamp(now).hour, getattr(self.cfg, "quiet_hours", ""))
+        if (not quiet and self.navi.bus.listeners() > 0
                 and idle >= self.cfg.proactive_idle_sec
                 and now - self.last_speak >= self.cfg.proactive_idle_sec):
             if self.navi.speak_up(idle):
