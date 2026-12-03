@@ -932,6 +932,18 @@ def test_hearing_accuracy(tmp: str) -> None:
                    chrome="hello", context="hi") for i in range(5)]
     check("記録は上限を超えたら古いものから消す", log.ids() == ids[-3:] and log.audio_path(ids[0]) is None
           and log.audio_path(ids[-1]).endswith(".wav"))
+    import types
+
+    import talk.hearlog as hearlog_mod
+    real_time = hearlog_mod.time
+    hearlog_mod.time = types.SimpleNamespace(time=lambda: 1796000000.0)   # 速い PC では同じミリ秒に続く
+    try:
+        fast = HearingLog(os.path.join(tmp, "log_fast"), max_items=3)
+        fids = [fast.add(b"RIFF0000WAVE", "audio/wav", {"text": f"hi {i}"}) for i in range(5)]
+    finally:
+        hearlog_mod.time = real_time
+    check("同じミリ秒に続いても、新しい記録を残して古いものから消す(id は必ず増える)",
+          fast.ids() == fids[-3:] and fids == sorted(fids) and len(set(fids)) == 5, str((fids, fast.ids())))
     log.update(ids[-1], ref="hello 4", final="hello 4")
     sm = log.summary()
     check("正しい文が付いた記録で正確さを出す", sm["with_ref"] == 1 and sm["wer_whisper"] == 0.0 and sm["wer_chrome"] == 0.5)

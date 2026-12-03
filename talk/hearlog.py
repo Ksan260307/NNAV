@@ -27,6 +27,7 @@ class HearingLog:
         self.dir = directory
         self.max_items = max(1, int(max_items))
         self._lock = threading.Lock()
+        self._last = 0                  # 最後に付けた id の数(id は必ず増える)
 
     # ------------------------------------------------------------------
     def _json(self, lid: str) -> str:
@@ -57,9 +58,12 @@ class HearingLog:
     def add(self, data: bytes, mime: str, result: Dict[str, Any], chrome: str = "", context: str = "") -> str:
         """録音と書き起こしを残す。記録の id を返す。"""
         with self._lock:
-            lid = f"h{int(time.time() * 1000)}"
-            while os.path.exists(self._json(lid)):
-                lid = f"h{int(lid[1:]) + 1}"
+            # id は時刻(ミリ秒)。同じミリ秒に続いたときも、いちばん新しい記録より必ず後ろの id にする
+            # (古い記録を消したあとに空いた id を使い直すと、新しい記録が古いほうに並んで消されてしまう)
+            ids = self.ids()
+            n = max(int(time.time() * 1000), self._last + 1, int(ids[-1][1:]) + 1 if ids else 0)
+            self._last = n
+            lid = f"h{n}"
             ext = EXT.get(mime.split(";")[0].strip().lower(), "webm")
             os.makedirs(self.dir, exist_ok=True)
             with open(os.path.join(self.dir, f"{lid}.{ext}"), "wb") as f:
