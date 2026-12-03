@@ -45,6 +45,7 @@ from pydantic import BaseModel
 
 from . import persona
 from . import voice_catalog as vc
+from .growth import closeness
 from .journal import atomic_write_json, read_json
 
 KEY_PREFIX = "nnav-"
@@ -540,12 +541,14 @@ class CharacterAPI:
             navi = api.navi
             p = navi.profile
             st = navi.stage()
+            near = closeness(navi.mood.bond, len(navi.growth.days))
             return {"name": navi.name, "profile": p.profile, "personality": persona.describe_base(p.personality),
                     "personality_ja": persona.describe_base_ja(p.personality),
                     "speaking": {k: persona.CHOICES[k][getattr(p, k)][0] for k in ("formality", "talkative", "humor", "questions")},
                     "catchphrases": p.catchphrases, "likes": p.likes, "dislikes": p.dislikes,
                     "traits": navi.memory.top_traits(10), "mood": api.mood(),
                     "stage": {"code": st.code, "name": st.name, "level": st.level},
+                    "closeness": {"key": near.key, "ja": near.ja, "en": near.en},
                     "voice": {**p.voice.to_dict(), "label": p.voice.summary()},
                     "models": list(MODELS)}
 

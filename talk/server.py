@@ -131,11 +131,11 @@ from .remote import COOKIE, COOKIE_MAX_AGE, RemoteHub, is_loopback
 # 画面 (talk/web) が使う API の版。画面が新しい API を使うようにしたら上げる(common.js の API_VERSION と同じ値)。
 # 画面のファイルは毎回ディスクから読まれるので、コードを更新してサーバを起動し直さないと
 # 「新しい画面 + 古いサーバ」になる。画面はこの値を見て「サーバを起動し直して」と案内する。
-API_VERSION = 13
+API_VERSION = 14
 LOOPBACK_NAMES = {"127.0.0.1", "localhost", "::1"}
 REMOTE_PC_ONLY = {"/api/remote/info", "/api/remote/reissue", "/api/remote/pc", "/api/remote/interim"}
 REMOTE_EVENTS = {"chat_user", "chat_delta", "chat_done", "chat_error", "proactive", "mic_state",
-                 "profile", "reflection", "stage_up", "interim", "hearing_advice", "navi_switched"}
+                 "profile", "reflection", "stage_up", "closer", "interim", "hearing_advice", "navi_switched"}
 REMOTE_PAGES = {"/remote.html", "/remote.webmanifest"}   # LAN (スマホ) から開ける画面
 REMOTE_TEXT_MAX = 1000          # スマホの入力欄から送れる長さ
 REMOTE_MSG_KEYS = ("id", "role", "text", "proactive", "ja", "ts", "rating", "source")

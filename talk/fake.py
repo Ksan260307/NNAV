@@ -177,7 +177,9 @@ class FakeLLM:
         return SleepResult(episode_summary="We chatted and I learned more about my operator.",
                            self_description="I am a curious young Navi who loves hearing "
                                             "about my operator's day.",
-                           traits=["curious", "cheerful"], topics=["daily life"], followups=[])
+                           traits=["curious", "cheerful"], topics=["daily life"], followups=[],
+                           growth_note="Today I learned to listen a little more patiently.",
+                           dream="I dreamed that we walked through a library full of talking books.")
 
     def translate(self, text: str) -> str:
         self.calls.append("translate")
