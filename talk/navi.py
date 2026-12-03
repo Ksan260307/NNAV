@@ -203,6 +203,12 @@ class TalkNavi:
         self.growth.load(d.get("growth", {}))
         self.mood.load(d.get("mood", {}))
         self.history = list(d.get("history", []))
+        md = d.get("mood")
+        if not (isinstance(md, dict) and "last_input_at" in md):   # 前の形式: 最後に話しかけられた時刻は直近の会話から
+            ts = [float(m["ts"]) for m in self.history if isinstance(m, dict) and m.get("role") == "user"
+                  and isinstance(m.get("ts"), (int, float)) and 0 < m["ts"] <= time.time()]
+            if ts:                                                 # (休んだ分の元気が戻り、久しぶりなら気づく)
+                self.mood.last_input_at = max(ts)
         self._seq = int(d.get("seq", len(self.history)))
         self.turns_since_sleep = int(d.get("turns_since_sleep", 0))
         self.last_sleep = float(d.get("last_sleep", 0.0) or 0.0)
