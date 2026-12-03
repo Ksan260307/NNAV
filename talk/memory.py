@@ -13,11 +13,14 @@ memory_rules.py の決まりでまとめる(「job」と「occupation」、「do
 
 ほかに、英会話アプリとしての記憶を持つ。
 
-  english   … ユーザーの英語: 推定レベル(多数決)、繰り返すミスと直ってきたミス、
-              上手に使えた表現、教わって使えるようになった表現、発話の長さ・日本語の割合
+  english   … ユーザーの英語: 推定レベル(多数決)、繰り返すミスと、正しく使えた回数(続けて 3 回で克服)、
+              練習の的、上手に使えた表現、教わった表現の復習の予定(間隔をあけて使い直す)、
+              使った英単語(語彙)、1 日ごとの記録(連続日数)、発話の長さ・日本語の割合・質問する割合
   self      … ナビ自身: 会話の中で育った好み・口癖・性格(薄れもする)と自己像
-  episodes  … 睡眠中に要約された「一緒に話したこと」の思い出(日付・話題つき)
-  followups … あなたが話した予定やできごと。次に話すときに聞く(気にかけていること)
+  episodes  … 睡眠中に要約された「一緒に話したこと」の思い出(日付・話題つき)と、ふたりの名場面
+  followups … あなたが話した予定やできごと(日付つき)。前は応援し、過ぎたら「どうだった?」と聞く
+  topics    … 話題ごとの乗り方(回数・発話の長さ・気持ち)
+  style     … 👍 / 👎 から学んだ、あなたの好きな話し方
 """
 
 from __future__ import annotations
@@ -26,15 +29,27 @@ import math
 import time
 import uuid
 from dataclasses import asdict, dataclass, field, fields
-from datetime import datetime
-from typing import Any, Dict, List, Optional, Tuple
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import memory_rules as rules
 
 SUBJECTS = ("user", "navi")
 LEVELS = ("A1", "A2", "B1", "B2", "C1", "C2")
-MEMORY_VERSION = 2
+MEMORY_VERSION = 3
 DAY = 86400.0
+REVIEW_DAYS = (1, 3, 7, 14, 30)    # 教わった表現を使い直す間隔(日)。5 回使い直したら卒業
+STYLE_TEXT = {                      # 話し方の好み(指示に入れる言い方)
+    "long": ("longer, richer replies", "long replies (keep them short)"),
+    "short": ("short, snappy replies", "replies that are too short (say a bit more)"),
+    "question": ("being asked a question at the end", "too many questions (share your own thoughts more)"),
+    "teach": ("learning new phrases from you", "phrase teaching (do it less)"),
+    "self": ("hearing your own opinions and feelings", "too much talk about yourself"),
+}
+
+
+def _day_key(ts: float) -> str:
+    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
 
 
 def _norm(s: str) -> str:
@@ -59,11 +74,17 @@ class Fact:
     first_ts: float = 0.0  # 最初に覚えた時刻
     expires: float = 0.0   # 予定など時間の決まったことの期限(0 = なし)
     confirmed: bool = False  # あなたが直した・決めた値(声からの振り返りでは上書きしない)
+    sensitive: bool = False  # デリケートな話(ナビからは持ち出さない)
+    changed_ts: float = 0.0  # 言い直されて値が変わった時刻(最近の変化として聞ける)
+
+    def unsure(self) -> bool:
+        """声から 1 回聞いただけ(聞き間違いかもしれない)。"""
+        return self.source == "voice" and self.count < 2 and not self.confirmed
 
     def confidence(self, now_turn: int) -> float:
         recency = 1.0 / (1.0 + max(0, now_turn - self.turn) / 80.0)
         c = (1.0 + math.log1p(self.count)) * (0.35 + 0.65 * recency)
-        if self.source == "voice" and self.count < 2 and not self.confirmed:
+        if self.unsure():
             c *= 0.75                     # 声から 1 回聞いただけ(聞き間違いかもしれない)
         return c + (2.0 if self.confirmed else 0.0)
 
@@ -91,6 +112,10 @@ class Mistake:
     examples: List[List[str]] = field(default_factory=list)   # [wrong, right] 新しい順に最大 3
     first_turn: int = 0
     last_ts: float = 0.0
+    ok: int = 0            # 正しく使えた回数
+    streak: int = 0        # 最後のミスのあと、続けて正しく使えた回数
+    good: str = ""         # 正しく言えた、いちばん新しい文
+    last_ok_ts: float = 0.0
 
 
 MISTAKE_FIELDS = {f.name for f in fields(Mistake)}
@@ -124,6 +149,15 @@ class Memory:
     FOLLOWUP_ASKS = 2
     LEVEL_VOTES = 9
     MISTAKE_QUIET_TURNS = 30        # この往復数のあいだ出なかったミスは、眠るたびに薄れる
+    MASTERY_STREAK = 3              # 続けてこの回数正しく使えたら、そのミスは克服
+    FOLLOWUP_BEFORE_DAYS = 3        # 予定の何日前から「がんばって」と言えるか
+    FOLLOWUP_AFTER_DAYS = 3         # 予定が過ぎて何日まで「どうだった?」と聞くか
+    MAX_TOPICS = 40
+    MAX_MOMENTS = 20
+    VOCAB_MAX = 5000
+    DAILY_DAYS = 400
+    STYLE_MIN_RATINGS = 3           # 話し方の好みは、この回数 👍/👎 されてから使う
+    PRAISE_GAP_SEC = 1800.0         # 伸びをほめる指示は、この間をあけて 1 つずつ
 
     def __init__(self) -> None:
         self.facts: Dict[Tuple[str, str], List[Fact]] = {}
@@ -135,19 +169,32 @@ class Memory:
         self.expressions: List[str] = []     # ユーザーが上手に使えた表現
         self.taught: List[str] = []          # ナビが教えた表現
         self.adopted: List[Dict[str, Any]] = []    # 教わって、自分で使えた表現
-        self.learner: Dict[str, float] = {"messages": 0, "words": 0.0, "ja": 0.0}
+        self.learner: Dict[str, float] = {"messages": 0, "words": 0.0, "ja": 0.0, "q": 0.0}
         self.traits: Dict[str, float] = {}   # ナビの性格・好み・口癖 -> 強さ
         self.trait_ts: Dict[str, float] = {}  # 個性が最後に育った時刻
         self.self_description: str = ""     # 睡眠中に書き直される自己像
         self.self_history: List[Dict[str, Any]] = []   # 前の自己像(新しい順ではなく古い順)
         self.episodes: List[Dict[str, Any]] = []
         self.followups: List[Dict[str, Any]] = []
+        # 第 2 弾: 克服・練習の的・復習・語彙・1 日ごとの記録・話題・話し方・名場面・ほめたこと
+        self.focus: str = ""                 # 練習の的(ミスの種類の key)
+        self.review: Dict[str, Dict[str, Any]] = {}   # 教わった表現の復習の予定(norm_text → 予定)
+        self.vocab: Dict[str, int] = {}      # 使った英単語(語幹)→ 初めて使った日(toordinal)
+        self.vocab_recent: List[List[Any]] = []        # 最近初めて使った語 [語, 時刻](20 まで)
+        self.daily: Dict[str, Dict[str, int]] = {}     # "YYYY-MM-DD" → 発言・英単語・新しい語・ミス・正しく使えた数
+        self.topics: Dict[str, Dict[str, float]] = {}  # 話題 → n(回数)・w(発話の長さ)・s(気持ち)・ts
+        self.style: Dict[str, float] = {}    # 返事の特徴 → 👍(+)/👎(-) の合計
+        self.style_n = 0                     # 話し方の好みに数えた 👍/👎 の数
+        self.moments: List[Dict[str, Any]] = []        # ふたりの名場面
+        self.praised: List[str] = []         # もうほめた伸び(同じことを 2 度ほめない)
+        self.praise_ts = 0.0
 
     # ------------------------------------------------------------------
     # 事実
     # ------------------------------------------------------------------
     def learn(self, subject: str, key: str, value: str, functional: bool, turn: int,
-              source: str = "text", ts: Optional[float] = None) -> Tuple[str, Optional[str]]:
+              source: str = "text", ts: Optional[float] = None,
+              sensitive: bool = False) -> Tuple[str, Optional[str]]:
         """覚える。(状態, 説明) を返す。
 
         状態: "new"(新しく覚えた)/ "changed"(覚え直した)/ "same"(知っていた)/
@@ -174,6 +221,8 @@ class Memory:
                 f.expires = max(f.expires, expires)
             if mine:
                 f.confirmed, f.source = True, source
+            if sensitive:
+                f.sensitive = True
 
         for f in bucket:
             if rules.same_item(f.value, value):
@@ -199,6 +248,8 @@ class Memory:
             del cur.previous[:-5]
             cur.value, cur.turn, cur.ts, cur.count = value, turn, when, 1.0
             cur.source, cur.confirmed, cur.expires = source, mine, expires
+            cur.sensitive = sensitive
+            cur.changed_ts = 0.0 if mine else when     # 成長画面で直したのは、暮らしの変化ではない
             return "changed", f"{key}: {old} → {value}"
         note = None
         opp = rules.OPPOSITE_KEYS.get(key)
@@ -211,7 +262,7 @@ class Memory:
                     del self.facts[(subject, opp)]
                 note = f"{opp} → {key}: {value}"
         self.facts.setdefault((subject, key), []).append(
-            Fact(subject, key, value, functional, turn, when, 1.0, [], source, when, expires, mine))
+            Fact(subject, key, value, functional, turn, when, 1.0, [], source, when, expires, mine, sensitive))
         self._prune_facts(turn)
         return ("changed" if note else "new"), note
 
@@ -405,9 +456,11 @@ class Memory:
         wrong, right = _norm(wrong)[:120], _norm(right)[:120]
         status = "again"
         m = self.mistakes.get(key)
+        self._today()["errors"] += 1
         if m:
             m.count += 1.0
             m.wrong, m.right, m.last_turn, m.last_ts = wrong, right, turn, time.time()
+            m.streak = 0                               # 続けて正しく使えた回数は数え直し
         else:
             back = [r for r in self.resolved if _k(r.get("pattern", "")) == key]
             status = "back" if back else "new"
@@ -441,11 +494,66 @@ class Memory:
             m.count *= 0.75
             if m.count < 0.6:
                 del self.mistakes[k]
-                self.resolved.append({"pattern": m.pattern, "wrong": m.wrong, "right": m.right,
-                                      "ts": time.time(), "turn": turn})
+                self._resolve(m, turn, "faded")
                 moved.append(m.pattern)
         del self.resolved[:-30]
         return moved
+
+    def _resolve(self, m: Mistake, turn: int, how: str) -> None:
+        """「直ってきたミス」へ移す。how = "mastered"(続けて正しく使えた)/ "faded"(しばらく出ていない)。"""
+        self.resolved.append({"pattern": m.pattern, "wrong": m.wrong, "right": m.right, "ts": time.time(),
+                              "turn": turn, "how": how, "ok": m.ok, "good": m.good})
+        del self.resolved[:-30]
+        if self.focus == _k(m.pattern):
+            self.focus = ""
+
+    def watch_patterns(self, turn: Optional[int] = None) -> List[str]:
+        """振り返りで「正しく使えたか」を見てもらうミスの種類: よくあるミス 5 つと、最近直ったミス 2 つ。"""
+        out = [m.pattern for m in self.recurring_mistakes(5, turn)]
+        for r in reversed(self.resolved):
+            if len(out) >= 7:
+                break
+            if r.get("pattern") and r["pattern"] not in out:
+                out.append(r["pattern"])
+        return out
+
+    def note_correct(self, pattern: str, text: str, turn: int) -> Optional[Dict[str, Any]]:
+        """そのミスの形を正しく使えた。続けて MASTERY_STREAK 回で克服(「直ってきたミス」へ)。
+        {"pattern", "streak", "need", "mastered"} を返す。直ったミスをまた正しく使えたときは "kept"。"""
+        key = _k(rules.canonical_pattern(pattern))
+        m = self.mistakes.get(key)
+        now = time.time()
+        if m is None:
+            for r in reversed(self.resolved):
+                if _k(r.get("pattern", "")) == key:
+                    r["ok"] = int(r.get("ok", 0)) + 1
+                    return {"pattern": r["pattern"], "kept": True}
+            return None
+        m.ok += 1
+        m.streak += 1
+        m.last_ok_ts = now
+        m.good = _norm(text)[:120]
+        m.count = max(0.5, m.count * 0.85)             # 正しく使えるほど、よくあるミスの順位が下がる
+        self._today()["ok"] += 1
+        res: Dict[str, Any] = {"pattern": m.pattern, "streak": m.streak, "need": self.MASTERY_STREAK,
+                               "mastered": m.streak >= self.MASTERY_STREAK}
+        if res["mastered"]:
+            del self.mistakes[key]
+            self._resolve(m, turn, "mastered")
+        return res
+
+    def practice_focus(self, turn: Optional[int] = None) -> Optional[Mistake]:
+        """練習の的: 2 回以上出たミスのうち優先度の高いもの(練習の機会を作れる種類だけ)。
+        克服するか一覧から外れるまで同じ的を続ける。"""
+        cur = self.mistakes.get(self.focus) if self.focus else None
+        if cur is not None and rules.practice_hint(cur.pattern):
+            return cur
+        self.focus = ""
+        for m in self.recurring_mistakes(8, turn):
+            if m.count >= 2 and rules.practice_hint(m.pattern):
+                self.focus = _k(m.pattern)
+                return m
+        return None
 
     def forget_mistake(self, pattern: str) -> bool:
         key = _k(rules.canonical_pattern(pattern))
@@ -455,11 +563,51 @@ class Memory:
     def add_expression(self, expr: str) -> None:
         self._push_unique(self.expressions, _norm(expr), self.MAX_EXPRESSIONS)
 
-    def add_taught(self, expr: str) -> None:
-        self._push_unique(self.taught, _norm(expr), self.MAX_EXPRESSIONS)
+    def add_taught(self, expr: str, now: Optional[float] = None) -> None:
+        """教えた表現を覚え、使い直す予定を立てる(1 日後 → 3 日後 → 7 日後 → 14 日後 → 30 日後)。"""
+        expr = _norm(expr)
+        self._push_unique(self.taught, expr, self.MAX_EXPRESSIONS)
+        k = rules.norm_text(expr)
+        if not k or len(expr) > 120 or k in self.review or k in {rules.norm_text(a["text"]) for a in self.adopted}:
+            return
+        now = now or time.time()
+        self.review[k] = {"text": expr, "step": 0, "due": now + REVIEW_DAYS[0] * DAY, "seen": 0, "ts": now}
+        if len(self.review) > self.MAX_EXPRESSIONS:
+            for old in sorted(self.review, key=lambda x: self.review[x]["ts"])[:len(self.review) - self.MAX_EXPRESSIONS]:
+                del self.review[old]
+
+    def due_reviews(self, now: Optional[float] = None, n: int = 3) -> List[Dict[str, Any]]:
+        """いま使い直す時期の表現(時期の古い順)。"""
+        now = now or time.time()
+        return sorted((r for r in self.review.values() if r["due"] <= now), key=lambda r: r["due"])[:n]
+
+    def note_navi_said(self, reply: str, now: Optional[float] = None) -> List[str]:
+        """ナビの返事に、使い直す時期の表現が出たか。出たら 1 回と数えて次の時期を延ばす
+        (時期の前に使っても進めない)。5 回使い直したら卒業。使い直した表現を返す。"""
+        now = now or time.time()
+        done = []
+        for k, r in list(self.review.items()):
+            if r["due"] > now or not rules.contains_phrase(reply, r["text"]):
+                continue
+            r["seen"] = int(r.get("seen", 0)) + 1
+            r["step"] = int(r.get("step", 0)) + 1
+            if r["step"] >= len(REVIEW_DAYS):
+                del self.review[k]
+            else:
+                r["due"] = now + REVIEW_DAYS[r["step"]] * DAY
+            done.append(r["text"])
+        return done
+
+    def forget_review(self, expr: str) -> bool:
+        """教わった表現を使い直すのをやめる(一覧からも外す)。"""
+        k = rules.norm_text(expr)
+        hit = self.review.pop(k, None) is not None
+        before = len(self.taught)
+        self.taught = [t for t in self.taught if rules.norm_text(t) != k]
+        return hit or len(self.taught) != before
 
     def check_adopted(self, text: str, turn: int) -> List[str]:
-        """教わった表現(2 語以上)を自分で使えたか。使えたものを「使えるようになった表現」へ。"""
+        """教わった表現(2 語以上)を自分で使えたか。使えたものを「使えるようになった表現」へ(復習は卒業)。"""
         done = {rules.norm_text(a["text"]) for a in self.adopted}
         out = []
         for t in self.taught:
@@ -468,6 +616,7 @@ class Memory:
             if rules.contains_phrase(text, t):
                 self.adopted.append({"text": t, "ts": time.time(), "turn": turn})
                 self.add_expression(t)
+                self.review.pop(rules.norm_text(t), None)
                 out.append(t)
         del self.adopted[:-40]
         return out
@@ -477,15 +626,90 @@ class Memory:
         done = {rules.norm_text(a["text"]) for a in self.adopted}
         return [t for t in self.taught if rules.norm_text(t) not in done][-n:]
 
-    def note_message(self, text: str) -> None:
-        """発話の長さ(英単語の数)と日本語で書く割合を、ならして記録する。"""
+    def note_message(self, text: str, now: Optional[float] = None, exclude: Sequence[str] = (),
+                     vocab: bool = True) -> List[str]:
+        """発話の長さ(英単語の数)・日本語で書く割合・質問する割合をならして記録し、1 日ごとの記録と
+        使った英単語(語彙)を数える。初めて使った語を返す(vocab=False なら語彙は数えない)。"""
+        now = now or time.time()
         n = int(self.learner.get("messages", 0))
         alpha = 0.15 if n >= 6 else 1.0 / (n + 1)
         ja = 1.0 if rules.has_japanese(text) else 0.0
+        q = 1.0 if rules.is_question(text) else 0.0
         self.learner["words"] = round((1 - alpha) * float(self.learner.get("words", 0.0))
                                       + alpha * rules.english_words(text), 3)
         self.learner["ja"] = round((1 - alpha) * float(self.learner.get("ja", 0.0)) + alpha * ja, 3)
+        self.learner["q"] = round((1 - alpha) * float(self.learner.get("q", 0.0)) + alpha * q, 3)
         self.learner["messages"] = n + 1
+        day = self._today(now)
+        day["msgs"] += 1
+        day["words"] += rules.english_words(text)
+        new: List[str] = []
+        if vocab:
+            today = datetime.fromtimestamp(now).date().toordinal()
+            shown: List[str] = []
+            for s, w in rules.vocab_pairs(text, exclude):
+                if s in self.vocab or len(self.vocab) >= self.VOCAB_MAX:
+                    continue
+                self.vocab[s] = today
+                new.append(s)
+                shown.append(w)
+            day["new"] += len(new)
+            if len(self.vocab) > 150:                  # 基本の語がそろってからの「新しい語」を、書いたままの形で残す
+                self.vocab_recent.extend([w, now] for w in shown)
+                del self.vocab_recent[:-20]
+        return new
+
+    def _today(self, now: Optional[float] = None) -> Dict[str, int]:
+        key = _day_key(now or time.time())
+        d = self.daily.get(key)
+        if d is None:
+            d = self.daily[key] = {"msgs": 0, "words": 0, "new": 0, "errors": 0, "ok": 0}
+            if len(self.daily) > self.DAILY_DAYS:
+                for old in sorted(self.daily)[:len(self.daily) - self.DAILY_DAYS]:
+                    del self.daily[old]
+        return d
+
+    def streak(self, now: Optional[float] = None) -> int:
+        """続けて話した日数(今日まだ話していなければ、昨日まで)。"""
+        day = datetime.fromtimestamp(now or time.time()).date()
+
+        def talked(d: Any) -> bool:
+            return int(self.daily.get(d.strftime("%Y-%m-%d"), {}).get("msgs", 0)) > 0
+
+        if not talked(day):
+            day -= timedelta(days=1)
+        n = 0
+        while talked(day):
+            n += 1
+            day -= timedelta(days=1)
+        return n
+
+    def week_words(self, now: float, start: int) -> Optional[float]:
+        """start 日前から 7 日間の、1 回の発言の平均の英単語数(発言が 3 回未満なら None)。"""
+        today = datetime.fromtimestamp(now).date()
+        msgs = words = 0
+        for i in range(start, start + 7):
+            d = self.daily.get((today - timedelta(days=i)).strftime("%Y-%m-%d"), {})
+            msgs += int(d.get("msgs", 0))
+            words += int(d.get("words", 0))
+        return round(words / msgs, 1) if msgs >= 3 else None
+
+    def english_stats(self, now: Optional[float] = None, days: int = 14) -> Dict[str, Any]:
+        """成長画面と指示に使う、あなたの英語の伸び。"""
+        now = now or time.time()
+        today = datetime.fromtimestamp(now).date()
+        td = today.toordinal()
+        rows = []
+        for i in range(days - 1, -1, -1):
+            key = (today - timedelta(days=i)).strftime("%Y-%m-%d")
+            d = self.daily.get(key, {})
+            rows.append({"date": key, **{k: int(d.get(k, 0)) for k in ("msgs", "words", "new", "errors", "ok")}})
+        return {"vocab": len(self.vocab), "vocab_week": sum(1 for v in self.vocab.values() if td - v < 7),
+                "vocab_today": sum(1 for v in self.vocab.values() if v == td),
+                "recent_words": [w for w, _ in self.vocab_recent[-12:]][::-1],
+                "streak": self.streak(now), "q": round(float(self.learner.get("q", 0.0)), 3),
+                "week_words": self.week_words(now, 0), "prev_week_words": self.week_words(now, 7),
+                "days": rows}
 
     @staticmethod
     def _push_unique(lst: List[str], item: str, cap: int) -> None:
@@ -570,6 +794,140 @@ class Memory:
         return True
 
     # ------------------------------------------------------------------
+    # 話題の好み・話し方の好み
+    # ------------------------------------------------------------------
+    def note_topic(self, topic: str, n_words: int, sentiment: float, now: Optional[float] = None) -> Optional[str]:
+        """その往復の話題と、あなたの乗り方(発話の長さ・気持ち)を記録する。似た話題はまとめる。"""
+        t = rules.clean_value(topic, 30).lower()
+        if rules.is_junk(t) or len(rules.words(t)) > 4:
+            return None
+        now = now or time.time()
+        key = next((k for k in self.topics if rules.same_item(k, t) or rules.covers(k, t)), t)
+        d = self.topics.get(key) or {"n": 0.0, "w": float(n_words), "s": float(sentiment), "ts": now}
+        a = 0.3 if d["n"] >= 1 else 1.0
+        d["n"] = round(float(d["n"]) + 1.0, 3)
+        d["w"] = round((1 - a) * float(d["w"]) + a * n_words, 2)
+        d["s"] = round((1 - a) * float(d["s"]) + a * max(-1.0, min(1.0, sentiment)), 3)
+        d["ts"] = now
+        self.topics[key] = d
+        if len(self.topics) > self.MAX_TOPICS:
+            for k, _ in sorted(self.topics.items(), key=lambda kv: (kv[1]["n"], kv[1]["ts"]))[:len(self.topics) - self.MAX_TOPICS]:
+                del self.topics[k]
+        return key
+
+    def _avg_words(self) -> float:
+        return max(3.0, float(self.learner.get("words", 0.0)))
+
+    def topic_score(self, d: Dict[str, float]) -> float:
+        """乗り方: 回数(対数)× ふだんより長く話したか × 気持ち。"""
+        return math.log1p(float(d["n"])) * min(2.0, float(d["w"]) / self._avg_words()) * (1.0 + 0.5 * float(d["s"]))
+
+    def favorite_topics(self, n: int = 4) -> List[str]:
+        """よく乗ってくる話題(2 回以上話して、気持ちが沈んでいないもの)。"""
+        cands = [(self.topic_score(d), k) for k, d in self.topics.items() if d["n"] >= 2 and d["s"] > -0.2
+                 and d["w"] >= 0.8 * self._avg_words()]
+        return [k for _, k in sorted(cands, reverse=True)[:n]]
+
+    def dull_topics(self, n: int = 3) -> List[str]:
+        """短い返事が続いた話題(または気持ちが沈んだ話題)。新しい順。"""
+        cands = [(d["ts"], k) for k, d in self.topics.items()
+                 if d["n"] >= 2 and (d["w"] < 0.6 * self._avg_words() or d["s"] <= -0.3)]
+        return [k for _, k in sorted(cands, reverse=True)[:n]]
+
+    def forget_topic(self, topic: str) -> bool:
+        t = _norm(topic).lower()
+        for k in list(self.topics):
+            if k == t or rules.same_item(k, t):
+                del self.topics[k]
+                return True
+        return False
+
+    def rate_style(self, features: Sequence[str], delta: float, new: bool = True) -> None:
+        """👍(+1)/👎(-1) された返事の特徴を数える。押し直しは、前の評価を差し引いてから(new=False)。"""
+        for f in features:
+            if f in STYLE_TEXT:
+                self.style[f] = round(self.style.get(f, 0.0) + delta, 3)
+        if new:
+            self.style_n += 1
+
+    def style_prefs(self) -> Tuple[List[str], List[str]]:
+        """はっきりした話し方の好み (好き, 苦手)。👍/👎 が STYLE_MIN_RATINGS 回たまり、差が 2 以上のものだけ。"""
+        if self.style_n < self.STYLE_MIN_RATINGS:
+            return [], []
+        likes = [k for k in rules.STYLE_KEYS if self.style.get(k, 0.0) >= 2]
+        dislikes = [k for k in rules.STYLE_KEYS if self.style.get(k, 0.0) <= -2]
+        return likes, dislikes
+
+    # ------------------------------------------------------------------
+    # 名場面・伸びをほめる
+    # ------------------------------------------------------------------
+    def add_moment(self, text: str, now: Optional[float] = None) -> Optional[str]:
+        """ふたりの名場面(内輪ネタ・約束・大きな知らせ)を覚える。同じものは重ねない。"""
+        text = rules.clean_value(text, 160)
+        if rules.is_junk(text) or len(rules.words(text)) < 3:
+            return None
+        if any(rules.same_item(m["text"], text) or rules.overlap(rules.tokens(m["text"]), rules.tokens(text)) >= 0.6
+               for m in self.moments):
+            return None
+        mid = "s" + uuid.uuid4().hex[:8]
+        self.moments.append({"id": mid, "ts": now or time.time(), "text": text})
+        del self.moments[:-self.MAX_MOMENTS]
+        return mid
+
+    def moments_for_prompt(self, query: str = "", n: int = 3) -> List[Dict[str, Any]]:
+        """いまの話題に関係する名場面と、新しい名場面。"""
+        q = rules.query_tokens(query)
+        rel = [m for m in self.moments if q and q & rules.tokens(m["text"])]
+        picks = rel[-1:] + [m for m in reversed(self.moments) if m not in rel[-1:]]
+        return sorted(picks[:n], key=lambda m: m["ts"])
+
+    def forget_moment(self, mid: str) -> bool:
+        before = len(self.moments)
+        self.moments = [m for m in self.moments if m["id"] != mid]
+        return len(self.moments) != before
+
+    def progress_notes(self, now: Optional[float] = None) -> List[Tuple[str, str]]:
+        """ほめられる伸び (key, 指示の文): 克服したミス・語彙と連続日数の節目・発話の伸び。
+        もうほめたものは除く(使えるようになった表現は、その場で気づいて喜ぶので入れない)。"""
+        now = now or time.time()
+        done = set(self.praised)
+        out: List[Tuple[str, str]] = []
+        for r in reversed(self.resolved):
+            if r.get("how") == "mastered" and now - float(r.get("ts", 0)) < 7 * DAY:
+                key = "mastered:" + _k(r["pattern"])
+                good = f" (for example: '{r['good']}')" if r.get("good") else ""
+                out.append((key, f"They have mastered {r['pattern']}: they used it correctly "
+                                 f"{self.MASTERY_STREAK} times in a row{good}."))
+        v = rules.milestone(0, len(self.vocab), rules.VOCAB_MILESTONES)
+        if v:
+            out.append((f"vocab:{v}", f"They have now used more than {v} different English words with you."))
+        s = self.streak(now)
+        sm = rules.milestone(0, s, rules.STREAK_MILESTONES)
+        if sm:
+            start = _day_key(now - (s - 1) * DAY)
+            out.append((f"streak:{sm}:{start}", f"You have talked together {s} days in a row."))
+        this_w, last_w = self.week_words(now, 0), self.week_words(now, 7)
+        if this_w and last_w and this_w >= last_w * 1.2 and this_w - last_w >= 1.5:
+            out.append(("longer:" + datetime.fromtimestamp(now).strftime("%G-%V"),
+                        f"Their messages are getting longer: about {last_w:.0f} words last week, {this_w:.0f} this week."))
+        return [(k, t) for k, t in out if k not in done]
+
+    def praise_due(self, now: Optional[float] = None) -> List[Tuple[str, str]]:
+        """いま指示に入れる「ほめられる伸び」(1 つ。前にほめてから PRAISE_GAP_SEC はあける)。"""
+        now = now or time.time()
+        if now - self.praise_ts < self.PRAISE_GAP_SEC:
+            return []
+        return self.progress_notes(now)[:1]
+
+    def mark_praised(self, keys: Sequence[str], now: Optional[float] = None) -> None:
+        for k in keys:
+            if k not in self.praised:
+                self.praised.append(k)
+        del self.praised[:-200]
+        if keys:
+            self.praise_ts = now or time.time()
+
+    # ------------------------------------------------------------------
     # 思い出・気にかけていること
     # ------------------------------------------------------------------
     def add_episode(self, summary: str, turn: int, topics: Optional[List[str]] = None) -> None:
@@ -586,47 +944,94 @@ class Memory:
                               "date": datetime.fromtimestamp(now).strftime("%Y-%m-%d"), "topics": tops[:4]})
         del self.episodes[:-self.MAX_EPISODES]
 
-    def episodes_for_prompt(self, query: str = "", recent: int = 3, related: int = 2) -> List[Dict[str, Any]]:
-        """最近の思い出 + いまの話題に関係する古い思い出。"""
+    def episodes_for_prompt(self, query: str = "", recent: int = 3, related: int = 2,
+                            now: Optional[float] = None) -> List[Dict[str, Any]]:
+        """最近の思い出 + いまの話題に関係する古い思い出 + 「昨日」「先週」と言われたら、そのころの思い出。"""
         last = self.episodes[-recent:]
         older = self.episodes[:-recent] if len(self.episodes) > recent else []
-        q = rules.tokens(query)
-        picks = []
+        q = rules.query_tokens(query)
+        picks: List[Dict[str, Any]] = []
+        win = rules.time_window(query, now or time.time()) if query else None
+        if win and older:
+            picks = [e for e in older if win[0] <= float(e.get("ts", 0) or 0) <= win[1]][-related:]
         if q and older:
             scored = []
             for i, e in enumerate(older):
+                if e in picks:
+                    continue
                 words = rules.tokens(str(e.get("summary", "")) + " " + " ".join(e.get("topics", [])))
                 hit = len(q & words)
                 if hit:
                     scored.append((hit, i))
-            picks = [older[i] for _, i in sorted(scored, reverse=True)[:related]]
+            picks += [older[i] for _, i in sorted(scored, reverse=True)[:related]]
         return sorted(picks, key=lambda e: e.get("ts", 0)) + last
 
     def add_followup(self, text: str, now: Optional[float] = None) -> Optional[str]:
-        """気にかけていること(予定・できごと)を足す。同じことなら時刻だけ新しく。"""
+        """気にかけていること(予定・できごと)を足す。文から日付を読み取る(due。読めなければ 0)。
+        同じことなら時刻だけ新しく(日付がわかれば足す)。"""
         now = now or time.time()
         text = rules.clean_value(text, 120)
         if rules.is_junk(text):
             return None
+        due = rules.parse_due(text, now)
         for f in self.followups:
             if not f.get("done") and (rules.same_item(f["text"], text) or rules.covers(f["text"], text)):
                 f["ts"] = now
+                if due and not f.get("due"):
+                    f["due"] = due
                 return None
         fid = "f" + uuid.uuid4().hex[:8]
-        self.followups.append({"id": fid, "text": text, "ts": now, "asked": 0, "done": False})
+        self.followups.append({"id": fid, "text": text, "ts": now, "asked": 0, "done": False,
+                               "due": due, "wished": False})
         self.followups = [f for f in self.followups if not f.get("done")][-self.MAX_FOLLOWUPS:]
         return fid
 
-    def open_followups(self, now: Optional[float] = None) -> List[Dict[str, Any]]:
-        now = now or time.time()
-        return [f for f in self.followups
-                if not f.get("done") and f.get("asked", 0) < self.FOLLOWUP_ASKS
-                and now - float(f.get("ts", 0)) < self.FOLLOWUP_DAYS * DAY]
+    def _followup_alive(self, f: Dict[str, Any], now: float) -> bool:
+        """まだ覚えておく予定か: 日付があれば過ぎて 3 日まで、なければ聞いてから 10 日まで。"""
+        if f.get("done"):
+            return False
+        due = float(f.get("due") or 0)
+        if due:
+            return now - due <= self.FOLLOWUP_AFTER_DAYS * DAY
+        return now - float(f.get("ts", 0)) < self.FOLLOWUP_DAYS * DAY
 
-    def mark_asked(self, ids: List[str]) -> None:
+    def followup_phase(self, f: Dict[str, Any], now: Optional[float] = None) -> str:
+        """"before"(予定の前)/ "after"(過ぎた)/ ""(日付がわからない)。"""
+        due = float(f.get("due") or 0)
+        if not due:
+            return ""
+        return "before" if (now or time.time()) <= due else "after"
+
+    def open_followups(self, now: Optional[float] = None) -> List[Dict[str, Any]]:
+        """いま聞いてよいこと: 予定の前は 3 日前から 1 回(応援する)、過ぎたら 2 回まで(どうだった?)。"""
+        now = now or time.time()
+        out = []
+        for f in self.followups:
+            if not self._followup_alive(f, now):
+                continue
+            phase = self.followup_phase(f, now)
+            if phase == "before":
+                if f.get("wished") or float(f["due"]) - now > self.FOLLOWUP_BEFORE_DAYS * DAY:
+                    continue
+            elif int(f.get("asked", 0)) >= self.FOLLOWUP_ASKS:
+                continue
+            out.append(f)
+        return out
+
+    def pending_followups(self, now: Optional[float] = None) -> List[Dict[str, Any]]:
+        """覚えている予定すべて(成長画面に出す。先の予定も)。いつのことか(phase)つき。"""
+        now = now or time.time()
+        return [{**f, "phase": self.followup_phase(f, now)} for f in self.followups if self._followup_alive(f, now)]
+
+    def mark_asked(self, ids: List[str], now: Optional[float] = None) -> None:
+        """聞いた(予定の前なら「応援した」、過ぎていれば聞いた回数を 1 つ足す)。"""
+        now = now or time.time()
         for f in self.followups:
             if f["id"] in ids:
-                f["asked"] = int(f.get("asked", 0)) + 1
+                if self.followup_phase(f, now) == "before":
+                    f["wished"] = True
+                else:
+                    f["asked"] = int(f.get("asked", 0)) + 1
 
     def close_followup(self, fid: str) -> bool:
         for f in self.followups:
@@ -634,6 +1039,22 @@ class Memory:
                 f["done"] = True
                 return True
         return False
+
+    def close_followups_matching(self, texts: Sequence[str], now: Optional[float] = None) -> List[str]:
+        """結果をもう聞けた予定を終える(振り返りが返した文と、似た予定)。終えた予定の文を返す。"""
+        now = now or time.time()
+        closed = []
+        for t in texts:
+            tt = rules.tokens(t)
+            for f in self.followups:
+                if f.get("done") or not self._followup_alive(f, now):
+                    continue
+                if (rules.same_item(f["text"], t) or rules.covers(f["text"], t)
+                        or rules.overlap(rules.tokens(f["text"]), tt) >= 0.5):
+                    f["done"] = True
+                    closed.append(f["text"])
+                    break
+        return closed
 
     # ------------------------------------------------------------------
     # 整理(眠るとき)
@@ -665,16 +1086,34 @@ class Memory:
                 del self.facts[k2]
         report["resolved"] = self.decay_mistakes(turn)
         report["faded"] = self.decay_traits()
-        self.followups = [f for f in self.followups
-                          if not f.get("done") and now - float(f.get("ts", 0)) < self.FOLLOWUP_DAYS * DAY]
+        self.followups = [f for f in self.followups if self._followup_alive(f, now)]
+        for k in list(self.topics):                    # 話題の好みも少しずつ薄れる(興味は移り変わる)
+            self.topics[k]["n"] = round(float(self.topics[k]["n"]) * 0.97, 3)
+            if self.topics[k]["n"] < 0.5:
+                del self.topics[k]
+        for k in list(self.style):                     # 話し方の好みも(好みの変化についていく)
+            self.style[k] = round(self.style[k] * 0.9, 3)
+            if abs(self.style[k]) < 0.2:
+                del self.style[k]
         return report
+
+    def learned_on(self, now: Optional[float] = None) -> Dict[str, Any]:
+        """その日の学び(睡眠の材料に入れる): 新しい語・克服したミス・使えるようになった表現。"""
+        now = now or time.time()
+        today = datetime.fromtimestamp(now).date().toordinal()
+        start = datetime.combine(datetime.fromtimestamp(now).date(), datetime.min.time()).timestamp()
+        new = [w for w, t in self.vocab_recent if float(t) >= start]
+        return {"new_words": sum(1 for v in self.vocab.values() if v == today), "examples": new[-5:],
+                "mastered": [r["pattern"] for r in self.resolved
+                             if r.get("how") == "mastered" and float(r.get("ts", 0)) >= start],
+                "adopted": [a["text"] for a in self.adopted if float(a.get("ts", 0)) >= start]}
 
     # ------------------------------------------------------------------
     @property
     def size(self) -> int:
         """成長の指標に使う「覚えていることの量」(期限切れの予定は数えない。個性は 20 まで)。"""
         return (len(self.active_facts()) + len(self.episodes) + min(len(self.traits), 20)
-                + len(self.mistakes) // 2 + len(self.expressions) // 3)
+                + len(self.mistakes) // 2 + len(self.expressions) // 3 + len(self.moments))
 
     def to_dict(self) -> dict:
         return {
@@ -695,6 +1134,17 @@ class Memory:
             "self_history": self.self_history,
             "episodes": self.episodes,
             "followups": self.followups,
+            "focus": self.focus,
+            "review": self.review,
+            "vocab": self.vocab,
+            "vocab_recent": self.vocab_recent,
+            "daily": self.daily,
+            "topics": self.topics,
+            "style": self.style,
+            "style_n": self.style_n,
+            "moments": self.moments,
+            "praised": self.praised,
+            "praise_ts": self.praise_ts,
         }
 
     def load(self, d: dict) -> None:
@@ -760,6 +1210,32 @@ class Memory:
             if "date" not in e and e.get("ts"):
                 e["date"] = datetime.fromtimestamp(float(e["ts"])).strftime("%Y-%m-%d")
         self.followups = [f for f in d.get("followups", []) if isinstance(f, dict) and f.get("id")]
+        for f in self.followups:                       # 版 2 までの予定には日付がない: 文から読み取る
+            if "due" not in f:
+                f["due"] = rules.parse_due(str(f.get("text", "")), float(f.get("ts", 0) or time.time()))
+            f.setdefault("wished", False)
+        self.focus = str(d.get("focus", "") or "")
+        self.review = {str(k): dict(v) for k, v in (d.get("review") or {}).items()
+                       if isinstance(v, dict) and v.get("text")}
+        if "review" not in d:                          # 版 2 まで: まだ使えていない教えた表現を、いま復習の時期に
+            now = time.time()
+            done = {rules.norm_text(a["text"]) for a in self.adopted}
+            for t in self.taught[-20:]:
+                k = rules.norm_text(t)
+                if k and k not in done:
+                    self.review[k] = {"text": t, "step": 0, "due": now, "seen": 0, "ts": now}
+        self.vocab = {str(k): int(v) for k, v in (d.get("vocab") or {}).items()}
+        self.vocab_recent = [list(x) for x in d.get("vocab_recent", []) if isinstance(x, (list, tuple)) and len(x) == 2][-20:]
+        self.daily = {str(k): {kk: int(vv) for kk, vv in v.items()} for k, v in (d.get("daily") or {}).items()
+                      if isinstance(v, dict)}
+        self.topics = {str(k): {kk: float(vv) for kk, vv in v.items()} for k, v in (d.get("topics") or {}).items()
+                       if isinstance(v, dict) and {"n", "w", "s", "ts"} <= set(v)}
+        self.style = {str(k): float(v) for k, v in (d.get("style") or {}).items()}
+        self.style_n = int(d.get("style_n", 0) or 0)
+        self.moments = [m for m in d.get("moments", []) if isinstance(m, dict) and m.get("id") and m.get("text")]
+        self.praised = [str(x) for x in d.get("praised", [])][-200:]
+        self.praise_ts = float(d.get("praise_ts", 0.0) or 0.0)
+        self.learner["q"] = float(lr.get("q", 0.0))
 
     def _migrate_facts(self, facts: List[Fact]) -> None:
         """前の形式(項目名の言い換えをまとめる前)を、古い順に覚え直してまとめる。"""

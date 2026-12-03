@@ -274,6 +274,13 @@ function showReflection(ev) {
   for (const c of ev.changed || []) parts.push(el("span", "learned", "📝 覚え直しました: " + c));
   for (const f of ev.forgotten || []) parts.push(el("span", "learned", "🧹 忘れました: " + f));
   for (const f of ev.followups || []) parts.push(el("span", "learned", "📅 あとで聞きますね: " + f));
+  for (const f of ev.followups_closed || []) parts.push(el("span", "learned", "✔ 予定のその後を聞けました: " + f));
+  for (const m of ev.mastery || []) {
+    parts.push(el("span", "learned", m.mastered
+      ? `🏆 克服しました: ${m.pattern}(続けて ${m.need} 回、正しく使えました)`
+      : `✅ 正しく使えました: ${m.pattern}(続けて ${m.streak}/${m.need} 回。${m.need} 回で克服)`));
+  }
+  if (ev.moment) parts.push(el("span", "learned", "✨ ふたりの名場面として覚えました: " + ev.moment));
   for (const [heard, meant] of ev.heard_fixes || []) {
     parts.push(el("span", "learned", `🎧 聞き間違いを覚えました: ${heard} → ${meant}(次から自動で直します。設定画面の「聞き取りの辞書」で変えられます)`));
   }
@@ -691,6 +698,16 @@ function showAdopted(wrap, adopted) {
   wrap.insertBefore(note, wrap.querySelector(".actions"));
 }
 
+/** 語彙・続けて話した日数の節目 */
+function showMilestones(wrap, milestones) {
+  if (!wrap || !milestones || !milestones.length) return;
+  const note = el("div", "used-note", milestones.join("・") + " ");
+  const link = el("a", "", "伸びを見る →");
+  link.href = "growth.html";
+  note.appendChild(link);
+  wrap.insertBefore(note, wrap.querySelector(".actions"));
+}
+
 function showHeardFix(wrap, text, fixed) {
   if (!fixed || !fixed.length) return;
   wrap.querySelector(".bubble").textContent = text;
@@ -760,6 +777,7 @@ async function send(text, source, alts = [], segments = [], extra = {}) {
             showHeardFix(userEl, ev.text, ev.fixed);
             showUsed(userEl, ev.used);
             showAdopted(userEl, ev.adopted);
+            showMilestones(userEl, ev.milestones);
           } else if (ev.type === "delta") {
             if (!naviEl) {
               naviEl = addMessage({ role: "assistant", text: "" });
@@ -851,6 +869,7 @@ function onPhoneChat(ev) {
         setMsgId(w, ev.id);
         showUsed(w, ev.used);
         showAdopted(w, ev.adopted);
+        showMilestones(w, ev.milestones);
       }
       phoneChat.el = null;
       setAvatar("thinking");

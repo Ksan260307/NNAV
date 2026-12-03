@@ -384,11 +384,17 @@ function showReflection(ev) {
   }
   for (const g of ev.good || []) items.push(el("span", "learned", "👏 いい表現: " + g));
   for (const t of ev.taught || []) items.push(el("span", "learned", "📘 覚えたい表現: " + t));
+  const mastery = ev.mastery || [];
+  for (const m of mastery) {
+    items.push(el("span", "learned", m.mastered ? `🏆 克服しました: ${m.pattern}`
+      : `✅ 正しく使えました: ${m.pattern}(続けて ${m.streak}/${m.need} 回)`));
+  }
   if (!items.length) return;
   const n = (ev.corrections || []).length, good = (ev.good || []).length;
   const det = el("details", "note r-note");
   det.appendChild(el("summary", "", [n ? `✏️ 直し方 ${n} 件` : "", good ? `👏 いい表現 ${good}` : "",
-    (ev.taught || []).length ? "📘 表現" : ""].filter(Boolean).join(" ・ ")));
+    (ev.taught || []).length ? "📘 表現" : "",
+    mastery.length ? (mastery.some((m) => m.mastered) ? "🏆 克服" : "✅ 正しく使えた") : ""].filter(Boolean).join(" ・ ")));
   det.append(...items);
   det.open = n === 1;
   insertUnder(wrap, det);

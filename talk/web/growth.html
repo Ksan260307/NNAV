@@ -87,18 +87,34 @@
       </div>
       <div>
         <h2>ナビが気にかけていること</h2>
-        <p class="muted small">あなたが話した予定やできごと。次に話すときに「どうだった?」と聞きます(2 回まで・10 日で忘れます)。</p>
+        <p class="muted small">あなたが話した予定やできごと。予定の少し前には応援し、過ぎたら「どうだった?」と聞きます(2 回まで。日付のない話は 10 日で忘れます)。</p>
         <ul class="facts" id="followups"></ul>
         <h2>思い出</h2>
         <ul class="episodes" id="episodes"></ul>
+        <h3>ふたりの名場面 <span class="muted small">内輪ネタや約束。仲良くなると、ときどき話に出します。× で忘れます。</span></h3>
+        <ul class="episodes" id="moments"></ul>
         <p class="muted small" id="sleepInfo"></p>
         <button class="wide-btn" id="sleepBtn" type="button">いま眠らせる(記憶を整理)</button>
       </div>
     </section>
 
+    <section class="card">
+      <h2>あなたの英語の伸び</h2>
+      <div class="tiles eng-tiles" id="engStats"></div>
+      <h3>英語で話した語数 <span class="muted small">(この 14 日。棒を押すかカーソルを合わせると内訳)</span></h3>
+      <div class="chart-wrap">
+        <div class="chart" id="wordsChart"></div>
+        <div class="tooltip" id="wordsTip" hidden></div>
+      </div>
+      <details class="table-view"><summary>表で見る</summary><div id="wordsTable"></div></details>
+      <h3>最近はじめて使った語</h3>
+      <ul class="chips" id="newWords"></ul>
+    </section>
+
     <section class="card two-col">
       <div>
         <h2>あなたのよくあるミス</h2>
+        <p class="muted small">続けて 3 回正しく使えたら「克服」です。🎯 は練習の的(ナビが、その形を使う機会をさりげなく作ります)。</p>
         <ul class="mistakes" id="mistakes"></ul>
         <h3>直ってきたミス</h3>
         <ul class="mistakes" id="resolved"></ul>
@@ -106,11 +122,26 @@
       </div>
       <div>
         <h2>教わった表現</h2>
+        <p class="muted small">ナビが間をあけて(1 日後・3 日後・1 週間後…)会話で使い直します。× で使い直しをやめます。</p>
         <ul class="chips" id="taught"></ul>
         <h2>使えるようになった表現</h2>
         <ul class="chips" id="adopted"></ul>
         <h2>上手に使えた表現</h2>
         <ul class="chips" id="expressions"></ul>
+      </div>
+    </section>
+
+    <section class="card two-col">
+      <div>
+        <h2>よく話す話題</h2>
+        <p class="muted small">話した回数と、あなたがどれだけ乗ってきたか(発話の長さ・気持ち)から学びます。★ は話題を振るときの候補。× で消せます。</p>
+        <ul class="chips" id="topics"></ul>
+        <p class="muted small" id="dullTopics"></p>
+      </div>
+      <div>
+        <h2>あなたの好きな話し方</h2>
+        <p class="muted small">ナビの返事の 👍 / 👎 から学びます(設定画面の「話す量」などが優先)。</p>
+        <ul class="facts" id="stylePrefs"></ul>
       </div>
     </section>
   </main>

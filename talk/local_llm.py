@@ -86,6 +86,43 @@ PAST = {"went": "went", "ate": "ate", "watched": "watched", "saw": "saw", "playe
 POSITIVE = ("fun", "great", "happy", "good", "love", "nice", "awesome", "amazing", "excited", "enjoy", "like")
 NEGATIVE = ("sad", "tired", "bad", "terrible", "angry", "boring", "sick", "hate", "worried", "nervous")
 
+# 練習中のミスの形を正しく使えたか(決まりで見つけられるものだけ)
+_PEOPLE = r"(?:he|she|my (?:mother|father|mom|dad|sister|brother|friend|wife|husband|son|daughter|boss))"
+CORRECT_USES: List[Tuple[str, "re.Pattern[str]"]] = [
+    ("third-person -s", re.compile(r"\b" + _PEOPLE + r" (?:likes|goes|plays|works|lives|has|does|watches|eats|wants|"
+                                   r"loves|studies|makes)\b", re.I)),
+    ("past tense", re.compile(r"\b(?:went|played|watched|ate|saw|did|had|made|bought|visited|enjoyed|studied|worked)\b"
+                              r".*\b(?:yesterday|last (?:night|week|weekend|month|year)|ago)\b", re.I)),
+    ("future (will / going to)", re.compile(r"\b(?:I'll|I will|I'm going to|I am going to) [a-z]+", re.I)),
+    ("present perfect", re.compile(r"\b(?:I've|I have) (?:been|seen|visited|tried|eaten|done|had|never)\b", re.I)),
+    ("comparatives", re.compile(r"\b(?:[a-z]+er|more [a-z]+) than\b", re.I)),
+]
+# 予定の結果を話した(「うまくいった」「受かった」など)
+OUTCOME = re.compile(r"\b(?:went (?:well|great|ok|badly)|it was (?:great|good|fine|ok|bad|terrible)|"
+                     r"I (?:passed|failed|got the job))\b", re.I)
+# その往復の話題(あなたの言葉から)
+TOPIC_WORDS: List[Tuple[str, Tuple[str, ...]]] = [
+    ("food", ("eat", "food", "ramen", "sushi", "cook", "dinner", "lunch", "breakfast")),
+    ("work", ("work", "job", "office", "boss", "meeting")),
+    ("music", ("music", "song", "jazz", "concert", "band")),
+    ("sports", ("soccer", "baseball", "tennis", "sport", "gym", "running")),
+    ("travel", ("trip", "travel", "kyoto", "vacation", "holiday")),
+    ("movies", ("movie", "film", "anime", "drama")),
+    ("family", ("family", "mother", "father", "sister", "brother", "son", "daughter")),
+    ("study", ("exam", "study", "school", "test", "english")),
+]
+
+
+def _listed(transcript: str, head: str) -> List[str]:
+    """振り返りの文にある「見出し (for ...): a; b」の一覧。"""
+    m = re.search(re.escape(head) + r"[^:]*: (.+)", transcript)
+    return [x.strip() for x in m.group(1).split(";") if x.strip()] if m else []
+
+
+def _topic(text: str) -> str:
+    low = set(re.findall(r"[a-z]+", text.lower()))
+    return next((name for name, ws in TOPIC_WORDS if low & set(ws)), "")
+
 
 def _context(system: List[Dict[str, Any]]) -> Dict[str, Any]:
     text = "\n".join(b.get("text", "") for b in system if isinstance(b, dict))
@@ -347,10 +384,16 @@ class LocalLLM:
         stim = NaviStimulus(joy=0.6 if (pos or "!" in user) else 0.3, evaluation=0.1, meta=0.1,
                             social_pressure=0.0, noise=0.0, confidence=0.3, disengaged=len(words) <= 2,
                             evidence=[user[:40]] if user else [])
+        watch = _listed(transcript, "Mistake patterns to watch")
+        erred = {c.pattern for c in corrections}
+        plans = _listed(transcript, "Things the Navi planned to ask about")
+        done = plans[:1] if plans and OUTCOME.search(user) else []
         return Reflection(facts=facts, corrections=corrections, good_expressions=[], taught_expressions=taught,
                           navi_traits=[], estimated_level="unknown", user_sentiment=sentiment,
                           new_topic=bool(facts), misheard=[], navi_stimulus=stim,
-                          forget=self._forget(grammar.fix(user)), followups=self._followups(user))
+                          forget=self._forget(grammar.fix(user)), followups=self._followups(user),
+                          correct_uses=[p for p, rx in CORRECT_USES if p in watch and p not in erred and rx.search(user)],
+                          followups_done=done, topic=_topic(user), moment="")
 
     @staticmethod
     def _forget(text: str) -> List[FactRef]:
