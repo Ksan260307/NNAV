@@ -1,7 +1,9 @@
 """常駐スレッド。旧エンジン (navi/daemon.py) の役割を引き継ぐ。
 
   * 睡眠     … 無操作が続くと、その日の会話を思い出として要約し、
-               ナビの自己像を書き直す(人格がゆっくり育つ)
+               ナビの自己像を書き直す(人格がゆっくり育つ)。
+               眠れなかったら(Claude に届かないなど)、間をあけてから試し直す
+  * やり直し … 失敗した振り返りを、静かなときに 1 本ずつやり直す
   * 自発発話 … NAVI 段階まで育つと、放っておかれたときに自分から話しかける
   * 気分     … 時間経過で元気が落ち、好奇心が溜まる
 """
@@ -37,8 +39,13 @@ class NaviDaemon(threading.Thread):
         self.navi.mood.tick(idle)
 
         if (idle >= self.cfg.sleep_idle_sec
-                and self.navi.turns_since_sleep >= self.cfg.sleep_min_new_turns):
+                and self.navi.turns_since_sleep >= self.cfg.sleep_min_new_turns
+                and now >= getattr(self.navi, "sleep_retry_at", 0.0)):
             self.navi.sleep()
+
+        # 失敗した振り返りは、会話が途切れているときにやり直す(返事の邪魔をしない)
+        if idle >= 60 and getattr(self.navi, "unreflected", None) and not self.navi.busy():
+            self.navi.retry_reflections(now)
 
         # 画面が開かれていないときに話しかけても届かない
         if (self.navi.bus.listeners() > 0

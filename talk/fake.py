@@ -9,7 +9,7 @@ import re
 from typing import Any, Dict, Iterator, List, Optional
 
 from .llm import (AskAnswer, AskExample, CoachFix, CoachResult, CoachTip, Correction, DebriefResult, DrillItem,
-                  DrillSet, FactItem, Gloss, Misheard, NaviStimulus, ReadingPassage, ReadingQuestion, Reflection,
+                  DrillSet, FactItem, FactRef, Gloss, Misheard, NaviStimulus, ReadingPassage, ReadingQuestion, Reflection,
                   RetellResult, SleepResult)
 
 
@@ -68,10 +68,17 @@ class FakeLLM:
         if known and said and said.group(1).lower() != known.group(1).lower():
             misheard.append(Misheard(heard=said.group(1), meant=known.group(1)))
             facts = [f for f in facts if f.key != "name"]
+        forget = [FactRef(subject="user", key="likes", value=m.group(1))
+                  for m in re.finditer(r"i don't like (\w+) anymore", user, re.I)]
+        followups = [m.group(0) for m in re.finditer(
+            r"\b(?:exam|interview|trip|test|party)\b[^.!?]*?\b(?:tomorrow|next week|on \w+day)\b", user, re.I)]
+        taught = re.findall(r'useful phrase: "([^"]+)"', transcript.rsplit("\nnavi:", 1)[-1])
+        traits = re.findall(r"I (?:really )?(love|hate) ([a-z ]+?)[.!]", transcript.rsplit("\nnavi:", 1)[-1])
         return Reflection(facts=facts, corrections=corrections, good_expressions=[],
-                          taught_expressions=[], navi_traits=["curious about people"],
+                          taught_expressions=taught,
+                          navi_traits=["curious about people"] + [f"{v}s {o}" for v, o in traits],
                           estimated_level="A2", user_sentiment=0.4, new_topic=bool(facts),
-                          misheard=misheard, navi_stimulus=stim)
+                          misheard=misheard, navi_stimulus=stim, forget=forget, followups=followups)
 
     def coach(self, system: str, text: str) -> Optional[CoachResult]:
         """添削のフェイク: 決まり(grammar.py)で見つけた間違いと、決まったひとこと。"""
@@ -149,7 +156,7 @@ class FakeLLM:
         return SleepResult(episode_summary="We chatted and I learned more about my operator.",
                            self_description="I am a curious young Navi who loves hearing "
                                             "about my operator's day.",
-                           traits=["curious", "cheerful"])
+                           traits=["curious", "cheerful"], topics=["daily life"], followups=[])
 
     def translate(self, text: str) -> str:
         self.calls.append("translate")

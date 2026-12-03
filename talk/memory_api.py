@@ -1,0 +1,68 @@
+"""成長画面から、ナビの記憶を手直しする API(PC の画面から。LAN の端末からは使えない)。
+
+  POST /api/memory/forget            {"subject", "key", "value"?}  覚えたことを忘れる(value を省くと項目ごと)
+  POST /api/memory/fact              {"subject", "key", "value", "old"?}  覚えたことを直す・足す
+  POST /api/memory/trait/forget      {"text"}  ナビの個性・好みを消す
+  POST /api/memory/mistake/forget    {"text"}  「よくあるミス」から外す
+  POST /api/memory/followup/done     {"id"}    気にかけていること(予定)を、もう聞かなくていいことにする
+
+どれも {"ok": true, "status": 成長画面の状態} を返す。直した値は「あなたが決めた値」として、
+声からの振り返りでは上書きされない。設定画面で決めた名前は、ここでは変えられない(409)。
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, Literal
+
+from pydantic import BaseModel, Field
+
+
+class FactBody(BaseModel):
+    subject: Literal["user", "navi"] = "user"
+    key: str = Field(min_length=1, max_length=60)
+    value: str = Field(default="", max_length=200)
+    old: str = Field(default="", max_length=200)
+
+
+class TextBody(BaseModel):
+    text: str = Field(min_length=1, max_length=200)
+
+
+class IdBody(BaseModel):
+    id: str = Field(min_length=1, max_length=40)
+
+
+def mount_memory(app: Any, navi: Any) -> None:
+    from fastapi import HTTPException
+
+    def run(fn: Any, *args: Any) -> Dict[str, Any]:
+        try:
+            return {"ok": True, "status": fn(*args)}
+        except PermissionError:
+            raise HTTPException(409, "名前は設定画面で変えてください")
+        except KeyError:
+            raise HTTPException(404, "見つかりませんでした(もう消えているかもしれません)")
+        except ValueError:
+            raise HTTPException(400, "覚えられない値です")
+
+    @app.post("/api/memory/forget")
+    def memory_forget(body: FactBody) -> Dict[str, Any]:
+        return run(navi.forget_memory, body.subject, body.key, body.value or None)
+
+    @app.post("/api/memory/fact")
+    def memory_fact(body: FactBody) -> Dict[str, Any]:
+        if not body.value.strip():
+            raise HTTPException(400, "値を書いてください")
+        return run(navi.correct_memory, body.subject, body.key, body.value, body.old or None)
+
+    @app.post("/api/memory/trait/forget")
+    def memory_trait_forget(body: TextBody) -> Dict[str, Any]:
+        return run(navi.forget_trait, body.text)
+
+    @app.post("/api/memory/mistake/forget")
+    def memory_mistake_forget(body: TextBody) -> Dict[str, Any]:
+        return run(navi.forget_mistake, body.text)
+
+    @app.post("/api/memory/followup/done")
+    def memory_followup_done(body: IdBody) -> Dict[str, Any]:
+        return run(navi.close_followup, body.id)
