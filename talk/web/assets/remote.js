@@ -156,7 +156,7 @@ function buildMessage(m) {
   const wrap = el("div", "msg " + (navi ? "navi" : "user") + (m.proactive ? " proactive" : ""));
   wrap.dataset.role = m.role;
   if (m.source) wrap.dataset.source = m.source;
-  if (m.proactive) wrap.appendChild(el("span", "r-from", "ナビから"));
+  if (m.proactive) wrap.appendChild(el("span", "r-from", m.kindJa ? `ナビから・${m.kindJa}` : "ナビから"));
   wrap.appendChild(el("div", "bubble", m.text || ""));
   if (m.id) wrap.dataset.id = m.id;
   if (m.ja) wrap.dataset.ja = m.ja;
@@ -714,7 +714,7 @@ function onEvent(ev) {
       break;
     }
     case "proactive": {
-      const w = addMessage({ id: ev.id, role: "assistant", text: ev.text, proactive: true });
+      const w = addMessage({ id: ev.id, role: "assistant", text: ev.text, proactive: true, kindJa: ev.kind_ja });
       if (S.set.autoTr) toggleTranslation(w);
       if (tts.enabled && tts.unlocked && !S.mic.busy) {
         S.speaking = true; markReading(w); tts.say(ev.text); tts.whenIdle(() => spoken(null));
@@ -735,10 +735,16 @@ function onEvent(ev) {
     case "hearing_advice":
       if (ev.advice && ev.advice.length) toast("🎙 " + ev.advice[0].text, 6000);
       break;
-    case "stage_up":
-      toast(`🎉 ナビが成長しました: ${ev.name}`, 6000);
+    case "stage_up": {
+      const ab = (ev.abilities || []).slice(0, 2);
+      toast(`🎉 ナビが成長しました: ${ev.name}` + (ab.length ? `(${ab.join("、")}ができるように)` : ""), 7000);
       vibrate([30, 60, 30, 60, 60]);
       refreshStatus();
+      break;
+    }
+    case "closer":
+      toast(`💞 ナビとの親しさが「${ev.ja}」になりました`, 6000);
+      vibrate(30);
       break;
     case "mic_state":
       setMic(ev);

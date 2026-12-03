@@ -506,8 +506,13 @@ class LocalLLM:
         m = re.search(r"Your current self-description: (.+)", material)
         desc = m.group(1).strip() if m and "none yet" not in m.group(1) else \
             "I'm a friendly Navi who practices English with my operator every day."
+        note = (f"Today I talked about {about} and learned a little more about my operator."
+                if lines else "")
+        dream = (f"I dreamed that my operator and I were talking about {topics[0]} under a starry sky."
+                 if topics else "")
         return SleepResult(episode_summary=f"We chatted for {len(lines)} turns today, mostly about {about}.",
-                           self_description=desc, traits=[], topics=topics[:4], followups=[])
+                           self_description=desc, traits=[], topics=topics[:4], followups=[],
+                           growth_note=note, dream=dream)
 
     def translate(self, text: str) -> str:
         ja = lc.phrase_ja(text)

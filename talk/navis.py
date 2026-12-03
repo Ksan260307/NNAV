@@ -27,6 +27,7 @@ from pydantic import BaseModel
 
 from . import persona
 from .config import Config
+from .growth import closeness
 from .journal import atomic_write_json, read_json
 from .navi import TalkNavi
 
@@ -129,8 +130,10 @@ class NaviHub:
         item = next(x for x in self.items if x["id"] == nid)
         msgs = [m for m in navi.history if m.get("role") == "user"]
         st = navi.stage()
+        near = closeness(navi.mood.bond, len(navi.growth.days))
         return {"id": nid, "name": navi.name, "hue": int(item.get("hue", 0)), "created": item.get("created", 0.0),
                 "turns": navi.growth.turns, "stage": st.code, "stage_name": st.name, "level": st.level,
+                "closeness": near.key, "closeness_ja": near.ja, "days": len(navi.growth.days),
                 "last": msgs[-1]["ts"] if msgs else 0.0, "preset": persona.match_preset(navi.profile),
                 "voice": navi.profile.voice.summary(), "current": nid == self.current_id,
                 "profile": navi.profile.profile[:80], "deletable": nid not in (MAIN, self.current_id)}
