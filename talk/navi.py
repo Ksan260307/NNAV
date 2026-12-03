@@ -21,7 +21,6 @@ from __future__ import annotations
 import json
 import os
 import queue
-import re
 import threading
 import time
 from datetime import datetime
@@ -33,7 +32,7 @@ from .config import Config
 from .growth import STAGES, Growth, Stage
 from .journal import Journal, atomic_write_json, read_json
 from .llm import LLM, Reflection
-from .memory import Memory, ago
+from .memory import DAY, STYLE_TEXT, Memory, ago
 from .mood import Mood
 from .llm import NaviStimulus
 from . import persona
@@ -43,7 +42,7 @@ from .persona import (Profile, Stimulus, build_observation, describe_base, descr
 
 PROFILE_HISTORY_MAX = 20
 # ナビの返事が表現を教えていそうか(相づちだけの発言でも、そのときは Claude に振り返ってもらう)
-_TEACHING = re.compile(r"[\"“”]|\b(?:phrase|expression|idiom|saying)s?\b", re.I)
+_TEACHING = rules.TEACHING_RX
 
 
 class ProfileConflict(Exception):
@@ -405,14 +404,23 @@ class TalkNavi:
         lines.append(f"# Your growth stage: {st.code} (level {st.level} of {len(STAGES) - 1})")
         lines.append(st.persona)
         lines.append(f"Reply length: usually {lo}-{hi} short spoken sentences.")
+        likes, dislikes = self.memory.style_prefs()
+        if likes or dislikes:                          # 👍/👎 から学んだ話し方の好み(設定が優先)
+            said = ([f"they like {', '.join(STYLE_TEXT[k][0] for k in likes)}"] if likes else []) + \
+                   ([f"they do not like {', '.join(STYLE_TEXT[k][1] for k in dislikes)}"] if dislikes else [])
+            lines.append("From the operator's thumbs up/down on your replies (stay within the settings above): "
+                         + "; ".join(said) + ".")
         abilities = []
         if st.inline_correction and prof.correction != "off":
             abilities.append("When the operator makes a clear English mistake, naturally "
                              "use the correct form in your own reply (a recast), without "
                              "pointing it out.")
         if st.suggest_topics:
-            abilities.append("When the conversation slows down, suggest a topic from the "
-                             "operator's interests or from your shared memories.")
+            fav = self.memory.favorite_topics(4)
+            abilities.append("When the conversation slows down, suggest a topic "
+                             + (f"they enjoy talking about ({', '.join(fav)}) " if fav
+                                else "from the operator's interests ")
+                             + "or from your shared memories.")
         if st.teach_expressions:
             goal = persona.CHOICES["user_goal"][prof.user_goal][1]
             abilities.append("Sometimes casually introduce one natural expression or idiom "
@@ -426,7 +434,7 @@ class TalkNavi:
         if self.profile.abc_enabled and self.abc.last_audit:
             lines.append("\n" + describe_state(self.abc.last_audit, self.profile))
 
-        lines.extend(self._memory_prompt(query))
+        lines.extend(self._memory_prompt(query, st))
         try:                                   # 学習画面の「今日の目標フレーズ」(まだ会話で使っていないもの)
             targets = [c["back"] for c in self.learning.targets_today() if not c.get("used_today")]
         except Exception:  # noqa: BLE001 - 学習の記録が読めなくても会話は続ける
@@ -442,9 +450,10 @@ class TalkNavi:
                      f"(conversation turn {turn}).")
         return "\n".join(lines)
 
-    def _memory_prompt(self, query: str = "") -> List[str]:
+    def _memory_prompt(self, query: str = "", st: Optional[Stage] = None) -> List[str]:
         """覚えていること(ナビ自身・あなた・思い出・あなたの英語)を指示の形にする。"""
         mem, prof, turn = self.memory, self.profile, self.growth.turns
+        st = st or self.stage()
         now = time.time()
         out: List[str] = ["\n# Who you are so far (grown through conversation; the operator's "
                           "profile and personality settings above take priority)"]
@@ -464,23 +473,50 @@ class TalkNavi:
             out.append("Nothing yet. Your personality will form through conversation.")
 
         out.append("\n# What you remember about the operator")
+        unsure = False
         for k, fs in user_facts:
             vals = []
             for f in fs:
                 when = ago(f.first_ts or f.ts, now) if f.expires else ""
-                vals.append(f.value + (f" (heard {when})" if when and when != "today" else ""))
+                v = f.value + (f" (heard {when})" if when and when != "today" else "")
+                if f.unsure():
+                    v += " (?)"
+                    unsure = True
+                if f.sensitive:
+                    v += " (sensitive: never bring it up yourself; be gentle if they do)"
+                vals.append(v)
             line = f"- {k.replace('_', ' ')}: {'; '.join(vals)}"
             if fs[0].functional and fs[0].previous:
                 line += f" (previously: {', '.join(fs[0].previous[-2:])})"
             out.append(line)
         if not user_facts:
             out.append("- Nothing yet. You do not even know the operator's name.")
-        eps = mem.episodes_for_prompt(query)
+        if unsure:
+            out.append("Values marked (?) were heard only once through speech recognition and may be "
+                       "mishearings: do not rely on them strongly.")
+        changes = sorted((f for f in mem.active_facts(now) if f.subject == "user" and f.changed_ts
+                          and f.previous and now - f.changed_ts < 7 * DAY and not f.sensitive),
+                         key=lambda f: -f.changed_ts)[:2]
+        if changes:
+            out.append("Recent changes in their life (you could ask how it is going): "
+                       + "; ".join(f"{f.key.replace('_', ' ')}: now {f.value} (was {f.previous[-1]}, "
+                                   f"changed {ago(f.changed_ts, now)})" for f in changes) + ".")
+        fav = mem.favorite_topics(4)
+        dull = [t for t in mem.dull_topics(3) if t not in fav]
+        if fav:
+            out.append("Topics they get chatty about: " + ", ".join(fav) + ".")
+        if dull:
+            out.append("Topics that got short answers lately (do not push them): " + ", ".join(dull) + ".")
+        eps = mem.episodes_for_prompt(query, now=now)
         if eps:
             out.append("Memories of past conversations:")
             for e in eps:
                 when = ago(float(e.get("ts", 0) or 0), now)
                 out.append(f"- {when + ': ' if when else ''}{e['summary']}")
+        moments = mem.moments_for_prompt(query) if st.level >= 2 else []
+        if moments:                                    # BUDDY 段階から: 内輪ネタ・約束を持ち出せる
+            out.append("Shared moments you can call back to (rarely, only when it fits naturally):")
+            out.extend(f"- {ago(float(m['ts']), now)}: {m['text']}" for m in moments)
 
         out.append("\n# The operator's English")
         if prof.user_level != "auto":
@@ -493,12 +529,24 @@ class TalkNavi:
                    else "corrections are turned off, so do not correct them")
             out.append(f"Recurring mistakes ({how}): "
                        + "; ".join(f"{m.pattern} (e.g. '{m.wrong}' -> '{m.right}')" for m in rm))
+        focus = mem.practice_focus(turn) if (prof.correction != "off" and st.inline_correction) else None
+        if focus:                                      # 練習の的: 使う機会を作る(文法の話はしない)
+            out.append(f"Practice focus (never mention it or explain grammar): {focus.pattern}. They often say "
+                       f"'{focus.wrong}' instead of '{focus.right}' (correct uses in a row so far: "
+                       f"{focus.streak}/{mem.MASTERY_STREAK}). Now and then, {rules.practice_hint(focus.pattern)}, "
+                       "so they get a chance to use it. When they use it correctly, just respond to what they said.")
         if mem.resolved:
             out.append("Mistakes they have been fixing (notice it warmly when they get these right): "
-                       + "; ".join(f"{r['pattern']} (they used to say '{r['wrong']}')" for r in mem.resolved[-3:]))
-        practice = mem.taught_to_practice(5)
-        if practice:
-            out.append("Expressions you taught recently (reuse them so they stick): " + "; ".join(practice))
+                       + "; ".join(f"{r['pattern']} ("
+                                   + ("mastered: used correctly again and again" if r.get("how") == "mastered"
+                                      else "not seen for a while")
+                                   + f"; they used to say '{r['wrong']}')" for r in mem.resolved[-3:]))
+        due = mem.due_reviews(now, 3)
+        if due:                                        # 間をあけて使い直す(時期の来た表現だけ)
+            out.append("Expressions you taught before that are due for review (use one naturally in your reply "
+                       "when it fits, so it sticks): "
+                       + "; ".join(f"'{r['text']}'" + (" (they have not tried it yet: you could invite them to use it)"
+                                                      if int(r.get("seen", 0)) >= 2 else "") for r in due))
         if mem.adopted:
             out.append("Expressions they have started using on their own (great progress): "
                        + "; ".join(a["text"] for a in mem.adopted[-4:]))
@@ -511,8 +559,17 @@ class TalkNavi:
             elif w >= 15:
                 note += "; they can handle richer replies"
             out.append(note + ".")
+            w0, w1 = mem.week_words(now, 7), mem.week_words(now, 0)
+            if w0 and w1 and w1 >= w0 * 1.2 and w1 - w0 >= 1.5:
+                out.append(f"Their messages are getting longer (about {w0:.0f} -> {w1:.0f} words): keep stretching "
+                           "them gently.")
             if float(lr.get("ja", 0)) >= 0.4:
                 out.append("They often write in Japanese: answer in English and show how they could say it in English.")
+            if lr.get("messages", 0) >= 10 and float(lr.get("q", 0)) < 0.1:
+                out.append("They rarely ask you questions: now and then, invite them to ask you something "
+                           "(asking questions is an important conversation skill).")
+        if len(mem.vocab) >= 50:
+            out.append(f"They have used about {len(mem.vocab)} different English words with you so far.")
         return out
 
     def _session_notes(self, prev_ts: float, now: float) -> Tuple[str, List[str]]:
@@ -528,9 +585,36 @@ class TalkNavi:
             ups = self.memory.open_followups(now)[:2]
             if ups:
                 notes.append("# Things you could ask about (only if it fits; at most one)\n"
-                             + "\n".join(f"- {u['text']} (they mentioned it {ago(float(u['ts']), now)})" for u in ups))
+                             + "\n".join(f"- {u['text']} ({self._followup_how(u, now)})" for u in ups))
                 asked = [u["id"] for u in ups]
         return "\n\n".join(notes), asked
+
+    def _followup_how(self, f: Dict[str, Any], now: float) -> str:
+        """予定の聞き方: 前なら応援、過ぎていれば「どうだった?」、日付がわからなければ聞いた日。"""
+        phase = self.memory.followup_phase(f, now)
+        if phase == "before":
+            return f"coming up {rules.until(float(f['due']), now)}: you could wish them luck or ask how they are preparing"
+        if phase == "after":
+            return f"it was {ago(float(f['due']), now)}: ask how it went"
+        return f"they mentioned it {ago(float(f['ts']), now)}"
+
+    def _name_words(self) -> List[str]:
+        """語彙に数えない名前(あなた・呼び名・ナビ)。"""
+        p = self.profile
+        return [w for w in (p.user_name, p.user_nickname, self.name, self.memory.get("user", "name") or "") if w]
+
+    def _milestones(self, vocab_before: int, streak_before: int, now: float) -> List[str]:
+        """語彙と連続日数の節目(会話画面に出す)。"""
+        out = []
+        v = rules.milestone(vocab_before, len(self.memory.vocab), rules.VOCAB_MILESTONES)
+        if v:
+            out.append(f"🌱 使った英単語が {v} 語を超えました")
+        s = rules.milestone(streak_before, self.memory.streak(now), rules.STREAK_MILESTONES)
+        if s:
+            out.append(f"🔥 {s} 日続けて話しています")
+        if out:
+            self.journal.record("milestone", items=out)
+        return out
 
     def api_messages(self, extra_user: Optional[str] = None) -> List[Dict[str, Any]]:
         msgs = [{"role": m["role"], "content": m["text"]}
@@ -599,15 +683,22 @@ class TalkNavi:
                                 if m["role"] == "user"), 0.0)
                 unsure = source == "voice" and heard.get("unsure") == "1"
                 adopted: List[str] = []
+                milestones: List[str] = []
                 if not unsure:
-                    self.memory.note_message(text)        # 発話の長さ・日本語の割合
+                    vocab_before, streak_before = len(self.memory.vocab), self.memory.streak(now)
+                    # 発話の長さ・日本語と質問の割合・1 日の記録・語彙(ローマ字の日本語かもしれない文は語彙に数えない)
+                    self.memory.note_message(text, now, self._name_words(),
+                                             vocab=not (source == "voice" and heard.get("maybe_japanese") == "1"))
                     adopted = self.memory.check_adopted(text, self.growth.turns)   # 教わった表現を使えたか
+                    milestones = self._milestones(vocab_before, streak_before, now)
                 umsg = {"id": uid, "role": "user", "text": text, "ts": now,
                         "source": source}
                 if fixes:
                     umsg["heard"] = raw
                 if adopted:
                     umsg["adopted"] = adopted
+                if milestones:
+                    umsg["milestones"] = milestones
                 if source == "voice":
                     meta = {k: str(heard[k])[:300] for k in ("engine", "model", "chrome", "lid")
                             if heard.get(k)}
@@ -620,6 +711,11 @@ class TalkNavi:
                 session, asked = self._session_notes(prev_ts, now)
                 if session:
                     system[-1]["text"] += "\n\n" + session
+                praise = self.memory.praise_due(now)      # 伸びをほめる(1 つ。返事ができたら「ほめた」にする)
+                if praise:
+                    system[-1]["text"] += ("\n\n# Progress you could praise (briefly and specifically, only if it "
+                                           "fits naturally; never turn it into a lesson)\n"
+                                           + "\n".join(f"- {t}" for _, t in praise))
                 if used:
                     system[-1]["text"] += (
                         "\n\nThe operator just used today's practice phrase "
@@ -656,8 +752,10 @@ class TalkNavi:
                                       + " を追加")
             # スマホのコントローラー(と、ほかの画面)にも会話を流す
             self.bus.publish({"type": "chat_user", "id": uid, "text": text, "source": source,
-                              "origin": origin, "fixed": fixed, "used": used, "adopted": adopted})
-            yield {"type": "user", "id": uid, "text": text, "fixed": fixed, "used": used, "adopted": adopted}
+                              "origin": origin, "fixed": fixed, "used": used, "adopted": adopted,
+                              "milestones": milestones})
+            yield {"type": "user", "id": uid, "text": text, "fixed": fixed, "used": used, "adopted": adopted,
+                   "milestones": milestones}
 
             aid = self._new_id()
             parts: List[str] = []
@@ -683,8 +781,14 @@ class TalkNavi:
                                      "ts": time.time()})
                 self.growth.turns += 1
                 self.turns_since_sleep += 1
+                done_ts = time.time()
                 if asked:                      # 気にかけていることを聞いた(返事ができてから数える)
-                    self.memory.mark_asked(asked)
+                    self.memory.mark_asked(asked, done_ts)
+                if praise:
+                    self.memory.mark_praised([k for k, _ in praise], done_ts)
+                reviewed = self.memory.note_navi_said(reply, done_ts)   # 教えた表現を使い直せたか
+                if reviewed:
+                    self.journal.record("reviewed", id=aid, expressions=reviewed)
                 self.journal.record("said", id=aid, text=reply)
                 self.save()
             self.bus.publish({"type": "chat_done", "id": aid, "text": reply, "reply_to": uid,
@@ -717,7 +821,12 @@ class TalkNavi:
             "go in navi_traits instead. When an attribute is already known, use the same key. If the "
             "operator says something already known is no longer true or was wrong, or asks the Navi to "
             "forget it, list it in forget. Put upcoming plans and events the operator mentioned in "
-            "followups, with absolute dates.\n"
+            "followups, with absolute dates. Mark painful or private matters (an illness, a death, divorce, "
+            "money or family trouble) as sensitive.\n"
+            "Learning: if 'Mistake patterns to watch' is given, list in correct_uses each pattern that the "
+            "operator's message clearly used correctly. If 'Things the Navi planned to ask about' is given, list "
+            "in followups_done the items whose outcome or latest news the operator has now told. Give the main "
+            "topic in topic. Leave moment empty unless something truly memorable happened.\n"
             "For navi_stimulus, act as a scorer (ABC model observation layer): judge how "
             "the operator's message affects the Navi itself, using the anchors in the "
             "schema. Do not give advice. The Navi's personality: "
@@ -751,10 +860,15 @@ class TalkNavi:
                 before = self.history[max(0, idx - 6):idx] if idx is not None else []
             recent = [f"{'operator' if m['role'] == 'user' else 'navi'}: {m['text']}" for m in before]
             level = self.memory.level
+            watch = self.memory.watch_patterns(self.growth.turns)
+            plans = [f["text"] for f in self.memory.pending_followups()][:6]
         return (
             "Already known (do not repeat unless changed):\n"
             + ("\n".join(known) or "(nothing)")
-            + f"\nCurrent level estimate: {level}\n\n"
+            + f"\nCurrent level estimate: {level}\n"
+            + (f"Mistake patterns to watch (for correct_uses): {'; '.join(watch)}\n" if watch else "")
+            + (f"Things the Navi planned to ask about (for followups_done): {'; '.join(plans)}\n" if plans else "")
+            + "\n"
             + "Earlier context:\n" + ("\n".join(recent) or "(none)")
             + "\n\nThe exchange to analyze"
             + (" (the operator spoke; their words are a speech-recognition transcript)"
@@ -936,7 +1050,8 @@ class TalkNavi:
                     pinned = self.profile.user_name if f.subject == "user" else self.profile.name
                     if not rules.same_item(f.value, pinned):   # 設定した名前は、聞き取った名前で上書きしない
                         continue
-                status, note = mem.learn(f.subject, f.key, f.value, f.single_valued, turn, source, when)
+                status, note = mem.learn(f.subject, f.key, f.value, f.single_valued, turn, source, when,
+                                         sensitive=bool(getattr(f, "sensitive", False)))
                 value = rules.clean_value(f.value)
                 if status in ("new", "changed", "same"):
                     refs.append([f.subject, key, value])
@@ -951,6 +1066,28 @@ class TalkNavi:
             taught = [] if facts_only else list(r.taught_expressions)[:2]
             for c in corrections:
                 mem.add_mistake(c.pattern, c.original, c.corrected, turn)
+            mastery: List[Dict[str, Any]] = []
+            closed: List[str] = []
+            topic = moment = ""
+            if not facts_only and not skipped:
+                # 練習中のミスの形を正しく使えたか(短い発言・日本語の発言・同じ往復で同じミスがあれば数えない)
+                if rules.english_words(user_text) >= 3 and not rules.has_japanese(user_text):
+                    erred = {rules.canonical_pattern(c.pattern) for c in corrections}
+                    watch = {rules.canonical_pattern(p) for p in mem.watch_patterns(turn)}
+                    for p in list(getattr(r, "correct_uses", None) or [])[:3]:
+                        cp = rules.canonical_pattern(p)
+                        if cp in erred or cp not in watch:
+                            continue
+                        res = mem.note_correct(cp, user_text, turn)
+                        if res and not res.get("kept"):
+                            mastery.append(res)
+                            if res["mastered"]:
+                                self.journal.record("mastered", id=uid, pattern=res["pattern"])
+                closed = mem.close_followups_matching(list(getattr(r, "followups_done", None) or [])[:3])
+                if getattr(r, "topic", ""):
+                    topic = mem.note_topic(r.topic, rules.english_words(user_text), r.user_sentiment) or ""
+                if getattr(r, "moment", "") and mem.add_moment(r.moment, when):
+                    moment = rules.clean_value(r.moment, 160)
             cards_added: List[Any] = []
             if corrections or taught:
                 try:
@@ -1012,6 +1149,10 @@ class TalkNavi:
             "forgotten": forgotten,
             "traits": new_traits,
             "followups": followups,
+            "followups_closed": closed,
+            "mastery": mastery,
+            "topic": topic,
+            "moment": moment,
             "heard_fixes": heard_fixes,
             "cards_added": len(cards_added),
             "facts_only": facts_only,
@@ -1039,6 +1180,11 @@ class TalkNavi:
                 undo = 0.5 if prev == -1 else -0.5 if prev == 1 else 0.0
                 for t in msg.get("traits", []):
                     self.memory.grow_trait(t, (0.5 if positive else -0.5) + undo)
+                # 話し方の好み: その返事の特徴(長さ・質問・表現を教えた・自分の話)を数える(押し直しは差し引き)
+                feats = rules.style_features(msg["text"])
+                if prev in (1, -1):
+                    self.memory.rate_style(feats, -float(prev), new=False)
+                self.memory.rate_style(feats, float(msg["rating"]), new=prev is None)
             self.mood.on_feedback(positive)
             # ABC: 👎 は次のフレームの E2(社会)として観測される
             self.zero_window["thumbs"] = (self.zero_window["thumbs"] + [1 if positive else -1])[-3:]
@@ -1095,7 +1241,17 @@ class TalkNavi:
             convo = "\n".join(("you (starting the talk)" if m.get("proactive")
                                else "operator" if m["role"] == "user" else "you") + f": {m['text']}"
                               for m in msgs)
-            ups = self.memory.open_followups(now)
+            ups = self.memory.pending_followups(now)
+            today = self.memory.learned_on(now)
+            bits = []                            # 今日の学び(思い出に書けるように)
+            if today["new_words"]:
+                bits.append(f"used {today['new_words']} new English words"
+                            + (f" (e.g. {', '.join(today['examples'])})" if today["examples"] else ""))
+            if today["mastered"]:
+                bits.append("mastered " + ", ".join(today["mastered"]))
+            if today["adopted"]:
+                bits.append("started using " + ", ".join(f"'{a}'" for a in today["adopted"]))
+            fav = self.memory.favorite_topics(3)
             material = (
                 f"Today is {datetime.now().strftime('%A %Y-%m-%d')}.\n"
                 f"Your current self-description: {self.memory.self_description or '(none yet)'}\n"
@@ -1103,6 +1259,8 @@ class TalkNavi:
                 f"Your growth stage: {self.stage().code}\n"
                 + (f"Things you already plan to ask the operator about: {'; '.join(u['text'] for u in ups)}\n"
                    if ups else "")
+                + (f"The operator's English progress today: {'; '.join(bits)}\n" if bits else "")
+                + (f"Topics the operator enjoys: {', '.join(fav)}\n" if fav else "")
                 + f"\nToday's conversation with your operator:\n{convo or '(only a few words)'}"
             )
             system = (f"You are {self.name}, a Navi that grows through conversations with its "
@@ -1173,17 +1331,19 @@ class TalkNavi:
             return None
         try:
             with self._lock:
-                ups = self.memory.open_followups()[:1]
+                now = time.time()
+                ups = self.memory.open_followups(now)[:1]
                 note = (f"[app note, not said by the operator: the operator has been quiet for "
                         f"about {int(idle_sec // 60)} minutes. Start a conversation in one or "
                         "two sentences: mention something you remember about them or a shared "
                         "memory, or share a thought of your own, and invite them to talk."
-                        + (f" You could ask how this went or is going (they mentioned it "
-                           f"{ago(float(ups[0]['ts']))}): {ups[0]['text']}." if ups else "")
+                        + (f" You could bring this up ({self._followup_how(ups[0], now)}): {ups[0]['text']}."
+                           if ups else "")
                         + (f" Topics they like: {self.profile.topics_like}."
                            if self.profile.topics_like else "")
                         + (f" Never bring up: {self.profile.topics_avoid}."
-                           if self.profile.topics_avoid else "") + "]")
+                           if self.profile.topics_avoid else "")
+                        + " Never bring up anything marked as sensitive.]")
                 system = self.system_blocks()
                 messages = self.api_messages(extra_user=note)
             text = "".join(self.llm.stream_reply(system, messages)).strip()
@@ -1196,7 +1356,8 @@ class TalkNavi:
                 self.history.append(msg)
                 self.proactive_streak += 1
                 if ups:
-                    self.memory.mark_asked([ups[0]["id"]])
+                    self.memory.mark_asked([ups[0]["id"]], time.time())
+                self.memory.note_navi_said(text)
                 self.journal.record("spoke_up", id=aid, text=text, followup=ups[0]["text"] if ups else None)
                 self.save()
             self.bus.publish({"type": "proactive", "id": aid, "text": text})
@@ -1216,6 +1377,10 @@ class TalkNavi:
             now = time.time()
             cur, nxt, ratio = self.growth.progress(mem.size, self.mood.bond)
             mood = {k: (round(v, 3) if isinstance(v, float) else v) for k, v in self.mood.to_dict().items()}
+            focus = mem.practice_focus(turn) if (self.profile.correction != "off" and cur.inline_correction) else None
+            likes, dislikes = mem.style_prefs()
+            topics = sorted(mem.topics.items(), key=lambda kv: -mem.topic_score(kv[1]))[:12]
+            adopted = {rules.norm_text(a["text"]) for a in mem.adopted}
             return {
                 "name": self.name,
                 "stage": {"level": cur.level, "code": cur.code, "name": cur.name,
@@ -1234,22 +1399,38 @@ class TalkNavi:
                 "facts": [{"subject": f.subject, "key": f.key, "value": f.value,
                            "previous": f.previous, "source": f.source, "confirmed": f.confirmed,
                            "first_ts": f.first_ts or f.ts, "ts": f.ts, "temporal": bool(f.expires),
-                           "count": round(f.count, 1),
+                           "count": round(f.count, 1), "sensitive": f.sensitive, "unsure": f.unsure(),
+                           "changed_ts": f.changed_ts,
                            "pinned": self._name_pinned(f.subject, f.key)}
                           for f in mem.top_facts(turn, 120)],
                 "traits": mem.top_traits(12),
                 "self_description": mem.self_description,
                 "self_history": mem.self_history[-3:],
                 "mistakes": [{"pattern": m.pattern, "wrong": m.wrong, "right": m.right,
-                              "count": round(m.count, 1), "examples": m.examples}
+                              "count": round(m.count, 1), "examples": m.examples,
+                              "ok": m.ok, "streak": m.streak, "need": mem.MASTERY_STREAK, "good": m.good,
+                              "focus": focus is m}
                              for m in mem.recurring_mistakes(8, turn)],
+                "focus": focus.pattern if focus else "",
                 "resolved": mem.resolved[-8:],
                 "expressions": mem.expressions[-10:],
                 "taught": mem.taught[-10:],
+                "taught_items": [{"text": t, "adopted": rules.norm_text(t) in adopted,
+                                  "due": float(mem.review.get(rules.norm_text(t), {}).get("due", 0)),
+                                  "seen": int(mem.review.get(rules.norm_text(t), {}).get("seen", 0))}
+                                 for t in mem.taught[-10:]],
                 "adopted": mem.adopted[-10:],
                 "learner": dict(mem.learner),
+                "english": mem.english_stats(now),
+                "topics": [{"text": k, "n": round(float(d["n"]), 1), "w": round(float(d["w"]), 1),
+                            "s": round(float(d["s"]), 2)} for k, d in topics],
+                "favorite_topics": mem.favorite_topics(4),
+                "dull_topics": mem.dull_topics(3),
+                "style": {"likes": likes, "dislikes": dislikes, "n": mem.style_n,
+                          "scores": {k: round(v, 1) for k, v in mem.style.items()}},
+                "moments": mem.moments[-10:],
                 "episodes": mem.episodes[-5:],
-                "followups": mem.open_followups(now),
+                "followups": mem.pending_followups(now),
                 "last_sleep": self.last_sleep,
                 "sleep_error": self.sleep_error,
                 "unreflected": len(self.unreflected),
@@ -1315,6 +1496,30 @@ class TalkNavi:
             if not self.memory.close_followup(fid):
                 raise KeyError(fid)
             st = self._memory_edited("close_followup", id=fid)
+        return self._publish_status(st)
+
+    def forget_topic(self, topic: str) -> Dict[str, Any]:
+        """話題の好みの記録を消す。"""
+        with self._lock:
+            if not self.memory.forget_topic(topic):
+                raise KeyError(topic)
+            st = self._memory_edited("forget_topic", topic=topic)
+        return self._publish_status(st)
+
+    def forget_moment(self, mid: str) -> Dict[str, Any]:
+        """ふたりの名場面を忘れる。"""
+        with self._lock:
+            if not self.memory.forget_moment(mid):
+                raise KeyError(mid)
+            st = self._memory_edited("forget_moment", id=mid)
+        return self._publish_status(st)
+
+    def forget_review(self, expr: str) -> Dict[str, Any]:
+        """教わった表現を使い直すのをやめる。"""
+        with self._lock:
+            if not self.memory.forget_review(expr):
+                raise KeyError(expr)
+            st = self._memory_edited("forget_review", text=expr)
         return self._publish_status(st)
 
     def hint_words(self) -> List[str]:

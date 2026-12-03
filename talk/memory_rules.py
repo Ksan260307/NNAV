@@ -7,6 +7,7 @@ memory.py(覚える・忘れる)と navi.py(振り返り)から使う。決ま�
 from __future__ import annotations
 
 import re
+from datetime import date, datetime, timedelta
 from typing import Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 # ---------------------------------------------------------------------------
@@ -151,6 +152,18 @@ def tokens(text: str) -> Set[str]:
     return {stem(w) for w in words(text) if w not in STOPWORDS}
 
 
+# 思い出・名場面を探すときに無視する語(「what did we talk about」のような、どの思い出にも当たる語。語幹で)
+QUERY_COMMON: FrozenSet[str] = frozenset(
+    "we i you he she they me us what when where who why how which did do doe done talk chat about remember tell "
+    "told said say today yesterday week month time day last other thing lot good nice yes no not can could would "
+    "will have has had get got go went know think operator navi".split())
+
+
+def query_tokens(text: str) -> Set[str]:
+    """思い出・名場面を探すための語(よくある語と、どの思い出にも当たる語を除く)。"""
+    return tokens(text) - QUERY_COMMON
+
+
 def norm_text(text: str) -> str:
     """大文字・句読点・冠詞の違いを無視した形。"""
     ws = words(text)
@@ -286,3 +299,226 @@ def has_japanese(text: str) -> bool:
 
 def english_words(text: str) -> int:
     return len(re.findall(r"[A-Za-z][A-Za-z']*", str(text or "")))
+
+
+_Q_START = re.compile(r"^(?:what|where|when|who|whom|whose|why|how|which|do|does|did|are|is|am|was|were|can|could|"
+                      r"would|will|have|has|had|should|shall|may|might)\b", re.I)
+
+
+def is_question(text: str) -> bool:
+    """質問しているか(声の文字起こしには ? がないことが多いので、文の始まりの語も見る)。"""
+    t = " ".join(str(text or "").split())
+    if "?" in t:
+        return True
+    return any(_Q_START.match(s) for s in re.split(r"(?<=[.!])\s+", t) if s)
+
+
+# ---------------------------------------------------------------------------
+# 語彙(あなたが使った英単語を数える)
+# ---------------------------------------------------------------------------
+def vocab_pairs(text: str, exclude: Sequence[str] = ()) -> List[Tuple[str, str]]:
+    """数えるための英単語の (語幹, 書いたままの形)。同じ語幹は 1 回。名前と 1 文字の語(a・I 以外)は数えない。
+    it's・I'm は it・i に、don't・can't はそのまま 1 語に数える。"""
+    skip = {stem(w) for name in exclude for w in words(name)}
+    out: List[Tuple[str, str]] = []
+    seen: Set[str] = set()
+    low = str(text or "").lower().replace("’", "'")
+    for w in re.findall(r"[a-z]+(?:'[a-z]+)*", low):
+        if "'" in w and not w.endswith("n't"):
+            w = w.split("'", 1)[0]
+        if len(w) < 2 and w not in ("a", "i"):
+            continue
+        s = stem(w)
+        if s in skip or s in seen:
+            continue
+        seen.add(s)
+        out.append((s, w))
+    return out
+
+
+def vocab_words(text: str, exclude: Sequence[str] = ()) -> List[str]:
+    """数えるための英単語(小文字・語幹。同じ語は 1 回)。"""
+    return [s for s, _ in vocab_pairs(text, exclude)]
+
+
+VOCAB_MILESTONES: Tuple[int, ...] = (100, 250, 500, 750, 1000, 1500, 2000, 3000, 4000, 5000)
+STREAK_MILESTONES: Tuple[int, ...] = (3, 7, 14, 30, 50, 100, 200, 365)
+
+
+def milestone(before: int, after: int, steps: Sequence[int]) -> int:
+    """before → after で越えた節目(いちばん大きいもの。越えていなければ 0)。"""
+    hit = [m for m in steps if before < m <= after]
+    return hit[-1] if hit else 0
+
+
+# ---------------------------------------------------------------------------
+# 練習の機会(ミスの種類ごとに、その形を自然に使える質問のしかた)
+# ---------------------------------------------------------------------------
+PRACTICE_HINTS: Dict[str, str] = {
+    "third-person -s": "ask about the habits or tastes of someone in their life (a family member, a friend, a coworker)",
+    "subject-verb agreement": "ask them to describe people or groups they know",
+    "articles (a/an/the)": "ask them to describe a thing or a place in some detail",
+    "plural / countable nouns": "ask how many of something they have or do (pets, books, friends, cups of coffee)",
+    "present perfect": "ask 'Have you ever ...?' questions about their experiences",
+    "past tense": "ask what they did yesterday, last weekend or on a past trip",
+    "future (will / going to)": "ask about their plans for tonight, the weekend or next year",
+    "prepositions": "ask where and when they do things, or where things are",
+    "word order": "ask open questions that need a full-sentence answer",
+    "pronouns": "ask them to talk about other people in their life",
+    "be verbs (am/is/are)": "ask them to describe people, places and how they feel",
+    "questions / do-support": "invite them to ask you a question (for example, 'Ask me anything about my day!')",
+    "gerund / infinitive": "ask what they enjoy doing, want to do or plan to do",
+    "comparatives": "ask them to compare two things (two cities, two foods, two seasons)",
+    "word choice": "talk about topics they know well, so they can try more precise words",
+    "saying it in English": "when they use Japanese, ask them to try saying a short part of it in English",
+}
+
+
+def practice_hint(pattern: str) -> str:
+    """そのミスの形を使う機会の作り方(決まりにない種類・つづりは "")。"""
+    return PRACTICE_HINTS.get(canonical_pattern(pattern), "")
+
+
+# ---------------------------------------------------------------------------
+# 返事の特徴(👍 / 👎 から、あなたの好きな話し方を学ぶ)
+# ---------------------------------------------------------------------------
+TEACHING_RX = re.compile(r"[\"“”]|\b(?:phrase|expression|idiom|saying)s?\b", re.I)
+_SELF_RX = re.compile(r"\bI (?:really |just |kind of )?(?:love|like|think|feel|enjoy|prefer|hate|wish|believe|guess|"
+                      r"remember|find)\b|\bmy favou?rite\b", re.I)
+STYLE_KEYS: Tuple[str, ...] = ("long", "short", "question", "teach", "self")
+
+
+def style_features(reply: str) -> List[str]:
+    """返事の特徴: long(4 文以上か 55 語以上)/ short(2 文以下で 25 語以下)/ question(質問で終わる)/
+    teach(表現を教えている)/ self(ナビ自身の好みや考えを話している)。"""
+    text = " ".join(str(reply or "").split())
+    if not text:
+        return []
+    sents = [s for s in re.split(r"(?<=[.!?])\s+", text) if s.strip()]
+    n = english_words(text)
+    out: List[str] = []
+    if len(sents) >= 4 or n >= 55:
+        out.append("long")
+    elif len(sents) <= 2 and n <= 25:
+        out.append("short")
+    if text.endswith("?"):
+        out.append("question")
+    if TEACHING_RX.search(text):
+        out.append("teach")
+    if _SELF_RX.search(text):
+        out.append("self")
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 日付(予定がいつか・「昨日」「先週」がいつか)
+# ---------------------------------------------------------------------------
+_MONTHS: Dict[str, int] = {m: i + 1 for i, m in enumerate(
+    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"))}
+# 月の名前(省略形も)。「decided」などの語を月と取り違えない
+_MONTH_RX = (r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|"
+             r"sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?")
+_WEEKDAYS: Tuple[str, ...] = ("mon", "tues", "wednes", "thurs", "fri", "satur", "sun")
+
+
+def end_of_day(d: date) -> float:
+    return datetime(d.year, d.month, d.day, 23, 59, 59).timestamp()
+
+
+def _make_date(y: int, m: int, d: int) -> Optional[date]:
+    try:
+        return date(y, m, d)
+    except ValueError:
+        return None
+
+
+def parse_due(text: str, base_ts: float) -> float:
+    """予定の文から日付を読み取り、その日の終わりの時刻を返す(読み取れなければ 0)。
+    2026-12-05・Dec 5・5 December・12/5・today・tonight・tomorrow・yesterday・on Friday・
+    this weekend・next week・next month(base_ts = その予定を聞いた時刻)。"""
+    s = " ".join(str(text or "").lower().split())
+    base = datetime.fromtimestamp(base_ts).date()
+
+    def near_year(m: int, d: int) -> Optional[date]:     # 年のない日付: 2 か月以上前なら来年のこと
+        cand = _make_date(base.year, m, d)
+        if cand and (base - cand).days > 60:
+            cand = _make_date(base.year + 1, m, d)
+        return cand
+
+    found: Optional[date] = None
+    m = re.search(r"\b(20\d\d)[-/.](\d{1,2})[-/.](\d{1,2})\b", s)
+    if m:
+        found = _make_date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    if found is None:
+        m = re.search(r"\b" + _MONTH_RX + r" (\d{1,2})(?:st|nd|rd|th)?\b", s)
+        if m:
+            found = near_year(_MONTHS[m.group(1)[:3]], int(m.group(2)))
+    if found is None:
+        m = re.search(r"\b(\d{1,2})(?:st|nd|rd|th)? (?:of )?" + _MONTH_RX, s)
+        if m:
+            found = near_year(_MONTHS[m.group(2)[:3]], int(m.group(1)))
+    if found is None:
+        m = re.search(r"(?<![\d/])(\d{1,2})/(\d{1,2})(?![\d/])", s)
+        if m and 1 <= int(m.group(1)) <= 12:
+            found = near_year(int(m.group(1)), int(m.group(2)))
+    if found is None:
+        if re.search(r"\bday after tomorrow\b", s):
+            found = base + timedelta(days=2)
+        elif re.search(r"\btomorrow\b", s):
+            found = base + timedelta(days=1)
+        elif re.search(r"\byesterday\b", s):
+            found = base - timedelta(days=1)
+        elif re.search(r"\b(?:today|tonight|this (?:morning|afternoon|evening))\b", s):
+            found = base
+    if found is None:
+        m = re.search(r"\b(mon|tues|wednes|thurs|fri|satur|sun)day\b", s)
+        if m:
+            delta = (_WEEKDAYS.index(m.group(1)) - base.weekday()) % 7
+            found = base + timedelta(days=delta or 7)
+    if found is None:
+        if re.search(r"\bweekend\b", s):
+            found = base + timedelta(days=(6 - base.weekday()) % 7)       # 次の日曜まで
+        elif re.search(r"\bnext week\b", s):
+            found = base + timedelta(days=7)
+        elif re.search(r"\bnext month\b", s):
+            found = base + timedelta(days=30)
+    return end_of_day(found) if found else 0.0
+
+
+_NUMBERS: Dict[str, int] = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
+
+
+def time_window(text: str, now: float) -> Optional[Tuple[float, float]]:
+    """「昨日」「先週」「この前」など、いつのことかを言っていれば、その期間 (始め, 終わり) を返す。"""
+    s = " ".join(str(text or "").lower().split())
+    today = datetime.fromtimestamp(now).date()
+
+    def days(a: int, b: int) -> Tuple[float, float]:     # a 日前の朝 〜 b 日前の夜
+        start = today - timedelta(days=a)
+        return datetime(start.year, start.month, start.day).timestamp(), end_of_day(today - timedelta(days=b))
+
+    if re.search(r"day before yesterday|おととい|一昨日", s):
+        return days(2, 2)
+    if re.search(r"\byesterday\b|昨日|きのう", s):
+        return days(1, 1)
+    m = re.search(r"\b(\d{1,2}|two|three|four|five|six) days ago\b", s)
+    if m:
+        n = _NUMBERS.get(m.group(1)) or int(m.group(1))
+        return days(n, n)
+    if re.search(r"\blast week\b|先週", s):
+        return days(10, 2)
+    if re.search(r"\blast month\b|先月", s):
+        return days(45, 20)
+    if re.search(r"\b(?:last time|the other day)\b|この前|このあいだ|この間|前回", s):
+        return days(30, 1)
+    return None
+
+
+def until(ts: float, now: float) -> str:
+    """これからの日の言い方: 「today」「tomorrow」「in 3 days (Friday)」。"""
+    days = (datetime.fromtimestamp(ts).date() - datetime.fromtimestamp(now).date()).days
+    if days <= 0:
+        return "today"
+    if days == 1:
+        return "tomorrow"
+    return f"in {days} days ({datetime.fromtimestamp(ts).strftime('%A')})"
