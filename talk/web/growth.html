@@ -64,17 +64,34 @@
     <section class="card">
       <h2>ナビの自己像</h2>
       <p id="selfDesc">まだ何者でもない。</p>
+      <details class="self-history" id="selfHistoryBox" hidden><summary>前の自己像</summary><ul class="episodes" id="selfHistory"></ul></details>
+      <h3>個性・好み <span class="muted small">会話に出なくなった個性は、眠るたびに少しずつ薄れます。× で消せます。</span></h3>
       <ul class="chips" id="traits"></ul>
     </section>
 
     <section class="card two-col">
       <div>
         <h2>ナビが覚えていること</h2>
+        <p class="muted small">違っていたら値を押して直し、覚えていてほしくなければ × で忘れさせます。あなたが直した値は、声の聞き間違いでは上書きされません。</p>
+        <h3>あなたについて</h3>
         <ul class="facts" id="facts"></ul>
+        <h3>ナビについて</h3>
+        <ul class="facts" id="naviFacts"></ul>
+        <form class="fact-add" id="factAdd">
+          <select id="factSubject" aria-label="だれのこと"><option value="user">あなた</option><option value="navi">ナビ</option></select>
+          <input id="factKey" list="factKeys" placeholder="項目(例: job)" maxlength="40" required aria-label="項目">
+          <input id="factValue" placeholder="内容(英語で。例: nurse)" maxlength="80" required aria-label="内容">
+          <button type="submit" class="icon-btn">覚えさせる</button>
+          <datalist id="factKeys"></datalist>
+        </form>
       </div>
       <div>
+        <h2>ナビが気にかけていること</h2>
+        <p class="muted small">あなたが話した予定やできごと。次に話すときに「どうだった?」と聞きます(2 回まで・10 日で忘れます)。</p>
+        <ul class="facts" id="followups"></ul>
         <h2>思い出</h2>
         <ul class="episodes" id="episodes"></ul>
+        <p class="muted small" id="sleepInfo"></p>
         <button class="wide-btn" id="sleepBtn" type="button">いま眠らせる(記憶を整理)</button>
       </div>
     </section>
@@ -83,10 +100,15 @@
       <div>
         <h2>あなたのよくあるミス</h2>
         <ul class="mistakes" id="mistakes"></ul>
+        <h3>直ってきたミス</h3>
+        <ul class="mistakes" id="resolved"></ul>
+        <p class="muted small" id="learnerStats"></p>
       </div>
       <div>
         <h2>教わった表現</h2>
         <ul class="chips" id="taught"></ul>
+        <h2>使えるようになった表現</h2>
+        <ul class="chips" id="adopted"></ul>
         <h2>上手に使えた表現</h2>
         <ul class="chips" id="expressions"></ul>
       </div>

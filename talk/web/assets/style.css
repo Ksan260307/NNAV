@@ -233,6 +233,31 @@ a { color: var(--accent); }
 .facts li, .mistakes li, .episodes li { padding: 5px 0; border-bottom: 1px dashed var(--line); }
 .facts .k, .facts .prev { color: var(--muted); }
 .facts .prev { font-size: 11px; }
+/* 成長画面: 覚えたことを直す・忘れる */
+.fact-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.fact-row > .k { min-width: 6.5em; }
+.fvals { display: inline-flex; flex-wrap: wrap; gap: 4px 6px; }
+.fv { display: inline-flex; align-items: center; gap: 2px; padding: 1px 2px 1px 8px; border-radius: 999px;
+  background: var(--surface-2); border: 1px solid var(--line); }
+.fv.temporal { border-style: dashed; }
+.fv-edit { border: none; background: none; color: var(--text); font: inherit; padding: 0; cursor: pointer; text-align: left; }
+.fv-edit:hover, .fv-edit:focus-visible { text-decoration: underline; }
+.fv-x, .chip-x { border: none; background: none; color: var(--muted); font-size: 13px; line-height: 1; padding: 2px 5px;
+  border-radius: 999px; cursor: pointer; }
+.fv-x:hover, .chip-x:hover, .fv-x:focus-visible, .chip-x:focus-visible { color: var(--warn); background: var(--surface); }
+.chips li:has(.chip-x) { padding-right: 3px; }
+.mark { font-size: 11px; margin: 0 3px 0 1px; cursor: help; }
+.content form.fact-add { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
+.two-col > div > ul + h2, .two-col > div > p + h2 { margin-top: 18px; }
+.fact-add input, .fact-add select { padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-2);
+  color: var(--text); font: inherit; font-size: 13px; min-width: 0; }
+.fact-add input { flex: 1 1 120px; }
+.ep-date { display: inline-block; font-size: 11px; color: var(--muted); margin-right: 6px; }
+.ep-topics { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: 6px; }
+.ep-topics .tag { font-size: 11px; color: var(--muted); padding: 0 6px; border-radius: 999px; border: 1px solid var(--line); }
+.mistakes .ex { font-size: 12px; margin: 2px 0 0 10px; }
+.self-history { font-size: 13px; margin: 4px 0 8px; }
+.self-history summary { cursor: pointer; color: var(--muted); }
 .empty { color: var(--muted); font-size: 12px; }
 .wide-btn { width: 100%; margin-top: 12px; padding: 9px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text); }
 

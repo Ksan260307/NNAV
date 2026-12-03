@@ -21,7 +21,8 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from . import grammar
 from . import learn_content as lc
-from .llm import CoachFix, CoachResult, Correction, DebriefResult, FactItem, NaviStimulus, Reflection, SleepResult
+from .llm import (CoachFix, CoachResult, Correction, DebriefResult, FactItem, FactRef, NaviStimulus, Reflection,
+                  SleepResult)
 
 # 話題: (名前, [(質問, やさしい言い方)])
 TOPICS: List[Tuple[str, List[Tuple[str, str]]]] = [
@@ -348,7 +349,34 @@ class LocalLLM:
                             evidence=[user[:40]] if user else [])
         return Reflection(facts=facts, corrections=corrections, good_expressions=[], taught_expressions=taught,
                           navi_traits=[], estimated_level="unknown", user_sentiment=sentiment,
-                          new_topic=bool(facts), misheard=[], navi_stimulus=stim)
+                          new_topic=bool(facts), misheard=[], navi_stimulus=stim,
+                          forget=self._forget(grammar.fix(user)), followups=self._followups(user))
+
+    @staticmethod
+    def _forget(text: str) -> List[FactRef]:
+        """「もう〜ではない」: I don't like / have X anymore、I quit my job。"""
+        out: List[FactRef] = []
+        for m in re.finditer(r"\bI (?:don't|do not|no longer) (like|love|have|own)s? (?:an? |my )?"
+                             r"([a-z][\w' -]{1,30}?)(?: anymore| any more)?[.!?,]?(?:$| )", text, re.I):
+            if "no longer" not in m.group(0).lower() and not re.search(r"any ?more", m.group(0), re.I):
+                continue
+            key = "likes" if m.group(1).lower() in ("like", "love") else ""
+            out.append(FactRef(subject="user", key=key, value=m.group(2).strip()))
+        m = re.search(r"\bI (?:quit|left) my (job|school)\b", text, re.I)
+        if m:
+            out.append(FactRef(subject="user", key=m.group(1).lower(), value=""))
+        return out[:4]
+
+    @staticmethod
+    def _followups(text: str) -> List[str]:
+        """予定(tomorrow / next week / on Friday …)を言った文を、気にかけることにする。"""
+        out = []
+        for sent in re.split(r"(?<=[.!?])\s+", text.strip()):
+            if (re.search(r"\b(tomorrow|tonight|next (?:week|month|weekend)|this (?:weekend|week)|"
+                          r"on (?:mon|tues|wednes|thurs|fri|satur|sun)day)\b", sent, re.I)
+                    and re.search(r"\b(I|I'm|I am|I will|I'll|I have|we|we're|my)\b", sent)):
+                out.append(sent.strip()[:100])
+        return out[:2]
 
     @staticmethod
     def _facts(text: str) -> List[FactItem]:
@@ -436,7 +464,7 @@ class LocalLLM:
         desc = m.group(1).strip() if m and "none yet" not in m.group(1) else \
             "I'm a friendly Navi who practices English with my operator every day."
         return SleepResult(episode_summary=f"We chatted for {len(lines)} turns today, mostly about {about}.",
-                           self_description=desc, traits=[])
+                           self_description=desc, traits=[], topics=topics[:4], followups=[])
 
     def translate(self, text: str) -> str:
         ja = lc.phrase_ja(text)
