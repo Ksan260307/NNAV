@@ -2674,8 +2674,9 @@ def test_navi_learning(tmp: str) -> None:
     check("教わった表現を使えたら気づいて喜ぶ", evs[0]["adopted"] == ["break the ice"]
           and "an expression you taught them" in sp and "break the ice" in [a["text"] for a in navi.memory.adopted])
     check("久しぶりの会話では、それを伝える", "It has been about 3 days" in sp)
-    check("話し始めに、気にかけていることを聞く(聞いたら数える)", "exam tomorrow" in sp
-          and navi.memory.followups[-1]["asked"] == 1)
+    check("話し始めに、気にかけていることを聞く(予定の前なら応援した印を付ける)",
+          "exam tomorrow (coming up tomorrow: you could wish them luck" in sp
+          and navi.memory.followups[-1]["wished"] and navi.memory.followups[-1]["asked"] == 0, sp[-400:])
     list(navi.chat("Do you remember?"))
     check("気にかけていることを聞くのは話し始めだけ", "Things you could ask about" not in fake.last_system[-1]["text"])
     navi.wait_reflections(5)
@@ -2821,6 +2822,394 @@ def test_navi_learning(tmp: str) -> None:
     check("古い返事(新しい一覧なし)も読める", SleepResult(episode_summary="x", self_description="y", traits=[]).followups == [])
 
 
+def test_navi_learning2(tmp: str) -> None:
+    """ナビの学習ロジック 第 2 弾(docs/navi_learning.md の 101〜150)。"""
+    print("[navi learning 2]")
+    from datetime import date, datetime, timedelta
+
+    from talk import memory_rules as rules
+    from talk.llm import FactItem
+    from talk.local_llm import LocalLLM
+    from talk.memory import DAY, REVIEW_DAYS
+
+    # --- 決まり: 日付・いつのこと・返事の特徴・語彙・質問・練習の機会・節目 ---
+    base = datetime(2026, 12, 3, 10, 0).timestamp()           # 木曜日
+    eod = lambda y, m, d: rules.end_of_day(date(y, m, d))     # noqa: E731
+    cases = {"interview on Friday 2026-12-05": eod(2026, 12, 5), "trip on Dec 20": eod(2026, 12, 20),
+             "party on 5 January": eod(2027, 1, 5), "dentist 12/10": eod(2026, 12, 10),
+             "exam tomorrow": eod(2026, 12, 4), "concert yesterday": eod(2026, 12, 2), "dinner tonight": eod(2026, 12, 3),
+             "meeting on Monday": eod(2026, 12, 7), "class on Thursday": eod(2026, 12, 10),
+             "hiking this weekend": eod(2026, 12, 6), "test next week": eod(2026, 12, 10), "someday": 0.0}
+    bad = {k: v for k, v in cases.items() if rules.parse_due(k, base) != v}
+    check("予定の文から日付を読む(日付・月名・12/5・明日・曜日・週末・来週)", not bad, str(bad))
+    w = rules.time_window("What did we talk about yesterday?", base)
+    check("「昨日」「先週」がいつか", w is not None and w[0] < base - DAY < w[1] < base
+          and rules.time_window("last week", base)[1] < base - DAY and rules.time_window("hello", base) is None)
+    check("これからの日の言い方", rules.until(base + DAY, base) == "tomorrow" and rules.until(base, base) == "today"
+          and rules.until(base + 3 * DAY, base).startswith("in 3 days"))
+    check("返事の特徴(長い・短い・質問・教える・自分の話)",
+          "long" in rules.style_features("One. Two. Three. Four.")
+          and set(rules.style_features("Nice! What about you?")) == {"short", "question"}
+          and "teach" in rules.style_features('Try saying "break the ice".')
+          and "self" in rules.style_features("I love rainy days."))
+    vw = rules.vocab_words("I'm Kyohei and I like dogs. Dogs don't bark?", ["Kyohei"])
+    check("語彙: 名前を除き、同じ語は 1 回(dogs = dog、don't は 1 語)", "kyohei" not in vw and vw.count("dog") == 1
+          and "don't" in vw and "i" in vw, str(vw))
+    check("質問か(? がなくても文の始まりで)", rules.is_question("do you like it") and not rules.is_question("I like it."))
+    check("練習の機会の作り方(つづりは対象外)", "habits" in rules.practice_hint("3rd person s")
+          and rules.practice_hint("spelling") == "")
+    check("節目", rules.milestone(99, 101, rules.VOCAB_MILESTONES) == 100 and rules.milestone(101, 120, rules.VOCAB_MILESTONES) == 0)
+
+    # --- ミスの克服(正しく使えた証拠) ---
+    m = Memory()
+    m.add_mistake("third-person -s", "he go", "he goes", 1)
+    m.add_mistake("3rd person s", "she like", "she likes", 2)
+    check("振り返りで見てもらうミスの種類", m.watch_patterns() == ["third-person -s"])
+    r1 = m.note_correct("3rd person s", "He goes to school.", 3)
+    mk = m.mistakes["third-person_-s"]
+    check("正しく使えた回数を数え、順位を下げる", r1 == {"pattern": "third-person -s", "streak": 1, "need": 3, "mastered": False}
+          and mk.ok == 1 and mk.good == "He goes to school." and abs(mk.count - 1.7) < 1e-9)
+    m.add_mistake("third-person -s", "it go", "it goes", 4)
+    check("ミスが出たら連続は数え直し", m.mistakes["third-person_-s"].streak == 0)
+    res = [m.note_correct("third-person -s", f"She likes tea {i}.", 5 + i) for i in range(3)]
+    check("続けて 3 回正しく使えたら克服", [x["streak"] for x in res] == [1, 2, 3] and res[-1]["mastered"]
+          and "third-person_-s" not in m.mistakes and m.resolved[-1]["how"] == "mastered"
+          and m.resolved[-1]["ok"] == 4 and m.resolved[-1]["good"] == "She likes tea 2.")
+    check("克服したミスをまた正しく使えたら数える", m.note_correct("third-person -s", "He plays.", 9) == {
+        "pattern": "third-person -s", "kept": True} and m.resolved[-1]["ok"] == 5)
+    check("最近直ったミスも見てもらう", "third-person -s" in m.watch_patterns())
+    today = m.daily[time.strftime("%Y-%m-%d")]
+    check("1 日ごとの記録にミスと正しく使えた数", today["errors"] == 3 and today["ok"] == 4, str(today))
+    m.add_mistake("prepositions", "in Monday", "on Monday", 10)
+    for t in (50, 90, 130, 170, 210):
+        m.decay_mistakes(t)
+    check("しばらく出ないミスは「しばらく出ていない」として直ったことに", m.resolved[-1]["pattern"] == "prepositions"
+          and m.resolved[-1]["how"] == "faded")
+    check("直ったミスがまた出たら戻す(克服も)", m.add_mistake("third person", "he go", "he goes", 300) == "back")
+
+    # --- 練習の的 ---
+    f = Memory()
+    f.add_mistake("past tense", "I go", "I went", 1)
+    check("1 回だけのミスは練習の的にしない", f.practice_focus() is None)
+    f.add_mistake("past tense", "I eat", "I ate", 2)
+    check("2 回出たミスを練習の的に", f.practice_focus().pattern == "past tense" and f.focus == "past_tense")
+    for i in range(3):
+        f.add_mistake("articles", "a apple", "an apple", 3 + i)
+    check("克服するまで同じ的を続ける", f.practice_focus().pattern == "past tense")
+    f.forget_mistake("past tense")
+    check("的が一覧から外れたら次の的へ", f.practice_focus().pattern == "articles (a/an/the)")
+    sp = Memory()
+    for i in range(4):
+        sp.add_mistake("spelling", "freind", "friend", i)
+    check("練習の機会を作れない種類(つづり)は的にしない", sp.practice_focus() is None)
+
+    # --- 教えた表現を間隔をあけて使い直す ---
+    rv = Memory()
+    t0 = time.time()
+    rv.add_taught("break the ice", now=t0)
+    check("教えた表現に復習の予定(1 日後)", rv.due_reviews(t0) == [] and rv.due_reviews(t0 + DAY + 1)[0]["text"] == "break the ice")
+    check("時期の前に使っても進めない", rv.note_navi_said("Let's break the ice!", t0 + 60) == []
+          and rv.review["break the ice"]["step"] == 0)
+    when = t0 + DAY + 1
+    check("時期に使ったら次の予定を延ばす(3 日後)", rv.note_navi_said("Let's break the ice!", when) == ["break the ice"]
+          and rv.review["break the ice"]["step"] == 1 and abs(rv.review["break the ice"]["due"] - (when + REVIEW_DAYS[1] * DAY)) < 1)
+    for _ in range(len(REVIEW_DAYS) - 1):
+        when = rv.review["break the ice"]["due"] + 1
+        rv.note_navi_said("break the ice", when)
+    check("5 回使い直したら卒業", "break the ice" not in rv.review and "break the ice" in rv.taught)
+    rv.add_taught("call it a day")
+    rv.check_adopted("Let's call it a day.", 3)
+    check("あなたが使えたらすぐ卒業", "call it a day" not in rv.review)
+    rv.add_taught("piece of cake")
+    check("復習をやめる(一覧からも外す)", rv.forget_review("Piece of cake") and "piece of cake" not in rv.review
+          and "piece of cake" not in rv.taught and not rv.forget_review("piece of cake"))
+
+    # --- 語彙・1 日の記録・連続日数・質問・発話の伸び ---
+    v = Memory()
+    new = v.note_message("I like dogs and cats.", exclude=["Kei"])
+    check("初めて使った英単語を数える", set(new) == {"i", "like", "dog", "and", "cat"} and len(v.vocab) == 5)
+    check("同じ語は数え直さない", v.note_message("I like dogs, Kei!", exclude=["Kei"]) == [] and len(v.vocab) == 5)
+    v.note_message("Do you like dogs?")
+    st = v.english_stats()
+    check("1 日ごとの記録・語彙・質問の割合", st["days"][-1]["msgs"] == 3 and st["days"][-1]["new"] == 7
+          and st["vocab"] == 7 and st["vocab_today"] == 7 and 0 < st["q"] < 1 and len(st["days"]) == 14, str(st)[:300])
+    big = Memory()
+    big.vocab = {f"w{i}": 1 for i in range(151)}
+    big.note_message("We danced happily.")
+    check("最近はじめて使った語は、書いたままの形で見せる(語幹ではなく)",
+          big.english_stats()["recent_words"][:2] == ["happily", "danced"], str(big.vocab_recent))
+    for i in (1, 2):
+        v.daily[(datetime.now() - timedelta(days=i)).strftime("%Y-%m-%d")] = {"msgs": 1, "words": 3, "new": 0, "errors": 0, "ok": 0}
+    check("続けて話した日数", v.streak() == 3)
+    v.daily.pop(time.strftime("%Y-%m-%d"))
+    check("今日まだ話していなければ昨日まで", v.streak() == 2)
+    lw = Memory()
+    for i in range(14):
+        d = (datetime.now() - timedelta(days=i)).strftime("%Y-%m-%d")
+        lw.daily[d] = {"msgs": 2, "words": 16 if i < 7 else 8, "new": 0, "errors": 0, "ok": 0}
+    check("発話の伸び(先週 → 今週)", lw.week_words(time.time(), 7) == 4.0 and lw.week_words(time.time(), 0) == 8.0
+          and any(k.startswith("longer:") for k, _ in lw.progress_notes()))
+
+    # --- 話題の好み・話し方の好み ---
+    tp = Memory()
+    tp.learner["words"] = 8.0
+    tp.note_topic("Soccer", 15, 0.6)
+    tp.note_topic("soccer games", 14, 0.5)
+    tp.note_topic("work", 2, -0.4)
+    tp.note_topic("work", 3, -0.5)
+    check("似た話題はまとめて数える", list(tp.topics)[0] == "soccer" and tp.topics["soccer"]["n"] == 2)
+    check("よく乗ってくる話題・短い返事が続いた話題", tp.favorite_topics() == ["soccer"] and tp.dull_topics() == ["work"])
+    tp.consolidate(1)
+    check("眠るたびに話題の記録が薄れる", tp.topics["soccer"]["n"] < 2)
+    check("話題の記録を消す", tp.forget_topic("Soccer") and "soccer" not in tp.topics)
+    sy = Memory()
+    sy.rate_style(["long", "teach"], -1.0)
+    sy.rate_style(["long"], -1.0)
+    check("話し方の好みは 👍/👎 が 3 回たまってから", sy.style_prefs() == ([], []))
+    sy.rate_style(["short", "teach"], 1.0)
+    sy.rate_style(["teach"], 1.0, new=False)
+    sy.rate_style(["teach"], 1.0, new=False)
+    check("はっきりした好みだけ(差 2 以上)", sy.style_prefs() == (["teach"], ["long"]), str((sy.style, sy.style_n)))
+
+    # --- 名場面・予定の日付・思い出をいつのことかで探す ---
+    mo = Memory()
+    mid = mo.add_moment("We joked that my favorite food is electricity.")
+    check("名場面を覚える(同じもの・短すぎるものは覚えない)", mid and mo.add_moment("We joked that my favourite food is electricity!") is None
+          and mo.add_moment("lol") is None)
+    check("いまの話題に関係する名場面", mo.moments_for_prompt("I love electricity")[0]["id"] == mid)
+    check("名場面を忘れる", mo.forget_moment(mid) and not mo.moments)
+    fu = Memory()
+    now = time.time()
+    fid = fu.add_followup("exam tomorrow", now=now)
+    due = fu.followups[0]["due"]
+    check("予定に日付を付ける", due == rules.end_of_day(datetime.fromtimestamp(now).date() + timedelta(days=1)))
+    check("予定の前は応援する(1 回)", [x["id"] for x in fu.open_followups(now)] == [fid]
+          and fu.followup_phase(fu.followups[0], now) == "before")
+    fu.mark_asked([fid], now)
+    check("応援したら、予定の日までは聞かない", fu.open_followups(now) == [] and fu.followups[0]["wished"]
+          and fu.followups[0]["asked"] == 0)
+    after = due + 3600
+    check("予定が過ぎたら「どうだった?」", [x["id"] for x in fu.open_followups(after)] == [fid])
+    fu.mark_asked([fid], after)
+    fu.mark_asked([fid], after)
+    check("過ぎた予定は 2 回まで", fu.open_followups(after) == [] and fu.followups[0]["asked"] == 2)
+    check("予定が過ぎて 3 日たったら忘れる", fu.pending_followups(due + 4 * DAY) == [])
+    fu.add_followup("trip next month", now=now)
+    check("先の予定はまだ聞かないが、覚えてはいる", all(x["text"] != "trip next month" for x in fu.open_followups(now))
+          and any(x["text"] == "trip next month" and x["phase"] == "before" for x in fu.pending_followups(now)))
+    check("結果を聞けた予定を終える", fu.close_followups_matching(["exam"], now) == ["exam tomorrow"]
+          and all(x["text"] != "exam tomorrow" for x in fu.pending_followups(now)))
+    ep = Memory()
+    ep.add_episode("We talked about the zoo.", 1, ["zoo"])
+    ep.episodes[0]["ts"] = time.time() - DAY
+    for i in range(4):
+        ep.add_episode(f"We talked about work {i}.", 2 + i, ["work"])
+    got = [e["summary"] for e in ep.episodes_for_prompt("What did we talk about yesterday?")]
+    check("「昨日」と言われたら、その日の思い出も", got[0] == "We talked about the zoo." and "We talked about work 0." not in got, str(got))
+
+    # --- 事実: デリケートな話・最近の変化・声から 1 回だけ ---
+    fx = Memory()
+    fx.learn("user", "mother_health", "in the hospital", True, 1, sensitive=True)
+    fx.learn("user", "job", "teacher", True, 1)
+    fx.learn("user", "job", "nurse", True, 2)
+    fx.learn("user", "pets", "a hamster", False, 3, source="voice")
+    check("デリケートな話・変わった時刻・声から 1 回だけ", fx.facts[("user", "mother_health")][0].sensitive
+          and fx.facts[("user", "job")][0].changed_ts > 0 and fx.facts[("user", "pets")][0].unsure())
+    fx.correct("user", "job", "doctor", "nurse", 4)
+    check("成長画面で直したのは暮らしの変化に数えない", fx.facts[("user", "job")][0].changed_ts == 0.0)
+
+    # --- 前の形式(版 2)を読み込む ---
+    old = {"version": 2, "taught": ["break the ice", "piece of cake"], "adopted": [{"text": "piece of cake", "ts": 1.0}],
+           "followups": [{"id": "f1", "text": "exam tomorrow", "ts": time.time(), "asked": 0, "done": False}],
+           "learner": {"messages": 3, "words": 5.0, "ja": 0.0}}
+    mg = Memory()
+    mg.load(old)
+    check("前の形式: 使えていない教えた表現を復習の時期に・予定に日付", list(mg.review) == ["break the ice"]
+          and mg.review["break the ice"]["due"] <= time.time() and mg.followups[0]["due"] > time.time()
+          and mg.learner["q"] == 0.0)
+    rt = Memory()
+    rt.load(json.loads(json.dumps(mg.to_dict())))
+    check("版 3 で保存して読み直せる", rt.to_dict() == mg.to_dict())
+    check("古い返事(新しい項目なし)も読める", FactItem(subject="user", key="a", value="b", single_valued=False).sensitive is False
+          and Reflection(facts=[], corrections=[], good_expressions=[], taught_expressions=[], navi_traits=[],
+                         estimated_level="unknown", user_sentiment=0, new_topic=False, misheard=[],
+                         navi_stimulus=NaviStimulus(joy=0, evaluation=0, meta=0, social_pressure=0, noise=0,
+                                                    confidence=0.5, disengaged=False, evidence=[])).topic == "")
+
+    # --- 会話で ---
+    class Recorder(FakeLLM):
+        last_sleep_material = ""
+
+        def sleep(self, system, material):
+            self.last_sleep_material = material
+            return super().sleep(system, material)
+
+    cfg = Config.load(tmp)
+    fake = Recorder()
+    navi = TalkNavi(cfg, llm=fake)
+    navi.growth.best_level = 3                     # PARTNER(言い直し・話題を振る・表現を教える)
+    q = navi.bus.subscribe()
+    mem = navi.memory
+    mem.add_mistake("third-person -s", "he go", "he goes", 0)
+    mem.add_mistake("third-person -s", "she like", "she likes", 0)
+    sp = navi.state_prompt()
+    check("指示に練習の的(文法の話はしない・機会の作り方)", "Practice focus (never mention it or explain grammar): third-person -s"
+          in sp and "habits or tastes of someone" in sp and "0/3" in sp)
+    navi.set_profile({"correction": "off"})
+    check("直し方が「直さない」なら練習の的を入れない", "Practice focus" not in navi.state_prompt())
+    navi.set_profile({"correction": "recast"})
+    tr = navi.reflect_transcript("hi", "hello")
+    check("振り返りに、見てもらうミスの種類を渡す", "Mistake patterns to watch (for correct_uses): third-person -s" in tr
+          and "correct_uses" in navi.reflect_system())
+    _drain(q)
+    for i in range(3):
+        list(navi.chat(f"My brother is tall and he goes to the gym every day {i}."))
+        navi.wait_reflections(5)
+    evs = [e for e in _drain(q) if e["type"] == "reflection"]
+    check("会話で正しく使えたら数え、3 回で克服", [e["mastery"][0]["streak"] for e in evs] == [1, 2, 3]
+          and evs[-1]["mastery"][0]["mastered"] and "third-person_-s" not in mem.mistakes
+          and any(r["op"] == "mastered" for r in navi.journal.tail(20)), str([e.get("mastery") for e in evs]))
+    list(navi.chat("Hello again."))
+    sp = fake.last_system[-1]["text"]
+    check("克服をほめる(1 回だけ)", "# Progress you could praise" in sp and "mastered third-person -s" in sp
+          and "mastered:third-person_-s" in mem.praised)
+    list(navi.chat("Hello again again."))
+    check("同じことは 2 度ほめない", "# Progress you could praise" not in fake.last_system[-1]["text"])
+    navi.wait_reflections(5)
+    check("指示: 克服したミス", "third-person -s (mastered" in navi.state_prompt())
+
+    _drain(q)
+    list(navi.chat("I have an exam tomorrow."))
+    navi.wait_reflections(5)
+    fx0 = next(x for x in mem.followups if x["text"] == "exam tomorrow")
+    fx0["due"] = time.time() - 3600                # 予定が過ぎた
+    for mm in navi.history:
+        mm["ts"] = float(mm.get("ts", time.time())) - 3 * 3600
+    list(navi.chat("Hi there."))
+    sp = fake.last_system[-1]["text"]
+    check("過ぎた予定は「どうだった?」と聞く", "exam tomorrow (it was" in sp and "ask how it went" in sp and fx0["asked"] == 1)
+    navi.wait_reflections(5)
+    _drain(q)
+    list(navi.chat("It went well, I passed!"))
+    navi.wait_reflections(5)
+    refl = next((e for e in _drain(q) if e["type"] == "reflection"), {})
+    check("結果を話したら、その予定を終える", refl.get("followups_closed") == ["exam tomorrow"]
+          and all(x["text"] != "exam tomorrow" for x in mem.pending_followups()), str(refl)[:300])
+
+    list(navi.chat("I love soccer so much, I play soccer every weekend with my friends from work."))
+    list(navi.chat("Yes, soccer is the best, I could talk about soccer all day long with you!"))
+    navi.wait_reflections(5)
+    check("話題を覚え、よく乗ってくる話題を指示に", "soccer" in mem.topics and "Topics they get chatty about: soccer"
+          in navi.state_prompt() and "they enjoy talking about (soccer)" in navi.state_prompt())
+    list(navi.chat("Let's make a promise to talk every day."))
+    navi.wait_reflections(5)
+    check("名場面を覚え、指示に入れる(BUDDY 段階から)", len(mem.moments) == 1
+          and "Shared moments you can call back to" in navi.state_prompt())
+    list(navi.chat("My mother is in the hospital."))
+    navi.wait_reflections(5)
+    sp = navi.state_prompt()
+    check("デリケートな話はナビから持ち出さない", mem.facts[("user", "mother_health")][0].sensitive
+          and "in the hospital (sensitive: never bring it up yourself" in sp)
+    mem.learn("user", "job", "teacher", True, 1)
+    mem.learn("user", "job", "nurse", True, 2)
+    mem.learn("user", "pets", "a hamster", False, 3, source="voice")
+    sp = navi.state_prompt()
+    check("最近の変化と、声から 1 回だけの値(?)", "Recent changes in their life" in sp and "job: now nurse (was teacher"
+          in sp and "a hamster (?)" in sp and "Values marked (?)" in sp)
+
+    # 教えた表現を時期に使い直す
+    mem.add_taught("break the ice")
+    mem.review["break the ice"]["due"] = time.time() - 1
+    check("指示: 復習の時期の表現", "due for review" in navi.state_prompt() and "'break the ice'" in navi.state_prompt())
+
+    class Teacher(FakeLLM):
+        def stream_reply(self, system, messages):
+            self.calls.append("reply")
+            self.last_system, self.last_messages = system, messages
+            yield "That's a great way to break the ice!"
+
+    navi.llm = Teacher()
+    list(navi.chat("I said hello to my new neighbor."))
+    navi.wait_reflections(5)
+    check("返事で使い直したら次の予定へ", mem.review["break the ice"]["step"] == 1
+          and mem.review["break the ice"]["due"] > time.time() + 2 * DAY
+          and any(r["op"] == "reviewed" for r in navi.journal.tail(20)))
+    navi.llm = fake
+
+    # 👍/👎 から話し方の好み
+    ids = [mm["id"] for mm in navi.history if mm["role"] == "assistant"][-3:]
+    for i in ids:
+        navi.feedback(i, False)
+    navi.feedback(ids[0], True)
+    navi.feedback(ids[0], False)
+    sp = navi.state_prompt()
+    check("👎 から話し方の好みを学ぶ(押し直しは差し引き)", mem.style_n == 3 and mem.style.get("short") == -3
+          and mem.style.get("question") == -2 and "From the operator's thumbs up/down" in sp
+          and "too many questions" in sp and "replies that are too short" in sp, str((mem.style, mem.style_n)))
+
+    # 節目(語彙・連続日数)
+    mem.vocab = {f"w{i}": 1 for i in range(99)}
+    for i in (1, 2):
+        mem.daily[(datetime.now() - timedelta(days=i)).strftime("%Y-%m-%d")] = {"msgs": 1, "words": 3, "new": 0,
+                                                                                  "errors": 0, "ok": 0}
+    mem.daily.pop(time.strftime("%Y-%m-%d"), None)
+    ev = list(navi.chat("Elephants dance quietly."))[0]
+    check("節目を会話画面に(語彙・連続日数)", "🌱 使った英単語が 100 語を超えました" in ev["milestones"]
+          and "🔥 3 日続けて話しています" in ev["milestones"], str(ev.get("milestones")))
+    navi.wait_reflections(5)
+
+    # 睡眠・自分から話しかける
+    navi.sleep()
+    check("睡眠の材料に今日の学びと好きな話題", "The operator's English progress today:" in fake.last_sleep_material
+          and "mastered third-person -s" in fake.last_sleep_material
+          and "Topics the operator enjoys: soccer" in fake.last_sleep_material, fake.last_sleep_material[:400])
+    navi.growth.best_level = 4
+    navi.proactive_streak = 0
+    navi.speak_up(900)
+    check("自分から話しかけるときもデリケートな話は持ち出さない",
+          "Never bring up anything marked as sensitive" in str(fake.last_messages[-1]["content"]))
+
+    # 成長画面の状態
+    st = navi.status()
+    check("状態: 英語の伸び・話題・話し方・名場面・教わった表現・予定の日付", {"vocab", "streak", "days", "q"} <= set(st["english"])
+          and st["topics"] and st["style"]["n"] == 3 and st["moments"] and st["taught_items"]
+          and all("phase" in x for x in st["followups"]) and any(f["sensitive"] for f in st["facts"]))
+
+    try:
+        from fastapi.testclient import TestClient
+    except Exception as exc:
+        print(f"  skip api ({exc})")
+        return
+    from talk.remote import COOKIE
+    from talk.server import API_VERSION, create_app
+
+    c = TestClient(create_app(navi, trusted_hosts=["testserver"]))
+    check("API の版 13", API_VERSION == 13 and c.get("/api/health").json()["api"] == 13)
+    r = c.post("/api/memory/topic/forget", json={"text": "soccer"})
+    check("API: 話題を消す", r.status_code == 200 and "soccer" not in mem.topics)
+    r = c.post("/api/memory/moment/forget", json={"id": mem.moments[0]["id"]})
+    check("API: 名場面を忘れる", r.status_code == 200 and not mem.moments and r.json()["status"]["moments"] == [])
+    r = c.post("/api/memory/taught/forget", json={"text": "break the ice"})
+    check("API: 表現の復習をやめる", r.status_code == 200 and "break the ice" not in mem.review)
+    check("API: 知らないものは 404", c.post("/api/memory/topic/forget", json={"text": "zzz"}).status_code == 404
+          and c.post("/api/memory/moment/forget", json={"id": "nope"}).status_code == 404)
+    cfg_l = Config.load(os.path.join(tmp, "lan"))
+    cfg_l.remote_enabled = True
+    app = create_app(TalkNavi(cfg_l, llm=FakeLLM()))
+    phone = TestClient(app, base_url="http://192.168.1.20:8765", client=("192.168.1.30", 50012))
+    phone.cookies.set(COOKIE, app.state.remote.token)
+    check("LAN: スマホからは新しい手直しも使えない",
+          phone.post("/api/memory/topic/forget", json={"text": "x"}).status_code == 403)
+
+    # --- ローカル版 ---
+    lo = LocalLLM(seed=5)
+    r = lo.reflect("", "Mistake patterns to watch (for correct_uses): third-person -s; past tense\n"
+                       "Things the Navi planned to ask about (for followups_done): job interview on Friday\n\n"
+                       "operator: My sister likes tennis. I went to Kyoto last week. The interview went well!\nnavi: Wow!")
+    check("ローカル版: 正しく使えた形・結果を聞けた予定・話題", set(r.correct_uses) == {"third-person -s", "past tense"}
+          and r.followups_done == ["job interview on Friday"] and r.topic in ("sports", "travel"), str(r.correct_uses))
+
+
 def main() -> None:
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -2849,6 +3238,7 @@ def main() -> None:
         test_learning_ai(os.path.join(tmp, "p"))
         test_navis(os.path.join(tmp, "q"))
         test_navi_learning(os.path.join(tmp, "r"))
+        test_navi_learning2(os.path.join(tmp, "s"))
     finally:
         time.sleep(0.2)
         shutil.rmtree(tmp, ignore_errors=True)
