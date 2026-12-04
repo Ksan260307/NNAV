@@ -866,6 +866,13 @@ mark.target-hl { background: none; color: inherit; text-decoration: underline 2p
 .ask-ex { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; }
 .ask-ex strong { font-size: 14px; }
 
+/* 会話画面: 💡 答え方のヒント(押すと書き出しが入力欄に入る) */
+.hint-row { margin-top: 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; }
+.hint-label { font-size: 12px; color: var(--muted); }
+.chip-btn.hint { font-size: 13px; text-align: left; }
+.chip-btn.hint:hover, .chip-btn.hint:focus-visible { border-color: var(--accent); color: var(--accent); }
+.act.hint-off { padding: 0 6px; }
+
 /* ---- 複数のナビ: 切り替え(会話・成長の名前のボタン)と、設定画面の「ナビ」 ---- */
 .navi-pick { flex: 0 1 auto; display: flex; align-items: baseline; gap: 6px; min-width: 0; padding: 2px 6px; margin: 0 auto 0 -6px; border: 1px solid transparent; border-radius: 10px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .navi-pick:hover, .navi-pick[aria-expanded=true] { border-color: var(--line); background: var(--surface-2); }

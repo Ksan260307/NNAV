@@ -21,17 +21,25 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from talk.config import Config  # noqa: E402
 
 
+def local_llm(why: str = ""):
+    """LLM を使わないローカル版(talk/local_llm.py)。"""
+    from talk.local_llm import LocalLLM
+
+    if why:
+        print(f"[System] {why}")
+    print("[System] ローカル版: Claude を使わずに起動しました。ナビは決まった話し方で話し、"
+          "間違いは決まりで見つけます。学ぶ画面(ロールプレイ・読み物・質問箱・問題)もすべて使えます。")
+    return LocalLLM()
+
+
 def make_llm(cfg: Config):
     """設定に従って Claude への接続を作る。"""
     has_key = bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
     backend = cfg.backend
+    auto = backend == "auto"
     if backend == "local":
-        from talk.local_llm import LocalLLM
-
-        print("[System] ローカル版: Claude を使わずに起動しました。ナビは決まった話し方で話し、"
-              "間違いは決まりで見つけます。学習画面(学ぶ)はすべて使えます。")
-        return LocalLLM()
-    if backend == "auto":
+        return local_llm()
+    if auto:
         backend = "api" if has_key else "cli"
 
     if backend == "api":
@@ -49,6 +57,9 @@ def make_llm(cfg: Config):
         llm = ClaudeCodeLLM(cfg)
     except CLIError as exc:
         print(f"[System] {exc}")
+        if auto:                    # 自動のときは止まらずにローカル版で始める
+            return local_llm("Claude Code CLI も API キーも見つからないので、ローカル版で起動します"
+                             "(Claude を使うときは CLI を入れるか API キーを設定して起動し直してください)。")
         sys.exit(1)
     print(f"[System] 接続: Claude Code CLI (サブスクリプションの使用量) — {llm.cli}")
     st = auth_status(llm.cli)

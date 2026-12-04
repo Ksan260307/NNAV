@@ -165,6 +165,9 @@ class TalkNavi:
         # 英語の学習(復習カード・発音・書き取り・ロールプレイ)。振り返りで見つかった間違いをカードにする
         self.learning = LearningStore(cfg.file("learning.json"))
         self._load()
+        attach = getattr(self.llm, "attach", None)     # ローカル版: 会話の流れをこのナビのフォルダに保存する
+        if callable(attach):
+            attach(self)
 
     @property
     def profile_path(self) -> str:
@@ -283,6 +286,9 @@ class TalkNavi:
                 "zero_window": self.zero_window,
                 "proactive_log": self.proactive_log[-20:],
             }, self.state_path)
+        save_llm = getattr(self.llm, "save_state", None)
+        if callable(save_llm):
+            save_llm()
 
     def _new_id(self) -> str:
         self._seq += 1
@@ -2007,6 +2013,9 @@ class TalkNavi:
                 raise PermissionError("pinned")
             if not self.memory.forget_fact(subject, key, value or None):
                 raise KeyError(key)
+            forget = getattr(self.llm, "forget", None)      # ローカル版: 会話で聞いた名前なども忘れる
+            if callable(forget):
+                forget(subject, key, value or None)
             st = self._memory_edited("forget", subject=subject, key=key, value=value)
         return self._publish_status(st)
 
