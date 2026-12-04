@@ -982,7 +982,7 @@ function setupVoice() {
   };
   if (tts.voices.length) tts.onVoices(tts.voices);
   // このブラウザだけの設定と絞り込みは、プロフィールの「変更」に数えない
-  for (const id of ["voiceFilters", "voiceSelect", "rateInput", "volInput", "ttsToggle", "autoTrToggle"]) {
+  for (const id of ["voiceFilters", "voiceSelect", "rateInput", "volInput", "ttsToggle", "autoTrToggle", "hintsToggle"]) {
     for (const t of ["input", "change"]) $(id).addEventListener(t, (e) => e.stopPropagation());
   }
   $("voiceSelect").addEventListener("change", (e) => { tts.setVoice(e.target.value); speakBrowser("Hi! This is how I sound now."); });
@@ -996,6 +996,8 @@ function setupVoice() {
   $("ttsToggle").addEventListener("change", (e) => tts.setEnabled(e.target.checked));
   $("autoTrToggle").checked = store.get("autoTr", false);
   $("autoTrToggle").addEventListener("change", (e) => store.set("autoTr", e.target.checked));
+  $("hintsToggle").checked = store.get("hints", true);
+  $("hintsToggle").addEventListener("change", (e) => store.set("hints", e.target.checked));
   $("voiceTry").addEventListener("click", () => speakAs(sampleLine(), collectVoice()));
   $("voiceAdjReset").addEventListener("click", () => {
     $("voicePitch").value = 0; $("voiceBright").value = 0; $("voiceExpr").value = 1;

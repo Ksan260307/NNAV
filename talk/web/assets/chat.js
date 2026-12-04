@@ -91,13 +91,12 @@ function addMessage(m) {
     keep.title = "この文(選んだ部分があればその部分)を復習カードにする。「学ぶ」画面で練習できます";
     keep.addEventListener("click", () => keepPhrase(wrap, keep));
     actions.append(say, up, down, keep);
-    if (!state.local) {                         // AI 先生の質問箱(Claude の版だけ)
-      const look = el("button", "act look", "📖 調べる");
-      look.type = "button";
-      look.title = "選んだ語(選んでいなければ、この文)の意味と使い方をナビに聞く";
-      look.addEventListener("click", () => lookUp(wrap, look));
-      actions.appendChild(look);
-    }
+    const look = el("button", "act look", "📖 調べる");   // 質問箱(ローカル版は用意した説明・教材・単語の意味から)
+    look.type = "button";
+    look.title = state.local ? "選んだ語(選んでいなければ、この文)の意味を、用意した説明と教材から調べる"
+      : "選んだ語(選んでいなければ、この文)の意味と使い方をナビに聞く";
+    look.addEventListener("click", () => lookUp(wrap, look));
+    actions.appendChild(look);
   }
   wrap.appendChild(actions);
 
@@ -186,6 +185,37 @@ async function lookUp(wrap, button) {
     button.disabled = false;
     button.textContent = label;
   }
+}
+
+/** 💡 答え方のヒント: ナビの返事が質問で終わったら、答え方の例を返事の下に出す。押すと書き出しが入力欄に入る */
+async function showHints(wrap, text) {
+  for (const old of chatEl.querySelectorAll(".hint-row")) old.remove();
+  if (!store.get("hints", true) || !/\?/.test(text || "")) return;
+  try {
+    const j = await getJSON("/api/hints?text=" + encodeURIComponent(text.slice(-600)));
+    if (!j.hints || !j.hints.length || wrap !== chatEl.lastElementChild) return;
+    const row = el("div", "hint-row");
+    row.appendChild(el("span", "hint-label", "💡 答え方"));
+    for (const h of j.hints) {
+      const b = el("button", "chip-btn hint", h.en);
+      b.type = "button";
+      b.title = h.ja + "(押すと書き出しが入力欄に入ります)";
+      b.addEventListener("click", () => {
+        const input = $("textInput");
+        input.value = h.start;
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+      });
+      row.appendChild(b);
+    }
+    const off = el("button", "act hint-off", "×");
+    off.type = "button";
+    off.title = "答え方のヒントを出さない(設定は この PC に保存)";
+    off.addEventListener("click", () => { store.set("hints", false); row.remove(); toast("💡 ヒントを止めました。設定画面の「声」の欄から戻せます"); });
+    row.appendChild(off);
+    wrap.insertBefore(row, wrap.querySelector(".actions").nextSibling);
+    if (wrap === chatEl.lastElementChild) scrollDown();
+  } catch (e) { /* ヒントは出なくても話せる */ }
 }
 
 /** たくさん話したら、会話のふり返り(学ぶ → AI 先生)をすすめる */
@@ -813,6 +843,7 @@ async function send(text, source, alts = [], segments = [], extra = {}) {
             replyLen = ev.text.length;
             if (pcSpeaks()) tts.flush();
             if (store.get("autoTr", false)) toggleTranslation(naviEl);
+            showHints(naviEl, ev.text);
             state.turnsHere = (state.turnsHere || 0) + 1;
             if (state.turnsHere === 8) suggestDebrief();
           } else if (ev.type === "error") {
@@ -1119,9 +1150,10 @@ async function init() {
     if (store.get("rate", null) === null) tts.rate = j.speech.rate || 1;
     for (const m of j.messages) addMessage(m);
     if (!j.messages.length) sysLine("はじめまして。マイクを押して、英語で話しかけてみましょう。例: \"Hi! My name is ...\"");
-    if (ok.llm === "local") {
-      sysLine("ローカル版で動いています(Claude を使いません)。ナビは決まった話し方で話し、間違いは決まりで見つけます。"
-        + "単語・発音・ロールプレイの練習は「学ぶ」画面でできます。");
+    if (state.local) {
+      sysLine("ローカル版で動いています(Claude を使いません)。ナビは 30 の話題で質問し、気持ち・したこと・予定に反応して、"
+        + "間違いは正しい形で言い直します。「What can you do?」で、できること(クイズ・しりとり・ジョーク・フレーズ)を聞けます。"
+        + "💡 で答え方のヒント、📖 で意味を調べられます。学ぶ画面のロールプレイ・読み物・質問箱もローカルで使えます。");
     }
   } catch (e) {
     sysLine("読み込みに失敗しました: " + e.message);

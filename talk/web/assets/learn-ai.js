@@ -13,6 +13,10 @@ const AI = { mode: store.get("learn.aiMode", "read"), reading: null, readings: n
 function openAiTab() {
   AI.local = !!(L.home && L.home.local);
   $("aiLocal").hidden = !AI.local;
+  $("aiSub").textContent = AI.local ? "ナビが、用意した教材と決まりで、あなたに合う教材と直しを選びます"
+    : "ナビ(Claude)が、あなた専用の教材と直しを作ります";
+  $("rdHow").textContent = AI.local ? "用意した物語・会話(38 本)から英文を選びます(まだ読んでいないものから)。"
+    : "少しだけ背伸びした英文を作ります。覚えている途中のカードや 🎯 のフレーズも、自然に入れます。";
   setAiMode(AI.mode);
 }
 
@@ -64,7 +68,7 @@ async function openReading() {
   if (AI.reading && !$("rdView").hidden) return;
   $("rdSetup").hidden = false;
   $("rdView").hidden = true;
-  $("rdMake").disabled = AI.local;
+  $("rdMake").textContent = AI.local ? "読み物を選ぶ" : "読み物を作る";
   let j;
   try { j = await getJSON("/api/learn/readings"); } catch (e) { toast(e.message); return; }
   AI.kinds = j.kinds;
@@ -79,7 +83,7 @@ async function openReading() {
   }
   const box = $("rdHistory");
   box.replaceChildren();
-  if (!j.readings.length) box.appendChild(el("li", "empty", AI.local ? "ローカル版では作れません。" : "まだありません。"));
+  if (!j.readings.length) box.appendChild(el("li", "empty", AI.local ? "まだありません。ローカル版は、用意した物語・会話からレベルと話題に合うものを選びます。" : "まだありません。"));
   for (const r of j.readings) {
     const li = el("li");
     const main = el("div", "c-main");
@@ -94,7 +98,7 @@ async function openReading() {
   }
 }
 
-$("rdMake").addEventListener("click", () => busy($("rdMake"), "ナビが書いています…(10〜30 秒)", async () => {
+$("rdMake").addEventListener("click", () => busy($("rdMake"), AI.local ? "選んでいます…" : "ナビが書いています…(10〜30 秒)", async () => {
   const j = await sendJSON("POST", "/api/learn/reading", { topic: $("rdTopic").value.trim(), kind: AI.kind, longer: $("rdLonger").checked });
   afterSummary(j.summary);
   renderReading(j.reading);
@@ -284,7 +288,7 @@ function renderRetell(res, old) {
 async function openAiDrill() {
   if (!$("adRun").hidden) return;
   $("adSetup").hidden = false;
-  $("adTopicBtn").disabled = AI.local;
+  $("adTopicBtn").textContent = AI.local ? "このテーマで集める" : "このテーマで作る";
   const box = $("adMistakes");
   box.replaceChildren();
   const list = (L.home && L.home.mistakes) || [];
@@ -337,15 +341,13 @@ const ASK_SUGGEST = ["look と see と watch の違いは?", "「お疲れさま
   "make と do の使い分けは?", "「よろしくお願いします」は英語で?", "Could you と Would you の違いは?"];
 
 async function openAsk() {
-  $("akSend").disabled = AI.local;
-  $("akInput").disabled = AI.local;
   const sug = $("akSuggest");
   sug.replaceChildren(...ASK_SUGGEST.map((q) => btn(q, "chip-btn", () => { $("akInput").value = q; askNow(); })));
   let j;
   try { j = await getJSON("/api/learn/asks"); } catch (e) { toast(e.message); return; }
   const box = $("akList");
   box.replaceChildren();
-  if (!j.asks.length) box.appendChild(el("li", "empty", AI.local ? "ローカル版では使えません。" : "まだ質問はありません。"));
+  if (!j.asks.length) box.appendChild(el("li", "empty", AI.local ? "まだ質問はありません。ローカル版は、用意した答え(よくある質問・文法レッスン・単語・言い方)から答えます。" : "まだ質問はありません。"));
   for (const a of j.asks) box.appendChild(askItem(a));
 }
 
@@ -452,7 +454,7 @@ function renderDebrief(d) {
   }
   if (d.next_goal) box.appendChild(el("div", "tip-box small", "🎯 次の目標: " + d.next_goal));
   const row = el("div", "row-chips");
-  if (d.corrections.length && !AI.local) row.appendChild(btn("この間違いから問題を作る", "chip-btn primary-chip", () => { setAiMode("drill"); startAiDrill({ focus: "mistakes" }); }));
+  if (d.corrections.length) row.appendChild(btn("この間違いから問題を作る", "chip-btn primary-chip", () => { setAiMode("drill"); startAiDrill({ focus: "mistakes" }); }));
   row.appendChild(el("a", "chip-btn", "会話に戻る →"));
   row.lastChild.href = "index.html";
   box.appendChild(row);
