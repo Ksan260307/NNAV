@@ -963,6 +963,7 @@ function connectEvents() {
       case "stage_up": growLine(`✨ ナビが成長しました: Lv.${ev.level} ${ev.code}(${ev.name})`
         + ((ev.abilities || []).length ? `。できるようになったこと: ${ev.abilities.slice(0, 3).join("、")}` : "")); break;
       case "closer": growLine(`💞 ナビとの親しさが「${ev.ja}」になりました`); break;
+      case "star_up": growLine(`⭐ ナビとのきずなが、もっと深まりました(★${ev.stars})`); break;
       case "remote_mic": setConvMode(ev.on); break;
       case "phone_state": setPhoneSpeaker(ev.phone_speaker); break;
       case "phone_spoken": if (remote.wait && remote.wait.id === ev.id) finishWait(); break;

@@ -186,6 +186,18 @@ a { color: var(--accent); }
 .ladder li { padding: 5px 0 5px 12px; border-left: 3px solid var(--line); margin-left: 4px; }
 .ladder li.done { border-left-color: var(--accent-2); }
 .ladder li.now { border-left-color: var(--accent); background: var(--surface-2); border-radius: 0 8px 8px 0; }
+.today-line { margin: 4px 0 0; color: var(--accent-2); }
+.talk-cal { display: grid; grid-template-rows: repeat(7, 12px); grid-auto-flow: column; grid-auto-columns: 12px; gap: 3px; margin: 6px 0 2px; overflow-x: auto; }
+.cal-day { width: 12px; height: 12px; border-radius: 3px; background: var(--surface-2); border: 1px solid var(--line); box-sizing: border-box; }
+.cal-day.on { background: var(--accent-2); border-color: var(--accent-2); }
+.cal-day.today { outline: 2px solid var(--accent); outline-offset: 1px; }
+.cal-day.future { visibility: hidden; }
+.tl-filter { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 6px; }
+.chip-btn { font-size: 12px; padding: 2px 10px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line); color: inherit; cursor: pointer; }
+.chip-btn.on { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.timeline .tl-month { list-style: none; font-size: 12px; font-weight: 700; color: var(--muted); margin: 8px 0 2px; border: none; }
+.tl-day { font-size: 11px; color: var(--muted); margin-right: 6px; }
+@media (forced-colors: active) { .cal-day.on { background: CanvasText; } }
 .tiles { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; }
 .tile { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; }
 .tile .k { font-size: 11px; color: var(--muted); }

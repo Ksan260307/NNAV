@@ -615,6 +615,30 @@ def time_of_day(hour: int) -> str:
             else "evening" if 17 <= hour < 22 else "night")
 
 
+_FAREWELL = re.compile(
+    r"\b(good ?night|nighty[- ]night|bye(?:[- ]bye)?|good ?bye|see (?:you|ya)|talk (?:to you )?(?:later|tomorrow|soon)|"
+    r"ttyl|gotta go|got to go|have to go|i'?m (?:going|off) to (?:bed|sleep)|going to (?:bed|sleep)|"
+    r"catch you later|sleep well|sweet dreams)\b", re.I)
+_FAREWELL_JA = ("おやすみ", "またね", "じゃあね", "バイバイ", "ばいばい", "また明日", "またあした", "寝るね", "寝ます",
+                "落ちます", "落ちるね", "さようなら")
+
+
+def is_farewell(text: str) -> bool:
+    """別れのあいさつ(おやすみ・またね・bye・good night…)で終わる発言か。発言の終わり(80 文字)だけを見る。"""
+    t = " ".join(str(text or "").split())[-80:]
+    if not t:
+        return False
+    return any(w in t for w in _FAREWELL_JA) or bool(_FAREWELL.search(t))
+
+
+def mentions_name(text: str, name: str) -> bool:
+    """文の中で名前を呼んでいるか(語の一部ではなく、大文字小文字は問わない)。"""
+    name = str(name or "").strip()
+    if not name:
+        return False
+    return re.search(r"(?<![\w])" + re.escape(name) + r"(?![\w])", str(text or ""), re.I) is not None
+
+
 def late_night(hour: int) -> bool:
     """夜遅い時間(23〜4 時)。"""
     return hour >= 23 or hour < 4

@@ -12,6 +12,8 @@
 できること (ABILITIES) は段階ごとに増え、段階の振る舞い・ナビへの指示・成長画面はこの表から作る。
 親密度からは「親しさ」(はじめまして → かけがえのない存在)が決まる。設定の役割(友だち・先生と生徒など)とは別。
 出会った日・昇格・親しさ・記念日などの出来事は「ふたりの歩み」(timeline) に残す。
+最終段階(NAVI)のあとも、話した日と会話が増えるほど ★ が増える(★10 まで)。
+1 日の区切りは朝 4 時(DAY_START_HOUR)。夜ふかしの長話を 2 日に数えない。
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 DAY = 86400.0
@@ -32,10 +34,24 @@ ANNIV_DAYS: Tuple[int, ...] = (7, 30, 50, 100, 180, 200, 365, 500, 730, 1000)
 CELEBRATE_LATE_DAYS = 3        # 記念日・誕生日に話さなかったら、この日数までは遅れて祝う
 # 指示に入れる個性の数(段階ごと)。性格がだんだん豊かになる
 TRAITS_BY_LEVEL: Tuple[int, ...] = (3, 5, 8, 10, 12)
+DAY_START_HOUR = 4             # 1 日の区切り(朝 4 時)。23 時〜翌 2 時の長話は 1 日
+STAR_DAYS = 10                 # NAVI のあと: 話した日がこれだけ増えるごとに ★ 1 つ
+STAR_TURNS = 100               # NAVI のあと: 会話がこれだけ増えるごとに ★ 1 つ
+STAR_MAX = 10
+CELEBRATE_DAYS = 3             # 昇格・★ のお祝いは、この日数のうちに(過ぎたら言わずに歩みにだけ)
+DAY_MILESTONES: Tuple[int, ...] = (10, 30, 50, 100, 200, 365, 500, 1000)   # 話した日の節目
+DAY_MILESTONE_WINDOW = 5       # 話した日の節目は、この日数のうちならお礼を言う
+WEEKDAYS_JA = ("月", "火", "水", "木", "金", "土", "日")
+
+
+def life_date(ts: float) -> date:
+    """暮らしの 1 日(朝 DAY_START_HOUR 時で区切る。深夜 0〜4 時は前の日)。"""
+    return (datetime.fromtimestamp(ts) - timedelta(hours=DAY_START_HOUR)).date()
 
 
 def day_key(ts: float) -> str:
-    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
+    """暮らしの 1 日を "YYYY-MM-DD" で(話した日・親密度の 1 日・1 日の終わりの数)。"""
+    return life_date(ts).isoformat()
 
 
 def _num(v: Any, default: float = 0.0) -> float:
@@ -232,15 +248,20 @@ def closeness_info(bond: float, days: Optional[int] = None) -> Dict[str, Any]:
 
 
 def days_between(a_ts: float, b_ts: float) -> int:
-    """暦の日で何日離れているか(b - a)。"""
-    return (datetime.fromtimestamp(b_ts).date() - datetime.fromtimestamp(a_ts).date()).days
+    """暮らしの日で何日離れているか(b - a。朝 4 時で区切る)。"""
+    return (life_date(b_ts) - life_date(a_ts)).days
+
+
+def closeness_list() -> List[Dict[str, Any]]:
+    """成長画面の親しさの一覧(条件つき)。"""
+    return [{"key": c.key, "ja": c.ja, "at": c.at, "days": c.days} for c in CLOSENESS]
 
 
 # ---------------------------------------------------------------------------
 # 成長の記録
 # ---------------------------------------------------------------------------
 class Growth:
-    VERSION = 2
+    VERSION = 3
     SNAP_DAYS = 30           # 伸びを測るための、1 日の終わりの数
     TIMELINE_MAX = 100       # ふたりの歩み
     DAYS_MAX = 4000          # 話した日
@@ -258,6 +279,13 @@ class Growth:
         self.snaps: Dict[str, List[float]] = {}   # 日 → [会話, 覚えたこと, 親密度, 話した日](1 日の終わり)
         self.timeline: List[Dict[str, Any]] = []  # ふたりの歩み {ts, kind, ja, en, key, level}
         self.marks: Dict[str, float] = {}         # 済んだこと → 時刻
+        self.celebrate_ts = 0.0                   # 昇格した時刻(お祝いは CELEBRATE_DAYS 日のうちに)
+        self.best_star = 0                        # NAVI のあとの ★(下がらない)
+        self.star_due = 0                         # まだ喜んでいない ★
+        self.star_due_ts = 0.0
+        self.special_turn = -100                  # 前に特別なことを伝えた会話の回数・時刻(続けない)
+        self.special_ts = 0.0
+        self.used: Dict[str, List[float]] = {}    # できることを実際にした [回数, 最後の時刻]
 
     # --- 話した日・出会った日 -------------------------------------------------
     def note_talk(self, now: Optional[float] = None) -> bool:
@@ -319,7 +347,79 @@ class Growth:
                            key=f"stage:{s.level}", ts=now, level=s.level)
         self.best_level = st.level
         self.celebrate = st.level
+        self.celebrate_ts = now
         return ups
+
+    def celebration(self, now: Optional[float] = None) -> int:
+        """まだ祝っていない昇格の段階(なければ -1)。CELEBRATE_DAYS 日を過ぎたら、言わずに取りやめる。"""
+        now = time.time() if now is None else now
+        if self.celebrate > 0 and self.celebrate_ts and now - self.celebrate_ts > CELEBRATE_DAYS * DAY:
+            self.celebrate = -1
+        return self.celebrate
+
+    # --- NAVI のあと: ★ ----------------------------------------------------
+    def stars(self, m: Mapping[str, float]) -> int:
+        """最終段階のあとの ★(話した日 +STAR_DAYS・会話 +STAR_TURNS ごとに 1 つ。下がらない)。"""
+        top = STAGES[-1]
+        if self.stage(m).level < top.level:
+            return 0
+        k = min(int((_num(m.get("days")) - top.need_days) // STAR_DAYS),
+                int((_num(m.get("turns")) - top.need_turns) // STAR_TURNS))
+        return max(self.best_star, min(STAR_MAX, max(0, k)))
+
+    def observe_stars(self, m: Mapping[str, float], now: Optional[float] = None) -> List[int]:
+        """★ が増えたなら、新しい ★ の数を返す(歩みにも残し、喜ぶのを待つ)。"""
+        now = time.time() if now is None else now
+        k = self.stars(m)
+        if k <= self.best_star:
+            return []
+        new = list(range(self.best_star + 1, k + 1))
+        for n in new:
+            self.add_event("star", f"★{n} になった", f"your bond grew even deeper (star {n})", key=f"star:{n}",
+                           ts=now, level=STAGES[-1].level)
+        self.best_star = k
+        self.star_due, self.star_due_ts = k, now
+        return new
+
+    def star_celebration(self, now: Optional[float] = None) -> int:
+        """まだ喜んでいない ★(なければ 0。CELEBRATE_DAYS 日を過ぎたら取りやめる)。"""
+        now = time.time() if now is None else now
+        if self.star_due and self.star_due_ts and now - self.star_due_ts > CELEBRATE_DAYS * DAY:
+            self.star_due = 0
+        return self.star_due
+
+    def star_gates(self, m: Mapping[str, float]) -> List[Dict[str, Any]]:
+        """次の ★ までの条件(会話・話した日)。最終段階でなければ・★ がいっぱいなら []。"""
+        top = STAGES[-1]
+        k = self.stars(m)
+        if self.stage(m).level < top.level or k >= STAR_MAX:
+            return []
+        out = []
+        for key, label in GATES:
+            if key not in ("turns", "days"):
+                continue
+            step = STAR_TURNS if key == "turns" else STAR_DAYS
+            base = top.need(key) + step * k
+            need, have = base + step, _num(m.get(key))
+            ratio = 1.0 if have >= need else max(0.0, (have - base) / step)
+            out.append({"key": key, "label": label, "have": int(have), "need": int(need), "base": int(base),
+                        "ratio": round(min(1.0, ratio), 3), "met": have >= need,
+                        "left": int(math.ceil(max(0.0, need - have)))})
+        return out
+
+    def star_info(self, m: Mapping[str, float], now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+        """成長画面の ★: いまの数・次の ★ までの条件と進み具合・いちばん足りない条件・見通し。最終段階でなければ None。"""
+        if self.stage(m).level < STAGES[-1].level:
+            return None
+        gs = self.star_gates(m)
+        ratio = 1.0 if not gs else sum(g["ratio"] for g in gs) / len(gs)
+        if gs and not all(g["met"] for g in gs):
+            ratio = min(ratio, 0.99)
+        open_ = [g for g in gs if not g["met"]]
+        return {"n": self.stars(m), "max": STAR_MAX, "every_days": STAR_DAYS, "every_turns": STAR_TURNS,
+                "gates": gs, "progress": round(ratio, 3),
+                "bottleneck": min(open_, key=lambda g: g["ratio"])["key"] if open_ else "",
+                "eta_days": self._eta({g["key"]: g["need"] for g in gs}, m, now) if gs else None}
 
     def observe_closeness(self, bond: float, now: Optional[float] = None,
                           days: Optional[int] = None) -> Optional[Closeness]:
@@ -382,11 +482,23 @@ class Growth:
 
     def eta_days(self, m: Mapping[str, float], now: Optional[float] = None) -> Optional[int]:
         """直近(最大 7 日)の伸びから、次の段階まであと何日か。伸びていない条件があれば None。"""
-        now = time.time() if now is None else now
         nxt = self.next_stage(m)
         if nxt is None:
             return None
-        today = datetime.fromtimestamp(now).date()
+        return self._eta({k: nxt.need(k) for k in GATE_KEYS}, m, now)
+
+    def closeness_eta(self, bond: float, days: int, now: Optional[float] = None) -> Optional[int]:
+        """直近の伸びから、次の親しさまであと何日か(いちばん深ければ・伸びていなければ None)。"""
+        i = CLOSENESS_INDEX[closeness(bond, days).key]
+        if i + 1 >= len(CLOSENESS):
+            return None
+        nxt = CLOSENESS[i + 1]
+        return self._eta({"bond": nxt.at, "days": nxt.days}, {"bond": bond, "days": days}, now)
+
+    def _eta(self, need: Mapping[str, float], m: Mapping[str, float], now: Optional[float] = None) -> Optional[int]:
+        """need(条件 → 必要な数)まで、直近(最大 7 日)の 1 日の伸びで何日か。"""
+        now = time.time() if now is None else now
+        today = life_date(now)
         past = sorted(k for k in self.snaps if is_day(k) and 1 <= (today - date.fromisoformat(k)).days <= 7)
         if not past:
             return None
@@ -394,17 +506,123 @@ class Growth:
         span = (today - date.fromisoformat(past[0])).days
         worst = 0.0
         for i, key in enumerate(GATE_KEYS):
-            have, need = _num(m.get(key)), nxt.need(key)
-            if have >= need:
+            if key not in need:
+                continue
+            have, goal = _num(m.get(key)), float(need[key])
+            if have >= goal:
                 continue
             rate = (have - base[i]) / span
             if rate <= 0:
                 return None
-            worst = max(worst, (need - have) / rate)
+            worst = max(worst, (goal - have) / rate)
         if worst <= 0:
             return None
         n = int(math.ceil(worst))
         return n if n <= self.ETA_MAX_DAYS else None
+
+    def deltas(self, m: Mapping[str, float], now: Optional[float] = None, days: int = 0) -> Optional[Dict[str, Any]]:
+        """いまの数と、前の数の差。days=0 なら今日の伸び(前に話した日の終わりから)、7 ならこの 7 日。
+        前の数がわからなければ None(前の形式から移ったばかりなど)。"""
+        now = time.time() if now is None else now
+        today = life_date(now)
+        cut = today - timedelta(days=max(1, days))
+        keys = sorted(k for k in self.snaps if is_day(k) and date.fromisoformat(k) <= cut)
+        if keys:
+            base = self.snaps[keys[-1]]
+        elif self.first_ts and life_date(self.first_ts) > cut:
+            base = [0.0, 0.0, 0.0, 0.0]                    # 出会ったのが、その期間の中
+        else:
+            older = sorted(k for k in self.snaps if is_day(k) and date.fromisoformat(k) < today)
+            if not older:
+                return None
+            base = self.snaps[older[0]]
+        out: Dict[str, Any] = {}
+        for i, key in enumerate(GATE_KEYS):
+            v = _num(m.get(key)) - _num(base[i])
+            out[key] = round(v, 1) if key == "bond" else int(round(v))
+        return out
+
+    def usual_gap(self) -> Optional[float]:
+        """ふだん、話した日から次に話した日まで何日か(直近 10 回の間の中央値。話した日が 4 日より少なければ None)。"""
+        ds = [date.fromisoformat(d) for d in self.days[-11:] if is_day(d)]
+        if len(ds) < 4:
+            return None
+        gaps = sorted((b - a).days for a, b in zip(ds, ds[1:]))
+        n = len(gaps)
+        return float(gaps[n // 2]) if n % 2 else (gaps[n // 2 - 1] + gaps[n // 2]) / 2
+
+    def streak(self, now: Optional[float] = None) -> int:
+        """続けて話した日の数(今日か昨日まで続いているもの)。"""
+        have = set(self.days)
+        d = life_date(time.time() if now is None else now)
+        if d.isoformat() not in have:
+            d -= timedelta(days=1)
+        n = 0
+        while d.isoformat() in have:
+            n += 1
+            d -= timedelta(days=1)
+        return n
+
+    def best_streak(self) -> int:
+        """いちばん長く続けて話した日の数。"""
+        best = run = 0
+        prev: Optional[date] = None
+        for s in self.days:
+            d = date.fromisoformat(s)
+            run = run + 1 if prev is not None and (d - prev).days == 1 else 1
+            best, prev = max(best, run), d
+        return best
+
+    def recent_days(self, n: int = 30, now: Optional[float] = None) -> int:
+        """直近 n 日のうち、話した日の数。"""
+        start = (life_date(time.time() if now is None else now) - timedelta(days=n - 1)).isoformat()
+        return sum(1 for s in self.days if s >= start)
+
+    def weekdays(self, now: Optional[float] = None) -> List[int]:
+        """よく話す曜日(0 = 月曜。直近 60 日で、ほかの曜日より目立って多いもの。話した日が 6 日より少なければ [])。"""
+        start = (life_date(time.time() if now is None else now) - timedelta(days=59)).isoformat()
+        ds = [date.fromisoformat(s) for s in self.days if s >= start]
+        if len(ds) < 6:
+            return []
+        cnt = [0] * 7
+        for d in ds:
+            cnt[d.weekday()] += 1
+        avg = len(ds) / 7
+        top = [i for i in range(7) if cnt[i] >= 2 and cnt[i] >= avg * 1.3]
+        return sorted(top, key=lambda i: (-cnt[i], i))[:3]
+
+    def calendar(self, now: Optional[float] = None, weeks: int = 12) -> Dict[str, Any]:
+        """話した日のカレンダー(月曜はじまりで weeks 週ぶん)。"""
+        today = life_date(time.time() if now is None else now)
+        start = today - timedelta(days=today.weekday() + 7 * (max(1, weeks) - 1))
+        return {"today": today.isoformat(), "start": start.isoformat(),
+                "days": [s for s in self.days if s >= start.isoformat()]}
+
+    def note_used(self, key: str, now: Optional[float] = None) -> None:
+        """できることを実際にした(夢の話・予定を聞きに来た・名前を呼んだ…)。回数と最後の時刻。"""
+        if key not in ABILITY:
+            return
+        u = self.used.setdefault(key, [0, 0.0])
+        u[0], u[1] = int(_num(u[0])) + 1, time.time() if now is None else now
+
+    def special_gap_ok(self, now: Optional[float] = None, turns: int = 3, sec: float = 1800.0) -> bool:
+        """前に特別なことを伝えてから、間があいたか(turns 往復か sec 秒)。続けてお祝いしない。"""
+        now = time.time() if now is None else now
+        return self.turns - self.special_turn >= turns or now - self.special_ts >= sec
+
+    def due_day_milestone(self) -> Optional[int]:
+        """話した日の節目(10・30・50… 日目)で、まだお礼を言っていないもの(DAY_MILESTONE_WINDOW 日のうち)。"""
+        n = len(self.days)
+        return next((x for x in DAY_MILESTONES if x <= n < x + DAY_MILESTONE_WINDOW and f"days:{x}" not in self.marks),
+                    None)
+
+    def timeline_view(self) -> List[Dict[str, Any]]:
+        """成長画面の歩み(出会ってから何日目か day_n つき)。"""
+        out = []
+        for e in self.timeline[-self.TIMELINE_MAX:]:
+            n = days_between(self.first_ts, float(e["ts"])) + 1 if self.first_ts and e.get("ts") else 0
+            out.append({**e, "day_n": max(1, n) if n else 0})
+        return out
 
     def reached(self) -> List[Dict[str, Any]]:
         """いつ、どの段階になったか(古い記録には時刻・数がない)。"""
@@ -466,12 +684,19 @@ class Growth:
         return {"version": self.VERSION, "turns": self.turns, "best_level": self.best_level,
                 "history": self.history, "days": self.days, "first_ts": self.first_ts,
                 "closeness": self.closeness, "celebrate": self.celebrate, "snaps": self.snaps,
-                "timeline": self.timeline, "marks": self.marks}
+                "timeline": self.timeline, "marks": self.marks, "celebrate_ts": self.celebrate_ts,
+                "best_star": self.best_star, "star_due": self.star_due, "star_due_ts": self.star_due_ts,
+                "special_turn": self.special_turn, "special_ts": self.special_ts, "used": self.used}
 
     def load(self, d: dict) -> None:
         """読み込む。壊れた値・範囲の外の値は丸め、形の合わない記録は捨てる。"""
         d = d if isinstance(d, dict) else {}
         top = len(STAGES) - 1
+        now = time.time()
+
+        def past(v: Any) -> float:                                    # 未来の時刻は今に(時計がずれていたとき)
+            return min(max(0.0, _num(v)), now)
+
         self.turns = max(0, int(_num(d.get("turns"))))
         self.best_level = min(max(int(_num(d.get("best_level"))), 0), top)
         seen: Dict[int, Dict[str, Any]] = {}
@@ -484,7 +709,7 @@ class Growth:
             if not 0 <= lv <= top or lv in seen:                      # 段階ごとに 1 件(先の記録)
                 continue
             h: Dict[str, Any] = {"level": lv, "turn": max(0, int(_num(x.get("turn")))),
-                                 "ts": max(0.0, _num(x.get("ts")))}
+                                 "ts": past(x.get("ts"))}
             for k in ("memory", "days"):
                 if k in x:
                     h[k] = int(_num(x[k]))
@@ -497,7 +722,7 @@ class Growth:
         if self.history:
             self.best_level = max(self.best_level, self.history[-1]["level"])
         self.days = sorted({str(x) for x in (d.get("days") or []) if is_day(x)})[-self.DAYS_MAX:]
-        self.first_ts = max(0.0, _num(d.get("first_ts")))
+        self.first_ts = past(d.get("first_ts"))
         ck = d.get("closeness")
         self.closeness = ck if isinstance(ck, str) and ck in CLOSENESS_INDEX else CLOSENESS[0].key
         cel = int(_num(d.get("celebrate"), -1))
@@ -506,6 +731,8 @@ class Growth:
         for k, v in (d.get("snaps") or {}).items() if isinstance(d.get("snaps"), dict) else []:
             if is_day(k) and isinstance(v, (list, tuple)) and len(v) >= 4:
                 self.snaps[str(k)] = [_num(x) for x in v[:4]]
+        for k in sorted(self.snaps)[:max(0, len(self.snaps) - self.SNAP_DAYS)]:
+            del self.snaps[k]
         self.timeline = []
         keys = set()
         for e in d.get("timeline") or []:
@@ -515,13 +742,26 @@ class Growth:
             if key in keys:
                 continue
             keys.add(key)
-            self.timeline.append({"ts": max(0.0, _num(e.get("ts"))), "kind": e["kind"][:20], "ja": e["ja"][:120],
+            self.timeline.append({"ts": past(e.get("ts")), "kind": e["kind"][:20], "ja": e["ja"][:120],
                                   "en": str(e.get("en") or "")[:160], "key": key,
                                   "level": min(max(int(_num(e.get("level"))), 0), top)})
         self.timeline.sort(key=lambda e: e["ts"])
         self.timeline = self.timeline[-self.TIMELINE_MAX:]
         marks = d.get("marks") if isinstance(d.get("marks"), dict) else {}
-        self.marks = {str(k): _num(v) for k, v in marks.items()}
+        self.marks = dict(sorted(((str(k), _num(v)) for k, v in marks.items()), key=lambda kv: kv[1])[-self.MARKS_MAX:])
+        self.celebrate_ts = past(d.get("celebrate_ts"))
+        if self.celebrate > 0 and not self.celebrate_ts:            # 前の形式: 待っていたお祝いは、今から 3 日
+            self.celebrate_ts = now
+        self.best_star = min(max(int(_num(d.get("best_star"))), 0), STAR_MAX)
+        self.star_due = min(max(int(_num(d.get("star_due"))), 0), self.best_star)
+        self.star_due_ts = past(d.get("star_due_ts"))
+        self.special_turn = int(_num(d.get("special_turn"), -100))
+        self.special_ts = past(d.get("special_ts"))
+        used = d.get("used") if isinstance(d.get("used"), dict) else {}
+        self.used = {}
+        for k, v in used.items():
+            if k in ABILITY and isinstance(v, (list, tuple)) and len(v) == 2:
+                self.used[k] = [max(0, int(_num(v[0]))), past(v[1])]
 
 
 def stage_list() -> List[Dict[str, Any]]:
@@ -534,15 +774,19 @@ def stage_list() -> List[Dict[str, Any]]:
     return out
 
 
-def ability_list(level: int, settings: Mapping[str, str]) -> List[Dict[str, Any]]:
-    """できることの一覧(いまできるか・設定でオフか)。"""
+def ability_list(level: int, settings: Mapping[str, str],
+                 used: Optional[Mapping[str, Sequence[float]]] = None) -> List[Dict[str, Any]]:
+    """できることの一覧(いまできるか・設定でオフか・実際にした回数と最後の時刻)。"""
     out = []
+    used = used or {}
     for a in ABILITIES:
         off = False
         if a.key in ABILITY_SETTING:
             k, v = ABILITY_SETTING[a.key]
             off = settings.get(k) == v
-        out.append({"key": a.key, "level": a.level, "ja": a.ja, "unlocked": a.level <= level, "off": off})
+        u = used.get(a.key) or (0, 0.0)
+        out.append({"key": a.key, "level": a.level, "ja": a.ja, "unlocked": a.level <= level, "off": off,
+                    "used_n": int(_num(u[0])), "used_ts": _num(u[1])})
     return out
 
 

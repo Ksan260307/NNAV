@@ -27,7 +27,8 @@ const naviPicker = {
   },
 
   meta(n) {
-    const parts = [`${n.stage_name || n.stage}・${n.turns} 往復`];
+    const parts = [`${n.stage_name || n.stage}${n.stars ? ` ★${n.stars}` : ""}・${n.turns} 往復`];
+    if (n.closeness_ja) parts.push(`${n.closeness_ja}・話した日 ${n.days || 0} 日`);
     if (n.last) {
       const d = new Date(n.last * 1000);
       parts.push(`最後に話した日 ${d.getMonth() + 1}/${d.getDate()}`);
