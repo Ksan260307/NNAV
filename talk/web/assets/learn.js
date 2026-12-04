@@ -3,7 +3,8 @@
  *
  * 採点はサーバ (talk/learn.py) が単語ごとに比べる。声で答えるときは、PC の Whisper(なければ Chrome の
  * 聞き取り)で書き起こす。手本の声はナビの声(PC で作る声があればそれ、なければブラウザの声)。
- * Claude を使うのは英作文の添削と AI のロールプレイだけ。ローカル版 (--local) ではそれ以外がすべて使える。
+ * Claude を使うのは英作文の添削・AI のロールプレイ・AI 先生。ローカル版 (--local) では、それらも用意した教材と
+ * 決まりで動く(talk/local_teach.py)ので、すべての機能が使える。
  */
 "use strict";
 
@@ -805,7 +806,9 @@ function levelChips(box, value, onPick) {
 
 function renderScenes() {
   levelChips($("scLevels"), L.scLevel, (v) => { L.scLevel = v; store.set("learn.scLevel", v); renderScenes(); });
-  $("scCustom").hidden = !!L.home.local;
+  const local = !!L.home.local;
+  $("scCustomSummary").textContent = local ? "✨ 自分で場面を作る(近い場面の流れで、ナビが相手をします)" : "✨ 自分で場面を作る(AI と自由に)";
+  $("scCustomStart").textContent = local ? "始める" : "AI と始める";
   const box = $("sceneList");
   box.replaceChildren();
   for (const s of L.home.scenarios.filter((x) => !L.scLevel || x.level === L.scLevel)) {
@@ -819,7 +822,8 @@ function renderScenes() {
     if (rec.length) li.appendChild(el("div", "small", rec.join(" ・ ")));
     const row = el("div", "row-chips");
     row.appendChild(btn(s.plays ? "台本でもう一度" : "台本で練習", "chip-btn", () => startScene(s.id)));
-    if (!L.home.local) row.appendChild(btn("AI と自由に", "chip-btn", () => startAi(s.id), "台本なしで、ナビが自由に相手役をします"));
+    row.appendChild(local ? btn("自由に答える", "chip-btn", () => startAi(s.id), "台本の画面なしで、場面の流れに沿ってナビが相手をします(答えは決まりで確かめます)")
+      : btn("AI と自由に", "chip-btn", () => startAi(s.id), "台本なしで、ナビが自由に相手役をします"));
     li.appendChild(row);
     box.appendChild(li);
   }
@@ -945,7 +949,7 @@ async function finishScene() {
   });
   const row = el("div", "row-chips");
   row.append(add);
-  if (!L.home.local) row.appendChild(btn("AI と自由にやってみる", "chip-btn", () => startAi(sc.data.id)));
+  row.appendChild(btn(L.home.local ? "自由に答えてみる" : "AI と自由にやってみる", "chip-btn", () => startAi(sc.data.id)));
   row.appendChild(btn("一覧に戻る", "chip-btn", quitScene));
   box.appendChild(row);
   box.hidden = false;
@@ -962,7 +966,9 @@ async function startAi(id, custom) {
   L.ai = { id: id || "", situation: custom ? custom.situation : "", role: custom ? custom.role : "", data, messages: [],
     goals: [], done: false, busy: false };
   openScenePanel(data ? data.title : custom.situation, data ? data.role : custom.role || "おまかせ");
-  $("scLog").appendChild(el("div", "sys", "AI と自由に話します(台本なし)。答え方は自由です。終わったら「終わってふり返る」を押すと、ナビが直し方を教えます。"));
+  $("scLog").appendChild(el("div", "sys", L.home && L.home.local
+    ? "自由に答えます(台本の画面なし)。ナビは場面の流れで相手をし、伝わったら次に進みます。終わったら「終わってふり返る」で、決まりで見つかった直し方を見られます。"
+    : "AI と自由に話します(台本なし)。答え方は自由です。終わったら「終わってふり返る」を押すと、ナビが直し方を教えます。"));
   $("scTaskBox").hidden = true;
   $("scEnd").hidden = false;
   $("scEnd").classList.remove("primary-chip");

@@ -40,7 +40,7 @@
           <span class="muted small" id="lvText"></span>
         </div>
       </div>
-      <p class="muted small" id="localNote" hidden>ローカル版(Claude を使わない)で動いています。英作文は決まりで確かめ、AI のロールプレイは使えません。ほかの機能はすべて使えます。</p>
+      <p class="muted small" id="localNote" hidden>ローカル版(Claude を使わない)で動いています。英作文・ロールプレイの答えは決まりで確かめ、読み物・質問箱・ドリルは用意した教材から作ります。すべての機能が使えます。</p>
       <div class="xp-goal" id="xpGoal"></div>
       <ul class="goals" id="goals"></ul>
       <p class="small" id="todayNote"></p>
@@ -70,7 +70,7 @@
     <!-- AI 先生(Claude があなた専用の教材と直しを作る) -->
     <section class="card tab" id="tab-ai" role="tabpanel" hidden>
       <h2>AI 先生 <span class="muted small">ナビ(Claude)が、あなた専用の教材と直しを作ります</span></h2>
-      <p class="muted small" id="aiLocal" hidden>ローカル版では「会話のふり返り」(決まりで見つかる間違いだけ)と「弱点ドリル」(用意した問題から)が使えます。読み物と質問箱は Claude の版で使えます。</p>
+      <p class="muted small" id="aiLocal" hidden>ローカル版: 読み物は用意した物語・会話(38 本)からレベルと話題で選び、質問箱は用意した答え(よくある質問・文法レッスン・単語)から答えます。ドリルは用意した問題とあなたの間違いから、ふり返りは決まりで見つかる間違いから作ります。</p>
       <div class="mode-chips" id="aiModes" role="radiogroup" aria-label="AI 先生">
         <button type="button" data-mode="read" aria-pressed="true">📖 読み物</button>
         <button type="button" data-mode="drill" aria-pressed="false">🎯 弱点ドリル</button>
@@ -297,7 +297,7 @@
       <div id="scList">
         <div class="mode-chips" id="scLevels" role="radiogroup" aria-label="レベル"></div>
         <details class="custom-scene" id="scCustom">
-          <summary>✨ 自分で場面を作る(AI と自由に)</summary>
+          <summary id="scCustomSummary">✨ 自分で場面を作る(AI と自由に)</summary>
           <label class="field">場面 <input type="text" id="scSituation" placeholder="例: ラーメン屋で注文する / 上司に休みをお願いする" autocomplete="off"></label>
           <label class="field">ナビの役(空欄ならおまかせ) <input type="text" id="scRoleInput" placeholder="例: 店員 / 上司" autocomplete="off"></label>
           <button type="button" class="chip-btn primary-chip" id="scCustomStart">AI と始める</button>

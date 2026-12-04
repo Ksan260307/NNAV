@@ -1103,9 +1103,10 @@ def mount_learning(app: Any, navi: Any) -> None:
         if scenes:
             sc = scenes[0]
             out.append({"kind": "scene", "id": sc["id"], "title": "ロールプレイ: " + sc["title"], "desc": sc["desc"]})
-        if not local() and not s["today"]["reading"]:
-            out.append({"kind": "reading", "title": "AI 先生: あなた専用の読み物",
-                        "desc": "好きな話題で、少しだけ背伸びした英文を読む・聞く・自分の言葉で言い直す"})
+        if not s["today"]["reading"]:
+            out.append({"kind": "reading", "title": "読み物: 用意した物語・会話から" if local() else "AI 先生: あなた専用の読み物",
+                        "desc": "レベルと話題に合う英文を読む・聞く・自分の言葉で言い直す" if local()
+                        else "好きな話題で、少しだけ背伸びした英文を読む・聞く・自分の言葉で言い直す"})
         if not s["today"]["writing"]:
             out.append({"kind": "write", "title": "英作文: 今日あったこと", "desc": "3 文くらいで。ナビが直してくれます"})
         if not s["totals"]["pairs"]:
@@ -1363,9 +1364,7 @@ def mount_learning(app: Any, navi: Any) -> None:
 
     @app.post("/api/learn/roleplay/reply")
     def learn_roleplay_reply(body: RoleplayIn) -> Dict[str, Any]:
-        if local():
-            raise HTTPException(409, "ローカル版では AI のロールプレイは使えません。台本のロールプレイを使ってください")
-        scene = scene_of(body)
+        scene = scene_of(body)                   # ローカル版は台本の流れで相手をする(local_teach.roleplay_reply)
         msgs = talk_of(body)
         system = [{"type": "text", "text": roleplay_system(navi.name, user_level(), scene["title"], scene["desc"],
                                                            scene["role"], [st["task"] for st in scene["steps"]])}]
@@ -1402,11 +1401,7 @@ def mount_learning(app: Any, navi: Any) -> None:
         store.ai_done(scene["id"])
         return {"result": coach_out(r), "goals": goals_of(scene, msgs), "summary": store.summary()}
 
-    # --- AI 先生(Claude を使う。ローカル版はふり返りと弱点ドリルだけ、決まり・用意した問題で)-------------
-    def need_llm(what: str) -> None:
-        if local():
-            raise HTTPException(409, f"ローカル版では{what}は使えません(Claude の版で使えます)")
-
+    # --- AI 先生(Claude を使う。ローカル版は用意した教材と決まりで同じ形を返す: local_teach.py)-------------
     def reading_targets() -> List[str]:
         """読み物に入れてもらう表現: 今日の目標フレーズと、覚えている途中のカード。"""
         out = [c["back"] for c in store.targets_today()]
@@ -1417,7 +1412,6 @@ def mount_learning(app: Any, navi: Any) -> None:
 
     @app.post("/api/learn/reading")
     def learn_make_reading(body: ReadingIn) -> Dict[str, Any]:
-        need_llm("AI の読み物")
         kind = body.kind if body.kind in la.READING_KINDS else "story"
         level, targets, topic = user_level(), reading_targets(), _clean(body.topic, 200)
         try:
@@ -1454,7 +1448,6 @@ def mount_learning(app: Any, navi: Any) -> None:
 
     @app.post("/api/learn/readings/{rid}/retell")
     def learn_retell(rid: str, body: TextIn) -> Dict[str, Any]:
-        need_llm("リテリングの確認")
         try:
             r = store.reading(rid)
         except KeyError:
@@ -1482,7 +1475,6 @@ def mount_learning(app: Any, navi: Any) -> None:
 
     @app.post("/api/learn/ask")
     def learn_ask(body: AskIn) -> Dict[str, Any]:
-        need_llm("質問箱")
         q, ctx = _clean(body.question, 500), _clean(body.context, 800)
         if len(q) < 2:
             raise HTTPException(400, "質問を書いてください")
@@ -1527,13 +1519,15 @@ def mount_learning(app: Any, navi: Any) -> None:
                 raise HTTPException(400, "まだ間違いの記録がありません。ナビと話したり英作文を書いたりすると、ここから問題を作れます")
             focus = "the learner's own recurring mistakes listed below"
             title, lessons = "あなたの間違いから", ll.lessons_for_mistakes(patterns)
-        if local():                              # ローカル版: 用意した問題(文法レッスン)から
-            if body.focus == "topic":
-                need_llm("テーマを指定した問題作り")
+        if local() and body.focus != "topic":    # ローカル版: 自分の間違い + 用意した問題(文法レッスン)から
+            from . import local_teach
+            mine = list(mistakes) + [{"wrong": c["original"], "right": c["corrected"], "pattern": ""}
+                                     for w in store.writings[-5:] for c in w.get("corrections", [])[:3]]
+            own = local_teach.mistake_items(mine, 3) if body.focus == "mistakes" else []
             pool = [lq.prepare_drill(d, store.rng) for lid in (lessons or [x["id"] for x in ll.LESSONS[:6]])
                     for d in ll.lesson_by_id(lid)["drills"]]
             store.rng.shuffle(pool)
-            return {"title": title + "(用意した問題から)", "questions": pool[:n], "fallback": True}
+            return {"title": title + "(用意した問題から)", "questions": (own + pool)[:n], "fallback": True}
         try:
             r = navi.llm.structured(la.drills_system(user_level(), n, lang()),
                                     la.drills_prompt(focus, [f"{m.wrong} -> {m.right} ({m.pattern})" for m in mistakes]
