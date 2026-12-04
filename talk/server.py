@@ -5,6 +5,7 @@ Pages から開いた場合は、画面がこの PC のサーバ (http://127.0.0
 
   GET  /                     会話画面   /learn.html 学ぶ画面   /growth.html 成長画面   /settings.html 設定画面
   GET  /api/health           接続確認
+  GET  /api/hints?text=     ナビの発言の最後の質問への答え方の例 [{en, ja, start}](local_talk.py。どちらの版でも)
   GET  /api/state            会話画面用(名前・直近の会話)
   POST /api/chat             {"text", "source"} → 返事を SSE で少しずつ返す
   POST /api/feedback         {"id", "positive"}
@@ -131,7 +132,7 @@ from .remote import COOKIE, COOKIE_MAX_AGE, RemoteHub, is_loopback
 # 画面 (talk/web) が使う API の版。画面が新しい API を使うようにしたら上げる(common.js の API_VERSION と同じ値)。
 # 画面のファイルは毎回ディスクから読まれるので、コードを更新してサーバを起動し直さないと
 # 「新しい画面 + 古いサーバ」になる。画面はこの値を見て「サーバを起動し直して」と案内する。
-API_VERSION = 15
+API_VERSION = 16
 LOOPBACK_NAMES = {"127.0.0.1", "localhost", "::1"}
 REMOTE_PC_ONLY = {"/api/remote/info", "/api/remote/reissue", "/api/remote/pc", "/api/remote/interim"}
 REMOTE_EVENTS = {"chat_user", "chat_delta", "chat_done", "chat_error", "proactive", "mic_state",
@@ -309,6 +310,12 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
         return {"ok": True, "name": navi.name, "navi": hub.current_id, "app": "navi-english-talk", "api": API_VERSION,
                 "remote": remote.enabled, "llm": "local" if getattr(navi.llm, "local", False) else "claude",
                 "stt": stt.status() if stt is not None else {"engine": "chrome", "ready": False}}
+
+    @app.get("/api/hints")
+    def answer_hints(text: str = "") -> Dict[str, Any]:
+        """💡 答え方のヒント(決まりで作る。LLM は使わない)。"""
+        from . import local_talk
+        return {"hints": local_talk.answer_hints(str(text or "")[:600])}
 
     hearlog = HearingLog(os.path.join(cfg.data_dir, "hearing_log"), cfg.hearing_log_max)
     app.state.hearlog = hearlog

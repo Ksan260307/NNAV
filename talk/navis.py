@@ -31,7 +31,7 @@ from .growth import closeness
 from .journal import atomic_write_json, read_json
 from .navi import TalkNavi
 
-PER_NAVI_FILES = {"state.json", "profile.json", "profile_history.json", "journal.jsonl"}
+PER_NAVI_FILES = {"state.json", "profile.json", "profile_history.json", "journal.jsonl", "local_state.json"}
 MAIN = "main"
 MAX_NAVIS = 12
 # 新しいナビへ引き継ぐ「あなたについて」(名前・呼び方・目的・レベル・メモ・聞き取りの辞書)

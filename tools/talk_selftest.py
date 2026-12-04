@@ -2104,12 +2104,26 @@ def test_learning_plus(tmp: str) -> None:
     check("API: 1 日の XP の目標(10〜500)・目標フレーズをやめる", r["daily_xp"] == 10 and r["targets"] is False
           and c.get("/api/learn/targets").json()["targets"] == [])
 
-    # --- ローカル版: 英作文は決まりで、AI ロールプレイは使えない ---
+    # --- ローカル版: 英作文は決まりで、ロールプレイ(自由に答える)は台本の流れで ---
     lnavi = TalkNavi(Config.load(os.path.join(tmp, "local")), llm=LocalLLM(seed=1))
     lc_ = TestClient(create_app(lnavi, trusted_hosts=["testserver"]))
-    check("ローカル版: AI のロールプレイは 409(台本は使える)",
-          lc_.post("/api/learn/roleplay/reply", json={"scenario": "cafe", "messages": []}).status_code == 409
-          and lc_.get("/api/learn/topics").json()["local"] is True)
+    r = lc_.post("/api/learn/roleplay/reply", json={"scenario": "cafe", "messages": []})
+    check("ローカル版: ロールプレイ(自由に答える)も、台本の流れで相手をする",
+          r.status_code == 200 and r.json()["text"] == "Hi there! What can I get for you today?"
+          and lc_.get("/api/learn/topics").json()["local"] is True, r.text[:200])
+    rp = [{"role": "assistant", "text": "Hi there! What can I get for you today?"},
+          {"role": "user", "text": "Can I get a latte, please?"}]
+    r = lc_.post("/api/learn/roleplay/reply", json={"scenario": "cafe", "messages": rp}).json()
+    check("ローカル版: 答えが伝われば次の段へ・できたことに印", r["text"] == "Sure. What size would you like?"
+          and r["goals"][0]["done"] is True and r["done"] is False, str(r))
+    rp += [{"role": "assistant", "text": r["text"]}, {"role": "user", "text": "I want go a medium one."}]
+    rv = lc_.post("/api/learn/roleplay/review", json={"scenario": "cafe", "messages": rp})
+    check("ローカル版: ロールプレイのふり返りも決まりで(直し・よかったところ)", rv.status_code == 200
+          and [x["corrected"] for x in rv.json()["result"]["corrections"]] == ["want to go"]
+          and rv.json()["result"]["good_points"], rv.text[:300])
+    r = lc_.post("/api/learn/roleplay/reply", json={"situation": "ラーメン屋で注文する", "role": "", "messages": []})
+    check("ローカル版: 自分で作った場面は、近い場面の流れで", r.status_code == 200
+          and r.json()["text"] == "Hi, welcome! How many people?", r.text[:200])
     e = lc_.post("/api/learn/write", json={"text": "My sister like cats. I went to there last year."}).json()["entry"]
     check("ローカル版: 英作文は決まりで直す", e["corrected"] == "My sister likes cats. I went there last year."
           and len(e["corrections"]) == 2 and e["comment"])
@@ -2283,9 +2297,28 @@ def test_learning_ai(tmp: str) -> None:
     # --- ローカル版 ---
     lnavi = TalkNavi(Config.load(os.path.join(tmp, "local")), llm=LocalLLM(seed=2))
     lc_ = TestClient(create_app(lnavi, trusted_hosts=["testserver"]))
-    check("ローカル版: 読み物・質問箱・テーマ指定のドリルは 409",
-          lc_.post("/api/learn/reading", json={}).status_code == 409 and lc_.post("/api/learn/ask", json={"question": "hi?"}).status_code == 409
-          and lc_.post("/api/learn/aidrills", json={"focus": "topic", "text": "for と to"}).status_code == 409)
+    r = lc_.post("/api/learn/reading", json={"topic": "猫", "kind": "article"})
+    rd = r.json().get("reading", {}) if r.status_code == 200 else {}
+    check("ローカル版: 読み物は用意した物語・会話から(話題・種類・レベルで選ぶ)", r.status_code == 200
+          and rd["title"] == "A Café with Cats" and len(rd["sentences"]) == len(rd["translations"]) >= 6
+          and len(rd["questions"]) == 3 and rd["glossary"] and rd["key_points"], r.text[:300])
+    r2 = lc_.post("/api/learn/reading", json={"topic": "猫", "kind": "article"}).json()["reading"]
+    check("ローカル版: 同じ読み物は続けて選ばない(読んだ題はナビのフォルダに)", r2["title"] != rd["title"]
+          and "A Café with Cats" in lnavi.llm.read_titles
+          and os.path.exists(lnavi.cfg.file("local_state.json")))
+    rt = lc_.post(f"/api/learn/readings/{rd['id']}/retell",
+                  json={"text": "There is a cafe with eight cats near Sakura Station. The owner saved the cats."})
+    check("ローカル版: リテリングは大事な点がいくつ入ったかで", rt.status_code == 200
+          and len(rt.json()["result"]["covered"]) == 2 and rt.json()["result"]["missed"], rt.text[:300])
+    r = lc_.post("/api/learn/ask", json={"question": "for と to の違いは?"})
+    check("ローカル版: 質問箱は用意した答えから(例文・次の質問つき)", r.status_code == 200
+          and "for" in r.json()["entry"]["answer"] and len(r.json()["entry"]["examples"]) >= 2
+          and r.json()["entry"]["followups"], r.text[:300])
+    r = lc_.post("/api/learn/ask", json={"question": "この文は合ってる? I want go to Kyoto."}).json()["entry"]
+    check("ローカル版: 質問箱で英文を確かめる(文法の決まり)", "want to go" in r["answer"], r["answer"])
+    r = lc_.post("/api/learn/aidrills", json={"focus": "topic", "text": "for と to"})
+    check("ローカル版: テーマ指定のドリルは用意した教材から集める", r.status_code == 200
+          and len(r.json()["questions"]) >= 4 and "for と to" in r.json()["title"], r.text[:300])
     lnavi.memory.add_mistake("third-person -s", "he go", "he goes", 1)
     r = lc_.post("/api/learn/aidrills", json={"focus": "mistakes"}).json()
     check("ローカル版: 弱点ドリルは用意した問題から(間違いに合うレッスン)", r["fallback"] is True and len(r["questions"]) == 8
@@ -2295,7 +2328,9 @@ def test_learning_ai(tmp: str) -> None:
     r = lc_.post("/api/learn/debrief", json={}).json()
     check("ローカル版: 会話のふり返りは決まりで", {x["corrected"] for x in r["entry"]["corrections"]} == {"He goes", "I agree"}
           and r["entry"]["local"] is True)
-    check("ローカル版: おすすめに読み物を出さない", "reading" not in [x["kind"] for x in lc_.get("/api/learn/home").json()["recommend"]])
+    rec = {x["kind"]: x for x in lc_.get("/api/learn/home").json()["recommend"]}
+    check("ローカル版: おすすめの読み物は「用意した物語・会話から」",
+          "reading" not in rec or rec["reading"]["title"] == "読み物: 用意した物語・会話から", str(rec.get("reading")))
 
     # --- 画面 ---
     web = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "talk", "web")
@@ -3201,7 +3236,7 @@ def test_navi_learning2(tmp: str) -> None:
     from talk.server import API_VERSION, create_app
 
     c = TestClient(create_app(navi, trusted_hosts=["testserver"]))
-    check("API の版 15", API_VERSION == 15 and c.get("/api/health").json()["api"] == 15)
+    check("API の版 16", API_VERSION == 16 and c.get("/api/health").json()["api"] == 16)
     r = c.post("/api/memory/topic/forget", json={"text": "soccer"})
     check("API: 話題を消す", r.status_code == 200 and "soccer" not in mem.topics)
     r = c.post("/api/memory/moment/forget", json={"id": mem.moments[0]["id"]})
@@ -3977,6 +4012,380 @@ def test_navi_growth2(tmp: str) -> None:
     check("成長画面: いまの段階になった日", "since" in st3["stage"])
 
 
+# ---------------------------------------------------------------------------
+# ローカル版の充実(docs/local_mode.md の 500 項目)
+# ---------------------------------------------------------------------------
+GRAMMAR_POS_LOCAL = [
+    ("I want go to Kyoto.", "want to go"), ("I'd like eat sushi.", "like to eat"), ("Would you like go with me?", "like to go"),
+    ("I need buy a new phone.", "need to buy"), ("I want you come to my party.", "want you to come"),
+    ("You must to study.", "must study"), ("I can swimming.", "can swim"), ("I'll going there.", "I'll go"),
+    ("I didn't can sleep.", "couldn't"), ("I will can speak English.", "will be able to"),
+    ("I can't be able to go.", "can't go"), ("I didn't wanted to go.", "didn't want"), ("I can played the piano.", "can play"),
+    ("I want to visited Paris.", "to visit"), ("Did you enjoyed the trip?", "Did you enjoy"), ("Did you went there?", "Did you go"),
+    ("She doesn't likes fish.", "doesn't like"), ("He can speaks English.", "can speak"), ("Does he likes it?", "Does he like"),
+    ("I want to going home.", "want to go"), ("I used to going there.", "used to go"), ("I teached English.", "taught"),
+    ("I buyed a book.", "bought"), ("I was went to the park.", "I went"), ("before go to bed", "before going"),
+    ("How about go to the beach?", "How about going"), ("Thank you for come.", "for coming"),
+    ("I finished to read the book.", "finished reading"), ("I like play tennis.", "like playing"),
+    ("I love read books.", "love reading"), ("I'm good at swim.", "good at swimming"),
+    ("I'm interested in to learn English.", "interested in learning"), ("I'm used to get up early.", "used to getting"),
+    ("How do you think about it?", "What do you think"), ("What means 'otsukare'?", "What does 'otsukare' mean?"),
+    ("Do you know where is the station?", "where the station is"), ("Do you know what time is it?", "what time it is"),
+    ("I don't know what should I do.", "what I should do"), ("I like very much sushi.", "I like sushi very much"),
+    ("I'm very looking forward to it.", "really looking forward"), ("I have ever been to Kyoto.", "I have been to Kyoto"),
+    ("I'm living in Tokyo since 2020.", "I've been living in Tokyo since"), ("I know him since high school.", "I've known him since"),
+    ("I've been to Kyoto last year.", "I went to Kyoto last year"), ("I have seen him two days ago.", "I saw him two days ago"),
+    ("I go to Kyoto last week.", "I went to Kyoto last week"), ("My sister go to Tokyo yesterday.", "My sister went to Tokyo"),
+    ("I came here before two years.", "two years ago"), ("I went to the America.", "to America."),
+    ("I have a homework today.", "some homework"), ("I'm student.", "I'm a student"), ("He is engineer.", "an engineer"),
+    ("I'm a Japanese.", "I'm Japanese"), ("He is a my friend.", "is my friend"), ("Do you have a time now?", "have time"),
+    ("I go to an university.", "a university"), ("I ate a ice cream.", "an ice cream"), ("It's an good idea.", "a good"),
+    ("I have three childrens.", "children"), ("One of my friend lives in Osaka.", "One of my friends"),
+    ("I study every days.", "every day"), ("I have two brother and a sister.", "two brothers"), ("this days", "these days"),
+    ("How many money do you have?", "How much money"), ("I don't have many time to study.", "a lot of time"),
+    ("Most of people like it.", "Most people"), ("Almost people like sushi.", "Most people"),
+    ("I did the most of the work.", "did most of"), ("I have a lots of friends.", "a lot of"),
+    ("There is many people.", "There are many"), ("The news are good.", "news is"), ("It's more easy than English.", "easier than"),
+    ("This is the most cheap one.", "the cheapest"), ("He is taller then me.", "taller than"),
+    ("We arrived to the hotel.", "arrived at the hotel"), ("I arrived to Tokyo.", "arrived in Tokyo"),
+    ("I go to school by walk.", "on foot"), ("I study at the morning.", "in the morning"), ("I work in night.", "at night"),
+    ("I play golf in weekend.", "on the weekend"), ("I was born in July 4th.", "on July 4th"),
+    ("I'll go there on October.", "in October"), ("He was born at 1990.", "born in 1990"), ("Sorry for late.", "for being late"),
+    ("My house is near from the station.", "near the station"), ("It's close from here.", "close to here"),
+    ("I agree you.", "agree with you"), ("I agree with you opinion.", "with your opinion"),
+    ("during I was in Kyoto", "while I was"), ("While the summer vacation, I went to Hawaii.", "During the summer vacation"),
+    ("Let me explain about the plan.", "explain the plan"), ("He mentioned about it.", "mentioned it"),
+    ("Please contact with me.", "contact me"), ("Will you marry with me?", "marry me"), ("I returned back home.", "returned home"),
+    ("I've been to there.", "been there"), ("I came back to home.", "back home"), ("I want to visit to Kyoto.", "visit Kyoto"),
+    ("I attended to the meeting.", "attended the meeting"), ("He entered into the room.", "entered the room"),
+    ("I joined to the club.", "joined the club"), ("He approached to me.", "approached me"),
+    ("She resembles to her mother.", "resembles her"), ("We lack of time.", "We lack time"), ("I asked to him.", "asked him"),
+    ("He told to me the story.", "told me"), ("Let's to go!", "Let's go"), ("It makes me to feel good.", "makes me feel"),
+    ("I have 20 years old.", "I am 20 years old"), ("I'm 25 years.", "25 years old"), ("Can you borrow me your pen?", "lend me"),
+    ("He said me the answer.", "told me"), ("Please teach me your email address.", "tell me your email"),
+    ("I made a photo.", "took a photo"), ("I did a mistake.", "made a mistake"), ("I made my homework.", "did my homework"),
+    ("We did a party.", "had a party"), ("Please open the TV.", "turn on the TV"), ("I don't want to loose.", "to lose"),
+    ("Your welcome!", "You're welcome"), ("I should of called.", "should have"), ("Thanks God!", "Thank God"),
+    ("I study English everyday.", "every day"), ("I'm so boring.", "so bored"), ("I'm worry about it.", "I'm worried about"),
+    ("I'm enjoy the party.", "I enjoy"), ("I'm not agree.", "I don't agree"), ("It's beautifull.", "beautiful"),
+    ("See you tommorow!", "tomorrow"), ("He has two childs.", "children"),
+    ("We want visit to Nara next time.", "We want to visit Nara"),
+]
+GRAMMAR_NEG_LOCAL = [
+    "I want to go.", "I want help.", "I need sleep.", "I need help with this.", "Nobody need know.", "I want work that pays well.",
+    "I want make-up for the party.", "I'd like to go.", "Would you like to go?", "We want live music.", "I want you to come.",
+    "I want you all to come.", "I need travel insurance.", "I hope so.", "I want it.",
+    "It can to some extent help.", "the will to live", "Would shopping be fun?", "Will eating late make me fat?",
+    "Can running help?", "I'm going to go.", "I will be going.", "I'll be there.",
+    "I didn't go.", "I can play the piano.", "I used to go there.", "I'm used to going there.", "I'm not used to eating natto.",
+    "I got used to it.", "It is used to make bread.", "The money was used to buy food.", "We could found a company.",
+    "We will fell the tree.", "Did you know he went?", "Do you know what she likes?", "Why do you think she likes it?",
+    "What does it mean?", "He doesn't like it.", "Free will played a role.", "Might makes right.", "The can has a dent.",
+    "I would, had I known, have come.", "I was told to wait.", "I was left alone.", "I was found by my friend.",
+    "I was given a book.", "I didn't use to like it.", "Did you use to live here?", "I look forward to seeing you.",
+    "I'm going to swimming lessons.", "I went to swimming class.",
+    "Shake well before use.", "Avoid screens before sleep.", "after work", "after school", "after clean water arrived",
+    "I like fish.", "I like talk shows.", "I love travel.", "I love dance.", "I like make-up.", "I need a stop watch.",
+    "I'd like to play tennis.", "I quit to study abroad.", "I practice to improve.", "I stopped to eat lunch.",
+    "I'm interested in travel.", "I'm interested in Go.", "I'm interested in live music.", "Thanks for the invite.",
+    "Thank you for your help.", "How about the play?", "What about lunch?", "I'm good at it.", "This looks good in English.",
+    "He's good in that role.", "I like playing tennis.", "I feel like going.",
+    "How do you think we should do it?", "What do you think?", "How do you feel about it?", "What means the most to you?",
+    "I know where the station is.", "Where is the station?", "Do you know what time it is?", "I don't know what I should do.",
+    "I don't know. What should I do?", "I like it very much.", "I'm very much looking forward to it.",
+    "Have you ever been to Kyoto?", "This is the best movie I have ever seen.", "All I've ever wanted is this.",
+    "It's the first time I've ever been here.", "I've lived here since 2020.", "I know, since you told me.",
+    "I know since you told me.", "I've had it since last year.", "I've been waiting since yesterday.",
+    "I went to Kyoto last year.", "I have been to Kyoto three times.", "I'll finish it before two days.",
+    "I came here two years ago.", "I'm living in Tokyo now.", "I've known him since high school.",
+    "I see you came yesterday.", "I eat the cake you bought yesterday.", "I go to the gym every day since last year.",
+    "I usually go there, but last week I didn't.", "I'll go there next week.", "I go there every week.", "I read a book yesterday.",
+    "I have the book my mom gave me yesterday.", "I want to go there because last year it was fun.",
+    "The Japan Times is a newspaper.", "the Tokyo Olympics", "the Kyoto Protocol", "the Japan of the 1980s",
+    "I went to Japan.", "a homework assignment", "a news story", "an information desk", "a knowledge of English",
+    "I'm a student.", "I'm student council president.", "I'm Doctor Who.", "I'm Japanese.", "We are Japanese.",
+    "He is my friend.", "Did you have a good time?", "Do you have the time?", "a university", "an hour", "an apple",
+    "a European country", "a one-time offer", "a US company", "an honest man", "an MBA", "a his-and-hers towel",
+    "the children", "the peoples of Asia", "He putted well.", "broad-leaved trees", "My hair got singed.",
+    "One of my friends lives in Osaka.", "one of my friend's books", "one of my friend groups", "one of my favorite movies",
+    "every day", "every two days", "every people has its own culture", "two brothers", "a two year old child",
+    "a three day trip", "a 5 minute walk", "a lot of time", "some friend of yours", "these days",
+    "the reason that people like it", "I think that people are kind.", "this guy's car", "How much money do you have?",
+    "many times", "many coffee shops", "many fun things", "Many work from home.", "many time zones", "most of my friends",
+    "most of the students", "Almost everyone likes it.", "He's almost Japanese.", "make the most of it", "lots of friends",
+    "There's lots of food.", "There is some water.", "There are many people.", "How much money are you spending?",
+    "How much homework were you given?", "The news is good.",
+    "We need more light.", "more cold water", "more hard work", "more fast food", "more new friends", "It's easier than English.",
+    "the most hard-working person", "Things were better then.", "She was older then.", "It was better then, the second time.",
+    "They arrived to find the door locked.", "I can get there by walking.", "at the morning meeting", "I woke up in the night.",
+    "in weekend traffic", "in May 2024", "on August 1st", "a book on June", "I'm counting on April.", "on May 5th",
+    "at 2000 yen", "Sorry for the late reply.", "near the station", "close to here", "I agree, you are right.",
+    "I agree with you.", "It's different with cats.", "It's the same with me.", "while the meeting was going on",
+    "while I was in Kyoto", "during the summer vacation",
+    "explain the plan", "There was no mention about it.", "I lost contact with him.", "We have no contact with them.",
+    "I came into contact with it.", "She is married with two kids.", "the return trip", "I've been there.",
+    "the back to home page", "I visited to see my grandma.", "a visit to Kyoto", "attend to the meeting arrangements",
+    "I entered in the school competition.", "join in the fun", "his approach to me was strange", "We lack time.",
+    "the question was asked to me", "the secret was told to him", "We made them to order.", "I was made to wait.",
+    "Help me to understand.", "I'm 20 years old.", "I'm 20 years into my career.", "He's 3 years older.",
+    "I borrowed them from the library.", "Say them aloud.", "teach me your language", "make pictures", "do homework",
+    "do my homework", "Please close the laptop.", "Please close the TV cabinet.", "It's not loose.", "The knot is loose.",
+    "You're welcome.", "your welcome speech", "It could of course rain.", "Thank God!", "everyday life", "an everyday thing",
+    "I'm bored.", "They are boring.", "They are shock troops.", "You are a bore.", "I'm worried about it.",
+    "We are go for launch.", "I'm like, no way.", "I'm Miss Tanaka.", "I'm mean sometimes.", "I disagree.",
+    "My sister likes tennis. I went to Kyoto last week. The interview went well!",
+]
+
+
+def test_local_mode(tmp: str) -> None:
+    """ローカル版(LLM を使わない)の充実: 決まりの添削・ロールプレイ・読み物・質問箱・ドリル・ふり返り・ヒント・保存。"""
+    print("[local mode]")
+    import random as _random
+
+    import talk_main
+    from talk import grammar
+    from talk import learn as lr
+    from talk import learn_ai as la
+    from talk import learn_content as lc
+    from talk import local_ja as lj
+    from talk import local_talk as lt
+    from talk import local_teach as lte
+    from talk.llm import AskAnswer, DebriefResult, DrillSet, ReadingPassage, RetellResult
+    from talk.local_llm import LocalLLM
+
+    os.makedirs(tmp, exist_ok=True)
+
+    # --- 文法の決まり(正しい英語を間違いと言わない)---
+    miss = [(t, grammar.fix(t)) for t, want in GRAMMAR_POS_LOCAL if want not in grammar.fix(t)]
+    check(f"文法(追加): よくある間違い {len(GRAMMAR_POS_LOCAL)} 文をすべて直す", not miss, str(miss[:5]))
+    false = [(t, grammar.check(t, 10)) for t in GRAMMAR_NEG_LOCAL if grammar.check(t, 10)]
+    check(f"文法(追加): まぎらわしい正しい文 {len(GRAMMAR_NEG_LOCAL)} 文を間違いと言わない", not false, str(false[:3]))
+    check("文法: 決まりは 140 個以上", len(grammar.RULES) >= 140, str(len(grammar.RULES)))
+    check("文法: 直したあとに見つかる間違いも直す(want visit to → want to visit)",
+          grammar.fix("We want visit to Nara.") == "We want to visit Nara.")
+    check("文法: 過去の時(last week)と一緒の「いまの形」は、三人称の -s より先に過去形へ",
+          grammar.fix("My sister go to Tokyo yesterday.") == "My sister went to Tokyo yesterday.")
+    texts = ([en for r in lte.READINGS for en, _ in r["lines"]] + [p for r in lte.READINGS for p in r["points"]]
+             + [ex[0] for f in lte.FAQ for ex in f.get("ex", [])]
+             + [st["navi"] for sc in lte.GENERIC_SCENES.values() for st in sc["steps"]]
+             + [en for en, _ in lt.JOKES] + [str(q[0]) for t in lt.TOPICS for q in t["qs"]])  # type: ignore[index]
+    bad = [(t, grammar.check(t, 3)) for t in texts if grammar.check(t, 3)]
+    check(f"文法: ローカル版の英語({len(texts)} 文)に指摘が出ない", not bad, str(bad[:3]))
+
+    # --- ロールプレイ(台本の流れ・よくある流れ)---
+    sc = lc.scenario_by_id("cafe")
+    sys_cafe = lr.roleplay_system("Navi", "A2", sc["title"], sc["desc"], sc["role"], [s["task"] for s in sc["steps"]])
+    check("ロールプレイ: 台本の場面は題で見つける", lte.scene_for(sys_cafe)["id"] == "cafe")
+    free = lambda sit, role="(choose a fitting role)": lr.roleplay_system("Navi", "A2", sit, "", role, [])  # noqa: E731
+    check("ロールプレイ: 自分で作った場面は、手がかりの言葉で近い流れに",
+          lte.scene_for(free("ラーメン屋で注文する"))["id"] == "food" and lte.scene_for(free("空港でチェックイン"))["id"] == "airport"
+          and lte.scene_for(free("友だちと話す"))["id"] == "talk")
+    check("ロールプレイ: 英語の手がかりは単語で見る(chocolate の late に当たらない)",
+          lte.scene_for(free("Buying chocolate at a shop"))["id"] == "shop")
+    msgs = [{"role": "user", "content": "[The role-play starts now. Say your first line as clerk.]"}]
+    flow = []
+    for said in ("Can I get a latte, please?", "A medium, please.", "For here, please.", "No, that's all. Thanks.",
+                 "By card, please.", "Thank you!"):
+        msgs.append({"role": "assistant", "content": lte.roleplay_reply(sys_cafe, msgs, _random.Random(1))})
+        msgs.append({"role": "user", "content": said})
+        flow.append(msgs[-2]["content"])
+    end = lte.roleplay_reply(sys_cafe, msgs, _random.Random(1))
+    check("ロールプレイ: 答えが伝われば次の段へ進み、最後は [END] で終える",
+          flow[:3] == ["Hi there! What can I get for you today?", "Sure. What size would you like?", "For here or to go?"]
+          and end.endswith("[END]") and end.startswith("You're welcome!"), str(flow + [end]))
+    m2 = msgs[:2] + [{"role": "user", "content": "Sorry?"}]
+    check("ロールプレイ: 聞き返されたら同じことを言い直す", lte.roleplay_reply(sys_cafe, m2).startswith("Sure, no problem."))
+    m3 = msgs[:2] + [{"role": "user", "content": "ラテをください"}]
+    check("ロールプレイ: 日本語には英語で言うよう促す", lte.roleplay_reply(sys_cafe, m3).startswith("Sorry, I only speak English."))
+    m4 = msgs[:2] + [{"role": "user", "content": "Sorry, I have to go. Bye!"}]
+    check("ロールプレイ: 帰るときは場面を閉じる", lte.roleplay_reply(sys_cafe, m4).endswith("[END]"))
+
+    # --- 添削(英作文・ロールプレイのふり返り)---
+    r = lte.coach(lr.write_system("Navi", "A2", "free", "日本語"),
+                  "I go to Kyoto last week. My sister like temples. We want visit to Nara next time. It was very fun!")
+    check("添削: 直した文・直し・よかったところ・ひとこと・レベル", r.corrected_text ==
+          "I went to Kyoto last week. My sister likes temples. We want to visit Nara next time. It was very fun!"
+          and len(r.corrections) == 3 and r.good_points and r.comment and r.level in ("A1", "A2"), str(r))
+    r = lte.coach(lr.roleplay_review_system("A2", "At a Café", "日本語"), "partner: Would you like anything else?\nlearner: No.\nlearner: I want a latte.")
+    check("添削: ロールプレイはていねいな言い方を勧める(No. → No, thank you.)",
+          ("No.", "No, thank you.") in [(b.original, b.better) for b in r.better] and r.corrected_text == "", str(r.better))
+    check("添削: 短い英文はレベルを決めない", lte.estimate_level("Hi.") == "unknown")
+
+    # --- 読み物・リテリング ---
+    rs = lte.all_readings()
+    titles = [x["title"] for x in rs]
+    outs = [la.reading_out(lte.reading(x["level"], x["kind"], avoid=[t for t in titles if t != x["title"]],
+                                       rng=_random.Random(i)), []) for i, x in enumerate(rs)]
+    check(f"読み物: 用意した {len(rs)} 本はどれも画面の形の確かめに通る", len(rs) >= 38 and all(outs)
+          and [o["title"] for o in outs] == titles, str(len(rs)))
+    rp = lte.reading_from(la.reading_system("Navi", "A2", "story", False, "日本語"),
+                          la.reading_prompt("猫", "story", [], []), [], _random.Random(1))
+    check("読み物: 話題(日本語でも)で選ぶ", isinstance(rp, ReadingPassage) and "Cat" in rp.title, rp.title)
+    rp2 = lte.reading_from(la.reading_system("Navi", "A2", "story", False, "日本語"),
+                           la.reading_prompt("猫", "story", [], []), [rp.title], _random.Random(1))
+    check("読み物: 読んだものは選ばない", rp2.title != rp.title)
+    def picks(lo: int, hi: int) -> set:
+        return {lte.pick_reading("A1", "email", length=(lo, hi), rng=_random.Random(i))["title"] for i in range(8)}
+    check("読み物: 「長めにする」と、頼まれた長さに近いものを選ぶ",
+          picks(90, 135) < picks(60, 90) or picks(90, 135) != picks(60, 90), str(picks(90, 135)))
+    kp = ["A café near Sakura Station has eight cats.", "The owner saved the cats from the street."]
+    rr = lte.retell_from(la.retell_prompt("...", kp, "There is a cafe with eight cats near Sakura Station."))
+    check("リテリング: 言えた点・抜けた点・お手本", isinstance(rr, RetellResult) and rr.covered == kp[:1]
+          and rr.missed == kp[1:] and rr.model, str(rr))
+
+    # --- 質問箱 ---
+    miss = [f["q"] for f in lte.FAQ if lte.faq_match(f["q"]) is not f]
+    check(f"質問箱: 用意した {len(lte.FAQ)} 問は、その問いで見つかる", not miss, str(miss))
+    a = lte.ask_from(la.ask_prompt("「お腹すいた」は英語で?", ""))
+    check("質問箱: 日本語 → 英語の言い方", isinstance(a, AskAnswer) and "I'm hungry." in a.answer, a.answer)
+    a = lte.ask("What does 'hang in there' mean?")
+    check("質問箱: 英語の意味", "がんばって" in a.answer, a.answer)
+    a = lte.ask("この文は合ってる? Do you know where is the station?")
+    check("質問箱: 英文を確かめる(文法の決まり)", "where the station is" in a.answer, a.answer)
+    a = lte.ask("受け身について教えて")
+    check("質問箱: 文法レッスンの説明", "過去分詞" in a.answer and a.examples, a.answer)
+    a = lte.ask("量子力学とは?")
+    check("質問箱: わからない質問には、聞けることを案内する", "ローカル版" in a.answer and a.followups, a.answer)
+    check("質問箱: 画面の形の確かめに通る", la.ask_out(lte.ask("make と do の違いは?"))["answer"])
+
+    # --- 弱点ドリル・ふり返り ---
+    ds = lte.drills_from(la.drills_system("A2", 8, "日本語"), la.drills_prompt("for と to", [], [], []), _random.Random(1))
+    qs = la.drills_out(ds, 8, _random.Random(1))
+    check("ドリル: テーマに合う用意した問題(画面の形の確かめに通る)", isinstance(ds, DrillSet) and len(qs) == 8
+          and "for と to" in ds.title, ds.title)
+    mi = lte.mistake_items([{"wrong": "He go to school.", "right": "He goes to school.", "pattern": "third-person -s"}], 3)
+    check("ドリル: 自分の間違いを直す問題", mi and mi[0]["type"] == "fix" and mi[0]["answer"] == "He goes to school.", str(mi))
+    db = lte.debrief("learner: He go to school.\nnavi: Oh, he goes to school?\nlearner: I am agree.\nlearner: I like soccer.")
+    check("ふり返り: 決まりで見つかる直し・使える表現・次の目標", isinstance(db, DebriefResult)
+          and {c.corrected for c in db.corrections} == {"He goes", "I agree"} and db.useful and db.next_goal
+          and la.debrief_out(db)["summary"], str(db.corrections))
+    check("ふり返り: 新しい種類の間違いにも次の目標", "to + verb" in lte.GOAL_FOR and "-ing" in lte.GOAL_FOR)
+    st = lte.stats()
+    check("ローカル版の材料: 読み物 38・質問 34・場面 24", st["readings"] >= 38 and st["faq"] >= 34 and st["scenes"] >= 24, str(st))
+
+    # --- 会話: 聞いた名前を覚える(ナビのフォルダに保存)・忘れる ---
+    cfg = Config.load(os.path.join(tmp, "talk"))
+    navi = TalkNavi(cfg, llm=LocalLLM(seed=3))
+    list(navi.chat("Hi! My name is Ken."))
+    replies = [next(e for e in navi.chat(t) if e["type"] == "done")["text"] for t in
+               ("I'm tired today.", "I ate a lot of sushi.", "It was good.")]
+    check("会話: 名前を聞いたあと、名前を聞き直さない", navi.llm.heard_name == "Ken"
+          and not any("What's your name?" in x for x in replies), str(replies))
+    navi.save()
+    lo2 = LocalLLM(seed=4)
+    lo2.attach(navi)
+    check("会話: 聞いた名前はナビのフォルダに保存し、次に起動しても覚えている", lo2.heard_name == "Ken")
+    lo2.forget("user", "name", None)
+    check("会話: 覚えたことを忘れると、聞いた名前も忘れる", lo2.heard_name == "" and lo2.name_asks == 0)
+    from talk import local_llm as _ll
+    check("会話: 「Hi, I'm Ken.」「I am Yuki!」も名前として聞く",
+          [_ll._find_name(x) for x in ("Hi, I'm Ken.", "I am Yuki!", "I'm Ken and I'm from Osaka.")] == ["Ken", "Yuki", "Ken"])
+    check("会話: 「I'm Japanese.」「I'm Fine, thanks.」「I'm going to…」は名前にしない",
+          not any(_ll._find_name(x) for x in ("I'm Japanese.", "I'm Fine, thanks.", "I'm Tired.", "I'm going to Tokyo.",
+                                              "I'm Ken's sister.", "I'm From Tokyo.")))
+
+    # --- 答え方のヒント(/api/hints)---
+    hs = lt.answer_hints("What did you do last weekend?")
+    check("ヒント: ナビの質問への答え方の例(英語・日本語・書き出し)", hs and all(h["en"] and h["ja"] and h["start"] for h in hs), str(hs))
+    check("ヒント: 質問でなければ出さない", lt.answer_hints("That sounds fun.") == [])
+    # ブラウザで見つかった: 「I want pay by card.」を直さず「Could I get pay by card」にした・Thank you so much の so をほめた
+    from talk import grammar as _g
+    from talk import local_teach as _lteach
+    check("文法: want / need + 動詞(pay・stay など)にも to を付ける",
+          [_g.fix(x) for x in ("I want pay by card.", "I want stay here.", "I need relax.", "She wants explain it.")]
+          == ["I want to pay by card.", "I want to stay here.", "I need to relax.", "She wants to explain it."])
+    check("文法: want + 名詞・形容詞(pay raise・live music・more sleep)は間違いにしない",
+          not any(_g.check(x) for x in ("I want a pay raise.", "We want equal pay.", "I want live music.",
+                                        "I need more sleep.", "I want close friends.", "I need rest.", "I want help.",
+                                        "I want the pay to be fair.")))
+    rv = _lteach.better_lines(["I want pay by card.", "I want coffee.", "I want eat here."], polite=True)
+    check("ロールプレイ: 「I want + 動詞」を Could I get にしない(I want coffee. はていねいに)",
+          [b for _, b, _ in rv] == ["Could I get coffee, please?"], str(rv))
+    check("ロールプレイ: Thank you so much の so は「文をつなげた」とほめない",
+          _lteach.joined_with("Thank you so much! It was so good.") == ""
+          and _lteach.joined_with("It was raining, so I stayed home.") == "so"
+          and _lteach.joined_with("When is it? I'll go after school.") == ""
+          and _lteach.joined_with("When I was a child, I lived in Osaka.") == "when"
+          and not any("so を使って" in g for g in _lteach.good_points("Thank you so much!", [], spoken=True)))
+    check("ヒント: ジョークのなぞなぞ(答えを言ったあと)には出さない",
+          all(lt.answer_hints(en) == [] for en, _ in lt.JOKES)
+          and lt.answer_hints("Why did the computer go to the doctor? Because it had a virus! "
+                              "It's always nice talking with you.") == []
+          and lt.answer_hints("Sure! What do you call a fish with no eyes? A fsh!") == []
+          and lt.answer_hints("Why is the sky blue? Because of the light!") == [])
+    check("ヒント: 質問のあとに短いひとことがあっても出す",
+          bool(lt.answer_hints("What's your favorite food? Mine is sushi!"))
+          and bool(lt.answer_hints("Why do you like it?")) and bool(lt.answer_hints("How was it? 😊")))
+    try:
+        from fastapi.testclient import TestClient
+
+        from talk.server import create_app
+    except Exception as exc:  # noqa: BLE001
+        print(f"  skip api ({exc})")
+    else:
+        c = TestClient(create_app(navi, trusted_hosts=["testserver"]))
+        j = c.get("/api/hints", params={"text": "Nice! What's your favorite food?"}).json()
+        check("API: /api/hints はナビの最後の質問への答え方",
+              bool(j["hints"]) and all(h["en"] and h["ja"] for h in j["hints"]), str(j))
+        check("API: /api/hints は長い文も受け付ける(後ろ 600 字)", c.get("/api/hints", params={"text": "x" * 5000}).status_code == 200)
+
+    # --- 起動: CLI も API キーもなければローカル版で始める ---
+    import talk.llm_cli as llm_cli
+
+    saved = {k: os.environ.pop(k) for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN") if k in os.environ}
+    real = llm_cli.ClaudeCodeLLM
+
+    class _NoCLI:
+        def __init__(self, *a, **k) -> None:  # type: ignore[no-untyped-def]
+            raise llm_cli.CLIError("Claude Code CLI が見つかりません")
+
+    try:
+        llm_cli.ClaudeCodeLLM = _NoCLI  # type: ignore[misc,assignment]
+        cfg_a = Config.load(os.path.join(tmp, "auto"))
+        cfg_a.backend = "auto"
+        check("起動: 自動(auto)で CLI も API キーもなければローカル版", isinstance(talk_main.make_llm(cfg_a), LocalLLM))
+        cfg_a.backend = "cli"
+        try:
+            talk_main.make_llm(cfg_a)
+            exited = False
+        except SystemExit:
+            exited = True
+        check("起動: cli を指定して CLI がなければ止まる(ローカル版にしない)", exited)
+    finally:
+        llm_cli.ClaudeCodeLLM = real  # type: ignore[misc]
+        os.environ.update(saved)
+
+    # --- 翻訳(ローカル版の訳)---
+    check("翻訳: 用意した英文は訳せる", lj.sentence_ja(lte.READINGS[0]["lines"][0][0]) == lte.READINGS[0]["lines"][0][1])
+
+    # --- 画面 ---
+    web = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "talk", "web")
+    chat_js = open(os.path.join(web, "assets", "chat.js"), encoding="utf-8").read()
+    learn_js = open(os.path.join(web, "assets", "learn.js"), encoding="utf-8").read()
+    ai_js = open(os.path.join(web, "assets", "learn-ai.js"), encoding="utf-8").read()
+    settings = open(os.path.join(web, "settings.html"), encoding="utf-8").read()
+    check("画面: 会話に 💡 答え方のヒント(設定で止められる)", "/api/hints" in chat_js and "showHints" in chat_js
+          and 'id="hintsToggle"' in settings)
+    check("画面: ローカル版でもロールプレイ(自由に答える)・自分で作る場面を出す", "自由に答える" in learn_js
+          and "scCustomSummary" in learn_js and "$(\"scCustom\").hidden = !!L.home.local" not in learn_js)
+    check("画面: ローカル版でも読み物・質問箱・テーマのドリルを使える", "disabled = AI.local" not in ai_js
+          and "読み物を選ぶ" in ai_js)
+
+    # --- ターミナルの道具 ---
+    import io as _io
+    from contextlib import redirect_stdout
+
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import talk_local_chat
+
+    buf = _io.StringIO()
+    with redirect_stdout(buf):
+        talk_local_chat.main(["--stats"])
+    check("道具: talk_local_chat.py --stats で材料の数", "文法の決まり" in buf.getvalue() and "読み物" in buf.getvalue())
+    check("道具: ターミナルの 1 往復", "Ken" in talk_local_chat.say(talk_local_chat.make_navi(os.path.join(tmp, "tool")),
+                                                                   "Hi, I'm Ken."))
+
+
 def main() -> None:
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -4008,6 +4417,7 @@ def main() -> None:
         test_navi_learning2(os.path.join(tmp, "s"))
         test_navi_growth(os.path.join(tmp, "t"))
         test_navi_growth2(os.path.join(tmp, "t"))
+        test_local_mode(os.path.join(tmp, "u"))
     finally:
         time.sleep(0.2)
         shutil.rmtree(tmp, ignore_errors=True)
