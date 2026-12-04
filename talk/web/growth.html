@@ -26,6 +26,7 @@
       </div>
       <div class="progress" id="progress" role="progressbar" aria-label="次の段階まで" aria-valuemin="0" aria-valuemax="100"><div class="bar" id="progressBar"></div></div>
       <p class="muted small" id="nextStage"></p>
+      <p class="small today-line" id="todayLine" hidden></p>
       <ul class="gates" id="gates"></ul>
       <p class="small hint-line" id="bottleneck" hidden></p>
       <details class="abilities-box" id="abilitiesBox">
@@ -48,7 +49,14 @@
       </div>
       <div class="meter rel-meter" id="closeMeter" role="progressbar" aria-label="次の親しさまで" aria-valuemin="0" aria-valuemax="100"><div class="fill s1" id="closeBar"></div></div>
       <p class="muted small" id="closeNext"></p>
+      <details class="abilities-box">
+        <summary>親しさの段階と条件</summary>
+        <ol class="ladder" id="closeLadder"></ol>
+      </details>
       <ul class="facts" id="relFacts"></ul>
+      <h3>話した日 <span class="muted small">(この 12 週。朝 4 時で 1 日と数えます)</span></h3>
+      <div class="talk-cal" id="talkCal" role="img" aria-label="話した日のカレンダー"></div>
+      <p class="muted small" id="calNote"></p>
       <h3>親密度の増え方 <span class="muted small">(この 14 日。棒を押すかカーソルを合わせると内訳)</span></h3>
       <div class="chart-wrap">
         <div class="chart" id="bondChart"></div>
@@ -63,8 +71,10 @@
     <section class="card two-col">
       <div>
         <h2>ふたりの歩み</h2>
+        <div class="tl-filter" id="timelineFilter" role="group" aria-label="歩みの絞り込み"></div>
         <ol class="timeline" id="timeline"></ol>
         <button class="link-btn" id="timelineMore" type="button" hidden>もっと見る</button>
+        <button class="link-btn" id="timelineCopy" type="button">文字で書き出す(コピー)</button>
       </div>
       <div>
         <h2>ナビの日記</h2>
@@ -74,6 +84,7 @@
         <ul class="episodes" id="dreams"></ul>
         <h3>ナビから話しかけたこと</h3>
         <ul class="episodes" id="proactiveLog"></ul>
+        <p class="muted small" id="proactiveStats"></p>
       </div>
     </section>
 
