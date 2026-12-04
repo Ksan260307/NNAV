@@ -173,17 +173,30 @@ function setMeter(meter, ratio, text) {
   return p;
 }
 
+/** 段階の条件(最終段階なら、次の ★ までの条件) */
+function stageGates(s) {
+  if (s.next || !s.star) return { gates: s.gates || [], bottleneck: s.bottleneck, progress: s.progress, eta: s.eta_days };
+  return { gates: s.star.gates || [], bottleneck: s.star.bottleneck, progress: s.star.progress, eta: s.star.eta_days };
+}
+
 function renderNext(s) {
   const bn = $("bottleneck");
-  if (!s.next) {
-    $("nextStage").textContent = "最終段階に到達しました。これからも、話すほど思い出と個性が増えていきます。";
+  const sg = stageGates(s);
+  let t;
+  if (s.next) {
+    t = `次の段階 Lv.${s.stage.level + 1} ${s.next.code}(${s.next.name})まで ${Math.round(s.progress * 100)}%`;
+  } else if (s.star && (s.star.gates || []).length) {
+    t = `最終段階です。いまは ★${s.star.n}、次の ★${s.star.n + 1} まで ${Math.round(s.star.progress * 100)}%`
+      + `(話した日 ${s.star.every_days} 日・会話 ${s.star.every_turns} 回ごとに ★ が増えます)`;
+  } else {
+    $("nextStage").textContent = s.star ? `★${s.star.n}。いちばん深くまで育ちました。これからも、話すほど思い出と個性が増えていきます。`
+      : "最終段階に到達しました。これからも、話すほど思い出と個性が増えていきます。";
     bn.hidden = true;
     return;
   }
-  let t = `次の段階 Lv.${s.stage.level + 1} ${s.next.code}(${s.next.name})まで ${Math.round(s.progress * 100)}%`;
-  if (s.eta_days != null) t += s.eta_days <= 1 ? "。このペースなら、もうすぐです" : `。このペースなら、あと約 ${s.eta_days} 日`;
+  if (sg.eta != null) t += sg.eta <= 1 ? "。このペースなら、もうすぐです" : `。このペースなら、あと約 ${sg.eta} 日`;
   $("nextStage").textContent = t + "。";
-  const g = (s.gates || []).find((x) => x.key === s.bottleneck);
+  const g = (sg.gates || []).find((x) => x.key === sg.bottleneck);
   bn.hidden = !g;
   if (g) bn.textContent = `💡 いちばん足りないのは「${g.label}」です。${GATE_HINT[g.key] || ""}`;
 }
@@ -191,8 +204,9 @@ function renderNext(s) {
 function renderGates(s) {
   const ul = $("gates");
   ul.replaceChildren();
-  for (const g of s.gates || []) {
-    const li = el("li", "gate" + (g.met ? " met" : "") + (g.key === s.bottleneck ? " low" : ""));
+  const sg = stageGates(s), week = (s.today || {}).week || {};
+  for (const g of sg.gates || []) {
+    const li = el("li", "gate" + (g.met ? " met" : "") + (g.key === sg.bottleneck ? " low" : ""));
     const head = el("div", "gate-head");
     const unit = GATE_UNIT[g.key] || "";
     head.append(el("span", "gate-k", (g.met ? "✔ " : "") + g.label),
@@ -205,9 +219,23 @@ function renderGates(s) {
     const fill = el("div", "fill " + (g.met ? "met" : "s1"));
     fill.style.width = setMeter(meter, g.ratio, g.met ? "達成" : `あと ${gateVal(g.key, g.left)}${unit}`) + "%";
     meter.append(fill);
-    li.append(head, meter, el("span", "gate-sub", g.met ? "達成" : `あと ${gateVal(g.key, g.left)}${unit}`));
+    const wk = +week[g.key] > 0 ? `・この 7 日 +${gateVal(g.key, week[g.key])}${unit}` : "";
+    li.append(head, meter, el("span", "gate-sub", (g.met ? "達成" : `あと ${gateVal(g.key, g.left)}${unit}`) + wk));
     ul.appendChild(li);
   }
+}
+
+/** 今日の伸び(前に話した日の終わりから) */
+function renderToday(s) {
+  const t = s.today || {}, d = t.delta, line = $("todayLine");
+  const parts = [];
+  if (d && t.talked) {
+    if (d.turns > 0) parts.push(`会話 +${d.turns}`);
+    if (d.memory > 0) parts.push(`覚えたこと +${d.memory}`);
+    if (d.bond > 0) parts.push(`親密度 +${num1(d.bond)}`);
+  }
+  line.hidden = !parts.length;
+  line.textContent = parts.length ? `📈 今日の伸び: ${parts.join("・")}(今日も話した日に数えました)` : "";
 }
 
 function renderAbilities(s) {
@@ -219,6 +247,7 @@ function renderAbilities(s) {
     li.append(el("span", "ab-icon", a.off ? "⏸" : a.unlocked ? "✔" : "🔒"), el("span", "", a.ja));
     if (a.off) li.append(el("span", "ab-note", "設定でオフ"));
     else if (!a.unlocked) li.append(el("span", "ab-note", `Lv.${a.level} から`));
+    else if (a.used_n > 0) li.append(el("span", "ab-note", `最近: ${daysAgo(a.used_ts)}・${a.used_n} 回`));
     ul.appendChild(li);
   }
   const on = list.filter((a) => a.unlocked && !a.off).length;
@@ -244,15 +273,26 @@ function renderLadder(s) {
     if ((st.abilities || []).length) li.append(el("div", "ladder-sub", "できるようになること: " + st.abilities.join("、")));
     ladder.appendChild(li);
   }
+  const rule = s.star_rule || { days: 10, turns: 100, max: 10 };
+  const li = el("li", s.star ? "now" : "locked");
+  const head = el("div", "ladder-head");
+  head.append(el("span", "ab-icon", s.star ? "⭐" : "🔒"), el("strong", "", `★1〜★${rule.max}`), " NAVI のあと");
+  if (s.star) head.append(" ", el("span", "muted small", `いまは ★${s.star.n}`));
+  li.append(head, el("div", "ladder-sub", `話した日 +${rule.days} 日・会話 +${rule.turns} 回ごとに ★ が 1 つ増えます(★${rule.max} まで)。`));
+  ladder.appendChild(li);
 }
 
 function renderStage(s) {
-  $("stageBadge").textContent = `Lv.${s.stage.level} ${s.stage.code}`;
+  $("stageBadge").textContent = `Lv.${s.stage.level} ${s.stage.code}` + (s.star && s.star.n ? ` ★${s.star.n}` : "");
   $("stageName").textContent = s.stage.name;
-  $("stageNote").textContent = s.stage.note;
-  $("progressBar").style.width = setMeter($("progress"), s.progress, `${Math.round(s.progress * 100)}%`) + "%";
+  $("stageNote").textContent = s.stage.note + (s.stage.since && s.stage.level > 0
+    ? `(${shortDate(s.stage.since)} にこの段階になりました)` : "");
+  const sg = stageGates(s);
+  $("progress").setAttribute("aria-label", s.next || !s.star ? "次の段階まで" : "次の ★ まで");
+  $("progressBar").style.width = setMeter($("progress"), sg.progress, `${Math.round(sg.progress * 100)}%`) + "%";
   renderNext(s);
   renderGates(s);
+  renderToday(s);
   renderAbilities(s);
   renderLadder(s);
 }
@@ -305,8 +345,22 @@ function renderRelation(s) {
   const nextText = !c.next_ja ? "いちばん深い親しさです"
     : `次は「${c.next_ja}」` + (need.length ? `(${need.join("・")})` : "");
   $("closeBar").style.width = setMeter($("closeMeter"), c.next_ja ? c.ratio : 1, nextText) + "%";
-  $("closeNext").textContent = nextText + "。" + (c.days_left > 0 && !(c.left > 0) ? "深い親しさは、日をまたいで話すうちに育ちます。" : "")
+  const eta = c.next_ja && c.eta_days != null ? (c.eta_days <= 1 ? "このペースなら、もうすぐです。" : `このペースなら、あと約 ${c.eta_days} 日。`) : "";
+  $("closeNext").textContent = nextText + "。" + eta + (c.days_left > 0 && !(c.left > 0) ? "深い親しさは、日をまたいで話すうちに育ちます。" : "")
     + "親しさに合わせて、ナビの話し方が少しずつ打ち解けます(設定した関係・丁寧さの範囲で)。";
+  const reachedC = new Map((s.timeline || []).filter((e) => e.kind === "closer").map((e) => [String(e.key).slice(7), e.ts]));
+  const lad = $("closeLadder");
+  lad.replaceChildren();
+  (s.closeness_list || []).forEach((x, i) => {
+    const li = el("li", i < c.index ? "done" : i === c.index ? "now" : "locked");
+    const head = el("div", "ladder-head");
+    head.append(el("span", "ab-icon", i <= c.index ? "💞" : "🔒"), el("strong", "", x.ja));
+    if (reachedC.get(x.key)) head.append(" ", el("span", "muted small", `${shortDate(reachedC.get(x.key))} から`));
+    else if (i === c.index) head.append(" ", el("span", "muted small", "いまここ"));
+    li.append(head);
+    if (i > 0) li.append(el("div", "ladder-sub", `条件: 親密度 ${x.at}・話した日 ${x.days} 日`));
+    lad.appendChild(li);
+  });
 
   const met = s.met || {}, rows = [];
   rows.push(["出会った日", met.first_ts ? `${longDate(met.first_ts)}(${met.days} 日前)・話した日 ${met.talk_days} 日` : "まだ話していません"]);
@@ -315,6 +369,14 @@ function renderRelation(s) {
   const bd = s.birthday;
   rows.push(["あなたの誕生日", bd ? `${bd.month}/${bd.day}(${bd.in === 0 ? "今日です 🎂" : `あと ${bd.in} 日`})`
     : "まだ知りません(話すと覚えて、当日にお祝いします)"]);
+  if (met.talk_days) {
+    rows.push(["続けて話した日", `${met.streak || 0} 日(いちばん長く続いたのは ${met.best_streak || 0} 日)`]);
+    const gap = met.usual_gap;
+    rows.push(["この 30 日", `${met.recent_days || 0} 日話しました` + (gap == null ? ""
+      : gap <= 1 ? "(ふだんは毎日のように)" : `(ふだんは ${num1(gap)} 日ごとくらい)`)]);
+  }
+  const wd = met.weekdays || [];
+  if (wd.length) rows.push(["よく話す曜日", wd.map((i) => WEEKDAYS[i]).join("・") + " 曜日"]);
   const hours = s.usual_hours || [];
   if (hours.length) rows.push(["よく話す時間", hours.map((h) => `${h} 時台`).join("・")]);
   const ul = $("relFacts");
@@ -324,7 +386,31 @@ function renderRelation(s) {
     li.append(el("span", "k", k), el("span", "", v));
     ul.appendChild(li);
   }
+  renderCalendar(s);
   renderBond(s.bond || {});
+}
+
+const WEEKDAYS = ["月", "火", "水", "木", "金", "土", "日"];
+/** 話した日のカレンダー(12 週・月曜はじまり。■ が話した日) */
+function renderCalendar(s) {
+  const cal = s.calendar || {}, box = $("talkCal");
+  box.replaceChildren();
+  if (!cal.start) { $("calNote").textContent = ""; return; }
+  const on = new Set(cal.days || []);
+  const start = new Date(cal.start + "T00:00:00");
+  const pad = (v) => String(v).padStart(2, "0");
+  let n = 0;
+  for (let i = 0; i < 84; i++) {
+    const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+    const key = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    const future = key > cal.today, talked = on.has(key);
+    const c = el("span", "cal-day" + (talked ? " on" : "") + (key === cal.today ? " today" : "") + (future ? " future" : ""));
+    if (!future) c.title = `${d.getMonth() + 1}/${d.getDate()}(${WEEKDAYS[(d.getDay() + 6) % 7]})` + (talked ? " 話しました" : "");
+    if (talked) n++;
+    box.appendChild(c);
+  }
+  box.setAttribute("aria-label", `話した日のカレンダー: この 12 週で ${n} 日話しました`);
+  $("calNote").textContent = `この 12 週で ${n} 日話しました(■ が話した日、枠が今日)。`;
 }
 
 let lastBond = null;
@@ -337,7 +423,8 @@ function renderBond(b) {
     value: (d) => d.total, fmt: num1, aria: "この 14 日に増えた親密度",
     empty: "この 14 日の記録はまだありません。話すと、日ごとに積み上がります。",
     tipRows: (d) => (d.total > 0
-      ? [`親密度 +${num1(d.total)}`, ...Object.entries(d.parts).sort((x, y) => y[1] - x[1]).map(([k, v]) => `${lab(k)} +${num1(v)}`)]
+      ? [`親密度 +${num1(d.total)}`, ...Object.entries(d.parts).sort((x, y) => y[1] - x[1]).map(([k, v]) => `${lab(k)} +${num1(v)}`),
+        ...(d.capped ? ["(1 日の目安を超えた日)"] : [])]
       : ["増えていません"]),
     columns: [["増えた親密度", (d) => num1(d.total)],
       ["内訳", (d) => Object.entries(d.parts).sort((x, y) => y[1] - x[1]).map(([k, v]) => `${lab(k)} ${num1(v)}`).join("・") || "-"]],
@@ -357,7 +444,8 @@ function renderBond(b) {
     ul.appendChild(li);
   }
   const today = `今日は +${num1(b.today || 0)}。`;
-  $("bondToday").textContent = today + (b.capped
+  $("bondToday").textContent = b.max ? "親密度は上限(100)に届きました。ここからは、話した日を重ねるほど親しさが深まります。"
+    : today + (b.capped
     ? `1 日の目安(${b.cap})を超えたので、今日はここからゆっくり増えます。毎日少しずつ話すのがいちばんです。`
     : `1 日に ${b.cap} を超えると、その日はゆっくり増えるようになります。`);
 }
@@ -366,17 +454,50 @@ function renderBond(b) {
 // ふたりの歩み・ナビの日記
 // ---------------------------------------------------------------------------
 const EVENT_ICON = { met: "🌱", stage: "✨", closer: "💞", anniv: "🎉", birthday: "🎂", mastered: "🏆", trait: "🌿",
-  moment: "📸", name: "📛", turns: "💬" };
+  moment: "📸", name: "📛", turns: "💬", star: "⭐", days: "📅", first: "🎈", streak: "🔥", vocab: "📚", bondmax: "💯" };
+// 歩みの絞り込み(出来事の種類 → まとまり)
+const TL_GROUPS = [["all", "すべて"], ["grow", "成長"], ["anniv", "記念日・節目"], ["first", "はじめて"], ["english", "英語"]];
+const TL_GROUP_OF = { stage: "grow", star: "grow", closer: "grow", trait: "grow", bondmax: "grow", met: "anniv", anniv: "anniv",
+  birthday: "anniv", turns: "anniv", days: "anniv", streak: "anniv", first: "first", name: "first", moment: "first",
+  mastered: "english", vocab: "english" };
 const TIMELINE_SHOWN = 8;
-let timelineAll = false;
+let timelineAll = false, timelineGroup = "all";
 
 function renderTimeline(s) {
-  const items = (s.timeline || []).slice().reverse();
-  fillList($("timeline"), timelineAll ? items : items.slice(0, TIMELINE_SHOWN), (e) => {
-    const frag = document.createDocumentFragment();
-    frag.append(el("span", "tl-icon", EVENT_ICON[e.kind] || "・"), el("span", "ep-date", shortDate(e.ts)), e.ja);
-    return frag;
-  }, "まだありません(話すうちに、ふたりの出来事がここに残ります)");
+  const all = (s.timeline || []).slice().reverse();
+  const inGroup = (e, k) => k === "all" || TL_GROUP_OF[e.kind] === k;
+  const bar = $("timelineFilter");
+  bar.replaceChildren();
+  for (const [k, ja] of TL_GROUPS) {
+    const n = all.filter((e) => inGroup(e, k)).length;
+    if (k !== "all" && !n) continue;
+    const b = el("button", "chip-btn" + (k === timelineGroup ? " on" : ""), `${ja} ${n}`);
+    b.type = "button";
+    b.setAttribute("aria-pressed", k === timelineGroup ? "true" : "false");
+    b.dataset.k = k;
+    b.addEventListener("click", () => {     // 描き直しても、押したボタンにフォーカスを残す
+      timelineGroup = k;
+      if (lastStatus) renderTimeline(lastStatus);
+      const nb = [...$("timelineFilter").children].find((x) => x.dataset.k === k);
+      if (nb) nb.focus();
+    });
+    bar.appendChild(b);
+  }
+  bar.hidden = all.length < 2;
+  const items = all.filter((e) => inGroup(e, timelineGroup));
+  const ul = $("timeline");
+  ul.replaceChildren();
+  if (!items.length) ul.appendChild(el("li", "empty", "まだありません(話すうちに、ふたりの出来事がここに残ります)"));
+  let month = "";
+  for (const e of timelineAll ? items : items.slice(0, TIMELINE_SHOWN)) {
+    const d = new Date(e.ts * 1000), m = `${d.getFullYear()} 年 ${d.getMonth() + 1} 月`;
+    if (m !== month) { month = m; ul.appendChild(el("li", "tl-month", m)); }
+    const li = el("li");
+    li.append(el("span", "tl-icon", EVENT_ICON[e.kind] || "・"), el("span", "ep-date", shortDate(e.ts)));
+    if (e.day_n) li.append(el("span", "tl-day", `${e.day_n} 日目`));
+    li.append(e.ja);
+    ul.appendChild(li);
+  }
   const more = $("timelineMore");
   more.hidden = items.length <= TIMELINE_SHOWN;
   more.textContent = timelineAll ? "最近のものだけ見る" : `もっと見る(全 ${items.length} 件)`;
@@ -405,6 +526,9 @@ function renderDiary(s) {
     if (p.answered) frag.append(markEl("✔", "あなたが返事をしてくれました"));
     return frag;
   }, "まだありません(Lv.3 から予定を聞きに来て、Lv.4 からは自分から話しかけます)");
+  const ps = s.proactive_stats || {};
+  $("proactiveStats").textContent = ps.n ? `話しかけた ${ps.n} 回のうち ${ps.answered} 回に返事をくれました。`
+    + "返事のないことが続くと間をあけ、「おやすみ」「またね」のあとは話しかけません。" : "";
 }
 
 // ---------------------------------------------------------------------------
@@ -984,6 +1108,34 @@ $("timelineMore").addEventListener("click", () => {
   if (lastStatus) renderTimeline(lastStatus);
 });
 
+/** ふたりの歩みを文字で書き出す(クリップボードへ。使えなければ選んでコピー) */
+$("timelineCopy").addEventListener("click", async () => {
+  if (!lastStatus) return;
+  const lines = (lastStatus.timeline || []).map((e) => `${longDate(e.ts)}${e.day_n ? `(${e.day_n} 日目)` : ""} ${EVENT_ICON[e.kind] || "・"} ${e.ja}`);
+  const text = `${lastStatus.name}とのふたりの歩み\n` + lines.join("\n");
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("ふたりの歩みをコピーしました");
+  } catch {
+    const ta = el("textarea");
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand && document.execCommand("copy");
+    ta.remove();
+    toast(ok ? "ふたりの歩みをコピーしました" : "コピーできませんでした");
+  }
+});
+
+/** ★ が増えたときの知らせ(段階のカードを光らせる) */
+function celebrateStar(ev) {
+  toast(`⭐ ★${ev.stars} になりました。長いお付き合いで、きずながもっと深まりました`, 8000);
+  const card = $("stageCard");
+  card.classList.remove("glow");
+  void card.offsetWidth;
+  card.classList.add("glow");
+}
+
 /** 成長した・親しくなったときの知らせ(段階のカードを少し光らせる)。 */
 function celebrateStage(ev) {
   const ab = (ev.abilities || []).slice(0, 3);
@@ -1010,6 +1162,7 @@ $("resetAbc").addEventListener("click", async () => {
     if (ev.type === "navi_switched") { location.reload(); return; }
     if (ev.type === "status") render(ev.status);
     if (ev.type === "stage_up") celebrateStage(ev);
+    if (ev.type === "star_up") celebrateStar(ev);
     if (ev.type === "closer") toast(`💞 ナビとの親しさが「${ev.ja}」になりました`, 6000);
   };
 })();

@@ -5,7 +5,8 @@
                眠れなかったら(Claude に届かないなど)、間をあけてから試し直す
   * やり直し … 失敗した振り返りを、静かなときに 1 本ずつやり直す
   * 自発発話 … PARTNER 段階から気にかけている予定を聞きに来て、NAVI 段階まで育つと、
-               放っておかれたときに自分から話しかける。夜(quiet_hours)は話しかけない
+               放っておかれたときに自分から話しかける。夜(quiet_hours)と「おやすみ」のあとは話しかけない。
+               話しかけても続けて返事がなかったら、次はもっと間をあける(proactive_wait)
   * 気分     … 時間経過で元気が落ち、好奇心が溜まる(経過時間で計算する)
 """
 
@@ -52,8 +53,11 @@ class NaviDaemon(threading.Thread):
 
         # 画面が開かれていないときに話しかけても届かない。夜(quiet_hours)は話しかけない
         quiet = rules.in_hours(datetime.fromtimestamp(now).hour, getattr(self.cfg, "quiet_hours", ""))
+        wait = self.cfg.proactive_idle_sec
+        if hasattr(self.navi, "proactive_wait"):
+            wait = self.navi.proactive_wait(wait)
         if (not quiet and self.navi.bus.listeners() > 0
-                and idle >= self.cfg.proactive_idle_sec
-                and now - self.last_speak >= self.cfg.proactive_idle_sec):
+                and idle >= wait
+                and now - self.last_speak >= wait):
             if self.navi.speak_up(idle):
                 self.last_speak = now

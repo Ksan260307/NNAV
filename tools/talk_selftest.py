@@ -3201,7 +3201,7 @@ def test_navi_learning2(tmp: str) -> None:
     from talk.server import API_VERSION, create_app
 
     c = TestClient(create_app(navi, trusted_hosts=["testserver"]))
-    check("API の版 14", API_VERSION == 14 and c.get("/api/health").json()["api"] == 14)
+    check("API の版 15", API_VERSION == 15 and c.get("/api/health").json()["api"] == 15)
     r = c.post("/api/memory/topic/forget", json={"text": "soccer"})
     check("API: 話題を消す", r.status_code == 200 and "soccer" not in mem.topics)
     r = c.post("/api/memory/moment/forget", json={"id": mem.moments[0]["id"]})
@@ -3236,13 +3236,17 @@ def test_navi_growth(tmp: str) -> None:
     from talk import memory_rules as rules
     from talk import navis as nv
     from talk.daemon import NaviDaemon
-    from talk.growth import Growth, ability_list, closeness, closeness_info, stage_list
+    from talk.growth import Growth, ability_list, closeness, closeness_info, day_key, life_date, stage_list
     from talk.journal import atomic_write_json
     from talk.llm import FactItem
     from talk.mood import Mood
 
     DAY = 86400.0
     now = time.time()
+    today_life = life_date(now)              # 暮らしの 1 日(朝 4 時で区切る)
+
+    def free(nv) -> None:                    # 特別なことの間隔をあけたことにする(続けて確かめるため)
+        nv.growth.special_ts, nv.growth.special_turn = 0.0, -100
 
     # --- 段階: 4 つの条件・できることの表 ---
     g = Growth()
@@ -3268,10 +3272,10 @@ def test_navi_growth(tmp: str) -> None:
     check("1 つでも足りないうちは 99% まで", g2.progress(m2b)[2] <= 0.99 and g2.bottleneck(m2b) == "days"
           and g2.needs(m2b) == {"turns": 0, "memory": 0, "bond": 0.0, "days": 1})
     g3 = Growth()
-    g3.snaps[(datetime.now().date() - timedelta(days=2)).isoformat()] = [0.0, 0.0, 0.0, 0.0]
+    g3.snaps[(today_life - timedelta(days=2)).isoformat()] = [0.0, 0.0, 0.0, 0.0]
     m3 = {"turns": 2, "memory": 1, "bond": 0.6, "days": 1}
     check("見通し: 直近の伸びから、次の段階まであと何日", g3.eta_days(m3) == 5, str(g3.eta_days(m3)))
-    g3.snaps = {(datetime.now().date() - timedelta(days=2)).isoformat(): [2.0, 1.0, 0.6, 1.0]}
+    g3.snaps = {(today_life - timedelta(days=2)).isoformat(): [2.0, 1.0, 0.6, 1.0]}
     check("見通し: 伸びていない条件があれば出さない", g3.eta_days(m3) is None)
 
     # --- 出会った日・記念日・親しさ・保存 ---
@@ -3463,7 +3467,7 @@ def test_navi_growth(tmp: str) -> None:
           in navi.system_blocks()[0]["text"])
     list(navi.chat("Hi! How are you?"))
     navi.wait_reflections(5)
-    check("話した日と出会った日を覚える", navi.growth.days == [time.strftime("%Y-%m-%d")] and navi.growth.first_ts > 0
+    check("話した日と出会った日を覚える", navi.growth.days == [day_key(time.time())] and navi.growth.first_ts > 0
           and navi.growth.timeline[0]["kind"] == "met")
     parts = navi.mood.bond_parts()
     check("親密度の理由: 会話・今日も話せた・ナビへの質問", {"talk", "daily", "ask"} <= set(parts), str(parts))
@@ -3487,6 +3491,7 @@ def test_navi_growth(tmp: str) -> None:
     check("お祝いは 2 度しない", "# A small celebration" not in fake.last_system[1]["text"])
     navi.mood.bond = 8.5
     _drain(q)
+    free(navi)
     list(navi.chat("Tell me about your day."))
     navi.wait_reflections(5)
     evs = _drain(q)
@@ -3503,12 +3508,15 @@ def test_navi_growth(tmp: str) -> None:
     navi.feedback(done["id"], True)
     check("同じ 👍 を押し直しても親密度は増えない", b1 > b0 and navi.mood.bond == b1)
     navi.memory.learn("user", "birthday", datetime.now().strftime("%B %d"), True, 1)
+    free(navi)
     list(navi.chat("Guess what day it is!"))
     check("誕生日を祝う", "Today is the operator's birthday!" in fake.last_system[1]["text"]
           and f"birthday:{datetime.now().year}" in navi.growth.marks)
+    free(navi)
     list(navi.chat("Thanks!"))
     check("誕生日は 2 度祝わない", "# A birthday" not in fake.last_system[1]["text"])
     navi.growth.first_ts = time.time() - 30 * DAY
+    free(navi)
     list(navi.chat("I am back."))
     check("出会って 30 日を祝い、歩みに残す", "It has been 30 days since you first talked" in fake.last_system[1]["text"]
           and any(e["key"] == "anniv:30" for e in navi.growth.timeline))
@@ -3524,6 +3532,7 @@ def test_navi_growth(tmp: str) -> None:
           and navi.memory.self_level == navi.stage().level)
     for mm in navi.history:
         mm["ts"] = mm.get("ts", time.time()) - 3 * 3600
+    free(navi)
     list(navi.chat("Good evening."))
     check("見た夢を、話し始めに話す(1 回だけ)", "# A dream you had" in fake.last_system[1]["text"]
           and navi.memory.dreams[-1]["told"])
@@ -3618,7 +3627,7 @@ def test_navi_growth(tmp: str) -> None:
     row = {"msgs": 3, "words": 10, "new": 0, "errors": 0, "ok": 0}
     day3 = (datetime.now() - timedelta(days=10)).strftime("%Y-%m-%d")
     t30, t5 = time.time() - 30 * DAY, time.time() - 5 * DAY
-    today = time.strftime("%Y-%m-%d")
+    today = day_key(time.time())
     atomic_write_json({"version": 1, "memory": {"daily": {day1: row, day2: row},
                                                 "episodes": [{"ts": t5, "date": day3, "summary": "We talked.", "topics": []}]},
                        "growth": {"turns": 30, "best_level": 2, "history": [[6, 1, t30], [25, 2, t5]]},
@@ -3628,10 +3637,9 @@ def test_navi_growth(tmp: str) -> None:
                       cfg_o.file("state.json"))
     old = TalkNavi(cfg_o, llm=FakeLLM())
     og = old.growth
-    want = sorted({day1, day2, day3, datetime.fromtimestamp(t30).strftime("%Y-%m-%d"),
-                   datetime.fromtimestamp(t5).strftime("%Y-%m-%d")})
+    want = sorted({day1, day2, day3, day_key(t30), day_key(t5)})
     check("前の形式: 話した日(英語の記録・会話・思い出・昇格の日から)・出会った日・歩みを補い、親しさや昇格を今さら知らせない",
-          og.days == want and og.days_since_met() == 40
+          og.days == want and og.days_since_met() == (life_date(time.time()) - date.fromisoformat(day1)).days
           and [e["key"] for e in og.timeline if e["kind"] == "stage"] == ["stage:1", "stage:2"]
           and og.closeness == "close" and old._special(time.time(), 0.0, True) is None and old.stage().code == "BUDDY",
           str((og.days, og.days_since_met(), og.timeline, og.closeness)))
@@ -3642,6 +3650,331 @@ def test_navi_growth(tmp: str) -> None:
     check("前の形式: 最後に話しかけられた時刻を直近の会話から補い、休んだ分の元気が戻る(眠そうから始めない)",
           abs(last_in - (t30 + 60)) < 1 and old.mood.energy > 0.6 and old.mood.label() != "sleepy",
           str((last_in, t30 + 60, old.mood.energy, old.mood.label())))
+
+
+def test_navi_growth2(tmp: str) -> None:
+    """ナビの成長ロジック 第 2 弾 200 項目(1 日の区切り・★・お祝いの間隔・名前・親密度の上限・話した日のリズム・
+    今日の伸び・できることを使った記録・はじめての出来事・話しかけ・保存)。"""
+    print("[navi growth 2]")
+    from datetime import date, datetime, timedelta
+
+    from talk import memory_rules as rules
+    from talk import navis as nv
+    from talk.growth import (CLOSENESS, STAR_MAX, Growth, ability_list, day_key, days_between, life_date)
+    from talk.journal import atomic_write_json
+    from talk.mood import BOND_DAILY_SOFT_CAP, MOOD_REASONS_JA, Mood
+
+    DAY = 86400.0
+    now = time.time()
+    top = STAGES[-1]
+
+    def free(nv_) -> None:
+        nv_.growth.special_ts, nv_.growth.special_turn = 0.0, -100
+
+    # --- 1 日の区切り(朝 4 時) ---
+    late = datetime(2026, 3, 10, 23, 30).timestamp()
+    check("1 日の区切りは朝 4 時: 23:30 と翌 1:30 は同じ日", day_key(late) == day_key(late + 2 * 3600) == "2026-03-10")
+    b4, a4 = datetime(2026, 3, 11, 3, 59).timestamp(), datetime(2026, 3, 11, 4, 0).timestamp()
+    check("1 日の区切り: 3:59 は前の日、4:00 から次の日", day_key(b4) == "2026-03-10" and day_key(a4) == "2026-03-11")
+    g = Growth()
+    check("夜ふかしの長話(23:30〜翌 1:30)は話した日 1 日", g.note_talk(late) and not g.note_talk(late + 2 * 3600)
+          and g.days == ["2026-03-10"])
+    check("出会って何日も同じ区切りで", days_between(late, late + 2 * 3600) == 0 and days_between(late, a4) == 1)
+    md = Mood()
+    md.gain_bond(25.0, "talk", late)
+    md.gain_bond(4.0, "talk", late + 2 * 3600)
+    check("親密度の 1 日の目安は、日付が変わってもリセットされない(朝 4 時まで同じ日)",
+          md.bond_day == "2026-03-10" and md.bond == 26.0 and list(md.bond_log) == ["2026-03-10"],
+          str((md.bond, md.bond_log)))
+    md2 = Mood()
+    md2.gain_bond(25.0, "talk", now)
+    bd = md2.bond_days(2, now)
+    check("親密度のグラフは暮らしの日ごと・1 日の目安を超えた日がわかる", bd[-1]["date"] == day_key(now) and bd[-1]["capped"]
+          and not bd[0]["capped"], str(bd))
+
+    # --- NAVI のあと: ★ ---
+    g = Growth()
+    m = {"turns": top.need_turns, "memory": top.need_memory, "bond": top.need_bond, "days": top.need_days}
+    check("★ は最終段階になってから", g.stars({**m, "days": 3}) == 0 and g.star_info({**m, "days": 3}) is None)
+    g.observe(m, "talk", now)
+    check("NAVI になった直後は ★0・次の ★ までの条件は会話と話した日", g.stars(m) == 0
+          and [x["key"] for x in g.star_gates(m)] == ["turns", "days"] and g.star_gates(m)[0]["need"] == top.need_turns + 100)
+    m1 = {**m, "turns": top.need_turns + 100, "days": top.need_days + 10}
+    ups = g.observe_stars(m1, now)
+    check("話した日 +10・会話 +100 で ★1(歩みに残し、喜ぶのを待つ)", ups == [1] and g.best_star == 1
+          and any(e["key"] == "star:1" for e in g.timeline) and g.star_celebration(now) == 1)
+    check("★ は 2 度数えない", g.observe_stars(m1, now) == [])
+    check("★ は下がらない", g.stars(m) == 1)
+    si = g.star_info({**m1, "turns": top.need_turns + 150}, now)
+    check("★ の進み具合・いちばん足りない条件", si["n"] == 1 and 0 < si["progress"] < 1 and si["bottleneck"] == "days"
+          and si["gates"][0]["base"] == top.need_turns + 100, str(si))
+    big = {**m, "turns": 99999, "days": 9999}
+    check("★ は 10 まで(いっぱいなら次の条件はない)", g.stars(big) == STAR_MAX and g.star_gates(big) == []
+          and g.observe_stars(big, now) == list(range(2, STAR_MAX + 1)))
+    g.star_due_ts = now - 4 * DAY
+    check("★ のお祝いは 3 日のうちに(過ぎたら言わない)", g.star_celebration(now) == 0)
+    g.snaps[(life_date(now) - timedelta(days=2)).isoformat()] = [float(top.need_turns), 60.0, 45.0, float(top.need_days)]
+    g2 = Growth()
+    g2.observe(m, "talk", now)
+    g2.snaps[(life_date(now) - timedelta(days=2)).isoformat()] = [float(top.need_turns), 60.0, 45.0, float(top.need_days)]
+    m2 = {**m, "turns": top.need_turns + 20, "days": top.need_days + 2}
+    check("★ の見通し(直近の伸びから)", g2.star_info(m2, now)["eta_days"] == 8, str(g2.star_info(m2, now)))
+
+    # --- 昇格のお祝い・親しさの見通し ---
+    g3 = Growth()
+    g3.observe({"turns": 6, "memory": 3, "bond": 2, "days": 1}, "talk", now - 4 * DAY)
+    check("昇格のお祝いは 3 日のうちに(過ぎたら言わずに取りやめ、歩みには残る)", g3.celebration(now) == -1
+          and any(e["key"] == "stage:1" for e in g3.timeline))
+    g3.snaps = {(life_date(now) - timedelta(days=2)).isoformat(): [0.0, 0.0, 4.0, 1.0]}
+    check("親しさの見通し(親密度と話した日の伸びから)", g3.closeness_eta(8.0, 1, now) is None
+          and g3.closeness_eta(6.0, 2, now) == 2 and g3.closeness_eta(100.0, 40, now) is None,
+          str((g3.closeness_eta(8.0, 1, now), g3.closeness_eta(6.0, 2, now))))
+
+    # --- 話した日のリズム ---
+    g4 = Growth()
+    base = life_date(now)
+    for i in range(0, 50, 7):
+        g4.days.append((base - timedelta(days=49 - i)).isoformat())
+    check("ふだんの間隔(話した日のあいだの中央値)", g4.usual_gap() == 7.0 and Growth().usual_gap() is None)
+    g5 = Growth()
+    for i in (0, 1, 2, 4, 5, 6, 7):
+        g5.days.append((base - timedelta(days=7 - i)).isoformat())
+    check("続けて話した日・いちばん長く続いた日・この 30 日", g5.streak(now) == 4 and g5.best_streak() == 4
+          and g5.recent_days(30, now) == 7 and g5.recent_days(3, now) == 3)
+    g6 = Growth()
+    sat = base - timedelta(days=(base.weekday() - 5) % 7)
+    for w in range(5):
+        g6.days += [(sat - timedelta(days=7 * w)).isoformat(), (sat - timedelta(days=7 * w - 1)).isoformat()]
+    g6.days = sorted(d for d in set(g6.days) if d <= base.isoformat())
+    g6.days.append((base - timedelta(days=20 + (base.weekday() - 2) % 7)).isoformat())
+    g6.days.sort()
+    check("よく話す曜日(目立って多い曜日)", set(g6.weekdays(now)) <= {5, 6} and 5 in g6.weekdays(now), str(g6.weekdays(now)))
+    cal = g5.calendar(now, 12)
+    check("話した日のカレンダー(月曜はじまり・12 週)", date.fromisoformat(cal["start"]).weekday() == 0
+          and cal["today"] == base.isoformat() and cal["days"] == g5.days and (base - date.fromisoformat(cal["start"])).days < 84)
+
+    # --- 今日の伸び・この 7 日 ---
+    g7 = Growth()
+    g7.first_ts = now - 20 * DAY
+    check("前の数がわからなければ、今日の伸びは出さない", g7.deltas({"turns": 5}, now, 0) is None)
+    g7.snaps[(base - timedelta(days=1)).isoformat()] = [10.0, 5.0, 3.0, 2.0]
+    g7.snaps[(base - timedelta(days=8)).isoformat()] = [2.0, 1.0, 1.0, 1.0]
+    mm = {"turns": 15, "memory": 7, "bond": 4.5, "days": 3}
+    check("今日の伸び(前に話した日の終わりから)", g7.deltas(mm, now, 0) == {"turns": 5, "memory": 2, "bond": 1.5, "days": 1})
+    check("この 7 日の伸び", g7.deltas(mm, now, 7) == {"turns": 13, "memory": 6, "bond": 3.5, "days": 2})
+    g8 = Growth()
+    g8.note_talk(now)
+    check("今日出会ったなら、全部が今日の伸び", g8.deltas({"turns": 3, "memory": 1, "bond": 1.2, "days": 1}, now, 0)
+          == {"turns": 3, "memory": 1, "bond": 1.2, "days": 1})
+
+    # --- できることを使った記録・話した日の節目・保存 ---
+    g9 = Growth()
+    g9.note_used("dreams", now)
+    g9.note_used("dreams", now + 5)
+    g9.note_used("no_such_thing", now)
+    ab = {a["key"]: a for a in ability_list(1, {}, g9.used)}
+    check("できることを実際にした回数と、最後の時刻", ab["dreams"]["used_n"] == 2 and ab["dreams"]["used_ts"] == now + 5
+          and ab["use_name"]["used_n"] == 0 and "no_such_thing" not in g9.used)
+    g9.days = [(base - timedelta(days=i)).isoformat() for i in range(10)][::-1]
+    check("話した日の節目(10 日目)", g9.due_day_milestone() == 10)
+    g9.mark("days:10", now)
+    check("話した日の節目は 1 度だけ", g9.due_day_milestone() is None)
+    g9.special_turn, g9.special_ts, g9.turns = 5, now, 6
+    check("特別なことのあとは間をあける(3 往復か 30 分)", not g9.special_gap_ok(now + 60)
+          and g9.special_gap_ok(now + 1801) and (setattr(g9, "turns", 8) or g9.special_gap_ok(now + 60)))
+    g9.first_ts = now - 3 * DAY
+    g9.add_event("first", "テスト", "test", key="first:test", ts=now)
+    check("歩みに、出会ってから何日目か", [e["day_n"] for e in g9.timeline_view() if e["key"] == "first:test"] == [4])
+    d = g9.to_dict()
+    check("成長の記録は 3 版(★・お祝いの時刻・使った記録・特別なことの間隔を保存)", d["version"] == 3
+          and {"best_star", "star_due", "celebrate_ts", "used", "special_turn", "special_ts"} <= set(d))
+    gl = Growth()
+    gl.load({**d, "first_ts": now + 99 * DAY, "best_star": 99, "star_due": 50,
+             "marks": {f"k{i}": float(i) for i in range(Growth.MARKS_MAX + 20)},
+             "snaps": {(base - timedelta(days=i)).isoformat(): [1, 1, 1, 1] for i in range(40)},
+             "used": {"dreams": [3, now], "bogus": [1, now], "praise": "x"},
+             "timeline": [{"ts": now + 50 * DAY, "kind": "first", "ja": "未来", "key": "f"}]})
+    check("読み込み: 未来の時刻は今に・★ は 10 まで・済んだことと毎日の数は上限まで・知らない記録は捨てる",
+          gl.first_ts <= time.time() and gl.best_star == STAR_MAX and gl.star_due <= gl.best_star
+          and len(gl.marks) == Growth.MARKS_MAX and "k0" not in gl.marks and len(gl.snaps) == Growth.SNAP_DAYS
+          and gl.used == {"dreams": [3, now]} and gl.timeline[0]["ts"] <= time.time())
+    gc = Growth()
+    gc.load({"celebrate": 2})
+    check("読み込み: 前の形式で待っていたお祝いは、今から 3 日のうちに", gc.celebrate == 2 and gc.celebrate_ts > 0
+          and gc.celebration(time.time() + 4 * DAY) == -1)
+
+    # --- 親密度: 理由ごとの 1 日の上限・気分の理由 ---
+    mo = Mood()
+    for _ in range(6):
+        mo.gain_bond(1.0, "moment", now)
+        mo.gain_bond(1.0, "trust", now)
+        mo.gain_bond(1.0, "reunion", now)
+        mo.gain_bond(0.5, "daily", now)
+    parts = mo.bond_parts(1, now)
+    check("理由ごとの 1 日の上限(名場面 3・打ち明け 2・再会 1・今日も話せた 0.5)",
+          parts == {"moment": 3.0, "trust": 2.0, "reunion": 1.0, "daily": 0.5}, str(parts))
+    mo.on_event("grew", now, 0.15)
+    check("うれしい出来事で機嫌が上がり、気分の理由に", mo.mood_reason(now) == "grew" and mo.valence >= 0.15
+          and all(k in MOOD_REASONS_JA for k in ("grew", "closer", "celebrated", "proud")))
+    check("知らない理由では気分の理由を変えない", (mo.on_event("nope", now, 0.0) or mo.mood_reason(now)) == "grew")
+
+    # --- 話しかけ: 別れのあいさつ・名前 ---
+    check("別れのあいさつ(英語・日本語)", all(rules.is_farewell(t) for t in ("Good night!", "OK, bye", "See you tomorrow.",
+                                                                    "I'm going to bed now", "おやすみ〜", "またね"))
+          and not any(rules.is_farewell(t) for t in ("I will do it later.", "Hello!", "Goodness, that is nice.")))
+    check("名前を呼んだか(語の一部は数えない)", rules.mentions_name("Hi Ken, how are you?", "ken")
+          and not rules.mentions_name("Kenneth is here", "Ken") and not rules.mentions_name("hi", ""))
+
+    # --- 会話で ---
+    cfg = Config.load(os.path.join(tmp, "g2"))
+    fake = FakeLLM()
+    navi = TalkNavi(cfg, llm=fake)
+    q = navi.bus.subscribe()
+    sp = navi.state_prompt()
+    check("EGG: 名前を知りたがる(まだ知らない)", "Your top priority is to learn your operator's name" in sp)
+    navi.memory.learn("user", "name", "Ken", True, 1)
+    navi.profile.name = "Pico"
+    sp = navi.state_prompt()
+    check("EGG: 名前を知ったら、もう名前を聞かない", "learn your operator's name" not in sp and "already know your operator's name (Ken)" in sp)
+    check("EGG: ナビに名前があれば「まだ名前がない」と言わない", "no name of your own" not in sp)
+    list(navi.chat("Hi! I am Ken."))
+    navi.wait_reflections(5)
+    check("会話: 名前を呼んだら「名前を呼ぶ」を使った記録に", navi.growth.used.get("use_name", [0])[0] >= 1
+          or "Ken" not in [mm for mm in navi.history if mm["role"] == "assistant"][-1]["text"])
+    navi.growth.best_level = 1
+    navi.growth.history.append({"level": 1, "turn": 1, "ts": time.time()})
+    sp = navi.state_prompt()
+    check("ROOKIE: 名前で呼ぶ・昇格したばかりは新しくできることを試す", "Call them Ken now and then" in sp
+          and "You grew recently" in sp and "call the operator by name" in sp)
+    navi.memory.forget_fact("user", "name")
+    check("ROOKIE: 名前を知らなければ、一度だけ自然に聞く", "ask for it once" in navi.state_prompt())
+    navi.profile.user_nickname = "Kenny"
+    check("呼び名(設定)があれば、それで呼ぶ", "Call them Kenny" in navi.state_prompt())
+    # 会話の節目が、ほかのお祝いと重なっても消えない
+    navi.growth.turns = 51
+    free(navi)
+    navi.growth.celebrate = -1
+    list(navi.chat("Let's talk."))
+    sp = fake.last_system[1]["text"]
+    check("会話の節目は、少し遅れてもお礼を言う(「50 回以上」)", "more than 50 times" in sp and "turns:50" in navi.growth.marks, sp[-400:])
+    list(navi.chat("Sure."))
+    check("特別なことのあとは続けない(間をあける)", "# A small" not in fake.last_system[1]["text"])
+    # 話した日の節目
+    navi.growth.days = [(life_date(time.time()) - timedelta(days=i)).isoformat() for i in range(10)][::-1]
+    free(navi)
+    list(navi.chat("Hello again."))
+    sp = fake.last_system[1]["text"]
+    check("話した日の節目にお礼を言い、歩みに残す(📅)", "about 10 different days" in sp
+          and any(e["key"] == "days:10" for e in navi.growth.timeline) and navi.mood.mood_reason() in ("celebrated", "grew", "closer"),
+          sp[-300:])
+    # 👍・はじめての出来事
+    aid = [mm for mm in navi.history if mm["role"] == "assistant"][-1]["id"]
+    navi.feedback(aid, False)
+    check("👎 では「はじめての 👍」にしない", not any(e["key"] == "first:thumbs" for e in navi.growth.timeline))
+    navi.feedback(aid, True)
+    check("はじめて 👍 をもらった日を歩みに", any(e["key"] == "first:thumbs" and e["kind"] == "first" for e in navi.growth.timeline))
+    # 眠る: 今日の出来事を材料に・はじめての自己像
+    mats: list = []
+    orig_sleep = fake.sleep
+    fake.sleep = lambda system, material: (mats.append(material), orig_sleep(system, material))[1]
+    navi.sleep()
+    check("眠るときの材料に、今日の出来事と話した日の数", mats and "Things that happened between you today" in mats[-1]
+          and "different days" in mats[-1], (mats or [""])[-1][-500:])
+    check("はじめて自己像ができた日を歩みに", any(e["key"] == "first:self" for e in navi.growth.timeline))
+    # ★: NAVI のあと
+    navi.growth.best_level = top.level
+    navi.growth.turns = top.need_turns + 100
+    navi.growth.days = [(life_date(time.time()) - timedelta(days=i)).isoformat() for i in range(top.need_days + 10)][::-1]
+    navi.mood.bond = 100.0
+    _drain(q)
+    free(navi)
+    list(navi.chat("I am here."))
+    evs = _drain(q)
+    sp = fake.last_system[1]["text"]
+    check("★ が増えたら知らせ(star_up)、1 回だけ短く喜ぶ(★ や数は言わない)", any(e["type"] == "star_up" and e["stars"] >= 1
+                                                                       for e in evs)
+          and "your bond has grown even deeper" in sp and "Never mention stars" in sp and navi.growth.star_due == 0, sp[-400:])
+    check("★ があれば「長い付き合い」を指示に", "companions for a long time" in navi.state_prompt())
+    st = navi.status()
+    check("成長画面: ★・親しさの見通し・親しさの一覧・カレンダー・今日の伸び・リズム・話しかけの数",
+          st["star"]["n"] >= 1 and "eta_days" in st["closeness"] and len(st["closeness_list"]) == len(CLOSENESS)
+          and st["calendar"]["today"] == day_key(time.time()) and st["today"]["talked"] and "delta" in st["today"]
+          and {"streak", "best_streak", "recent_days", "usual_gap", "weekdays"} <= set(st["met"])
+          and "proactive_stats" in st and st["bond"]["max"] and all("used_n" in a for a in st["abilities"])
+          and all("day_n" in e for e in st["timeline"]), str({k: st.get(k) for k in ("star", "today")}))
+    hub = nv.NaviHub.wrap(navi)
+    check("ナビの一覧に ★", hub.info(nv.MAIN)["stars"] == navi.growth.best_star >= 1)
+    # 自分から話しかける: 別れのあいさつのあと・続けて返事がないとき
+    list(navi.chat("OK, good night!"))
+    check("「おやすみ」のあとは自分から話しかけない", navi.said_goodbye() and navi.speak_up(4000) is None)
+    for mm in navi.history:
+        mm["ts"] = mm.get("ts", time.time()) - 9 * 3600
+    check("「おやすみ」から 8 時間たてば、また話しかけられる", not navi.said_goodbye())
+    navi.proactive_streak = 0
+    msg = navi.speak_up(4000)
+    check("はじめて自分から話しかけた日を歩みに・話しかけたことを記録", msg is not None
+          and any(e["key"] == "first:proactive" for e in navi.growth.timeline)
+          and (navi.growth.used.get("proactive") or navi.growth.used.get("check_in") or navi.growth.used.get("dreams")))
+    navi.proactive_log = [{"id": f"p{i}", "ts": time.time(), "kind": "thought", "answered": False} for i in range(5)]
+    w5 = navi.proactive_wait(600)
+    navi.proactive_log[-2]["answered"] = True
+    check("話しかけても続けて返事がないと、次はもっと間をあける(最大 8 倍・返事があれば戻る)",
+          w5 == 4800 and navi.proactive_wait(600) == 600, str(w5))
+    # 前の形式(2 版)から: もう届いている ★ は今さら祝わない
+    cfg_o = Config.load(os.path.join(tmp, "g2old"))
+    days = [(life_date(time.time()) - timedelta(days=i)).isoformat() for i in range(40)][::-1]
+    atomic_write_json({"version": 1, "growth": {"version": 2, "turns": 600, "best_level": 4, "days": days,
+                                                "first_ts": time.time() - 40 * DAY, "closeness": "bond"},
+                       "mood": {"bond": 90.0, "last_input_at": time.time() - 60}, "history": []},
+                      cfg_o.file("state.json"))
+    old = TalkNavi(cfg_o, llm=FakeLLM())
+    osp = old._special(time.time(), time.time() - 60, False)
+    check("前の形式: もう届いている ★ は今さら祝わない", old.growth.best_star == 3 and old.growth.star_due == 0
+          and (osp is None or osp["kind"] != "star"), str((old.growth.best_star, osp)))
+
+    # --- 画面 ---
+    web = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "talk", "web")
+    gjs, cjs, rjs = (open(os.path.join(web, "assets", f), encoding="utf-8").read()
+                     for f in ("growth.js", "chat.js", "remote.js"))
+    html = open(os.path.join(web, "growth.html"), encoding="utf-8").read()
+    check("画面: ★ の知らせ(成長画面・会話・スマホ)", all('"star_up"' in j for j in (gjs, cjs, rjs)))
+    check("画面: カレンダー・歩みの絞り込みと書き出し・親しさの一覧・今日の伸び",
+          all(x in html for x in ('id="talkCal"', 'id="timelineFilter"', 'id="timelineCopy"', 'id="closeLadder"',
+                                  'id="todayLine"')))
+    import talk.server as srv
+    src = open(srv.__file__, encoding="utf-8").read()
+    check("スマホにも ★ の知らせを届ける", '"star_up"' in src)
+    sim = os.path.join(os.path.dirname(os.path.abspath(__file__)), "talk_grow_sim.py")
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("talk_grow_sim", sim)
+    gs = importlib.util.module_from_spec(spec)
+    sys.modules["talk_grow_sim"] = gs                # dataclass がモジュールを引けるように
+    spec.loader.exec_module(gs)
+    owl = next(p for p in gs.PATTERNS if p.key == "owl")
+    r = gs.simulate(owl, 14)
+    check("シミュレーター: 夜ふかし(23 時〜翌 1 時)は 1 晩 1 日", r["days"] == 14 and "stars" in r, str(r["days"]))
+    check("1 日の目安", BOND_DAILY_SOFT_CAP == 20.0)
+    check("ナビの一覧(切り替え)に ★ と親しさ・話した日", "n.stars" in open(os.path.join(web, "assets", "navis.js"),
+                                                                  encoding="utf-8").read())
+    cfg3 = Config.load(os.path.join(tmp, "g2c"))
+    fk3 = FakeLLM()
+    n3 = TalkNavi(cfg3, llm=fk3)
+    list(n3.chat("OK, good night!"))
+    check("「おやすみ」への返事は短く温かく(新しい質問をしない)", "saying goodbye for now" in fk3.last_system[1]["text"])
+    list(n3.chat("I like tea."))
+    check("ふつうの発言では、別れの指示を入れない", "saying goodbye" not in fk3.last_system[1]["text"])
+    n3.growth.days = [(life_date(time.time()) - timedelta(days=i)).isoformat() for i in range(10)][::-1]
+    n3.mood.bond = 100.0
+    n3.mood.user_recent = [[time.time(), -0.9]] * 3               # 沈んでいてお礼を言えなくても
+    list(n3.chat("Hmm."))
+    check("話した日の節目・親密度 100 は、お礼を言えなくても歩みに残す(💯)",
+          any(e["key"] == "days:10" for e in n3.growth.timeline) and any(e["key"] == "bondmax" for e in n3.growth.timeline)
+          and "days:10" not in n3.growth.marks)
+    n3.growth.turns = 49
+    list(n3.chat("Another one."))
+    check("会話の節目(50 回目)も、お礼の前に歩みに残す", any(e["key"] == "turns:50" for e in n3.growth.timeline))
+    st3 = n3.status()
+    check("成長画面: いまの段階になった日", "since" in st3["stage"])
 
 
 def main() -> None:
@@ -3674,6 +4007,7 @@ def main() -> None:
         test_navi_learning(os.path.join(tmp, "r"))
         test_navi_learning2(os.path.join(tmp, "s"))
         test_navi_growth(os.path.join(tmp, "t"))
+        test_navi_growth2(os.path.join(tmp, "t"))
     finally:
         time.sleep(0.2)
         shutil.rmtree(tmp, ignore_errors=True)

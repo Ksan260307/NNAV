@@ -549,6 +549,7 @@ class CharacterAPI:
                     "traits": navi.memory.top_traits(10), "mood": api.mood(),
                     "stage": {"code": st.code, "name": st.name, "level": st.level},
                     "closeness": {"key": near.key, "ja": near.ja, "en": near.en},
+                    "stars": navi.growth.best_star,
                     "voice": {**p.voice.to_dict(), "label": p.voice.summary()},
                     "models": list(MODELS)}
 
