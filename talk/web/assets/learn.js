@@ -818,7 +818,7 @@ function renderScenes() {
     li.append(head, el("div", "muted small", `${s.desc} ナビは「${s.role}」です。`));
     const rec = [];
     if (s.plays) rec.push(`台本 ✓ ${s.plays} 回(ベスト ${Math.round(s.best * 100)}%)`);
-    if (s.ai) rec.push(`AI ✓ ${s.ai} 回`);
+    if (s.ai) rec.push(`${local ? "自由" : "AI"} ✓ ${s.ai} 回`);
     if (rec.length) li.appendChild(el("div", "small", rec.join(" ・ ")));
     const row = el("div", "row-chips");
     row.appendChild(btn(s.plays ? "台本でもう一度" : "台本で練習", "chip-btn", () => startScene(s.id)));

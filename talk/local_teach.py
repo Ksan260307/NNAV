@@ -148,6 +148,18 @@ _THIRD_OK = re.compile(r"\b(?:he|she|my (?:mother|father|mom|dad|brother|sister|
 _FEEL_WORDS = ("happy", "glad", "excited", "sad", "tired", "nervous", "surprised", "proud", "worried", "relaxed",
                "fun", "great", "love", "enjoyed")
 _POLITE = re.compile(r"\b(please|could you|could i|would you|may i|i'd like|thank you|thanks|excuse me)\b", re.I)
+# 文をつなぐ言葉(so much の so・When is …? の when・after school の after は数えない)
+_JOIN = [("because", r"\bbecause\b"), ("but", r"\bbut\b"),
+         ("so", r"(?:,\s*so\b|\bso (?:i|we|you|he|she|it|they|my|that|there)\b)"),
+         ("when", r"\bwhen (?:i|we|you|he|she|it|they|my)\b(?![^.!?]*\?)"),
+         ("if", r"\bif (?:i|we|you|he|she|it|they|my|there)\b"), ("and then", r"\band then\b"),
+         ("after", r"\bafter (?:i|we|you|he|she|they)\b"), ("before", r"\bbefore (?:i|we|you|he|she|they)\b")]
+
+
+def joined_with(text: str) -> str:
+    """文をつなぐのに使った言葉(なければ "")。"""
+    t = str(text or "").replace("’", "'")
+    return next((c for c, rx in _JOIN if re.search(rx, t, re.I)), "")
 
 
 def good_points(text: str, found: Sequence[Dict[str, str]], spoken: bool = False) -> List[str]:
@@ -162,7 +174,7 @@ def good_points(text: str, found: Sequence[Dict[str, str]], spoken: bool = False
     m = _PAST_OK.search(text)
     if m and not pats & {"base form", "past tense"}:
         out.append(f"過去のことを過去形で言えています({m.group(1)})。")
-    conn = next((c for c in ("because", "but", "so", "when", "if", "and then", "after", "before") if f" {c} " in low), "")
+    conn = joined_with(text)
     if conn:
         out.append(f"{conn} を使って、文をつなげられています。")
     if spoken and _POLITE.search(text):
@@ -198,7 +210,9 @@ MORE_BETTER: List[Tuple[str, str, str]] = [
 ]
 # ロールプレイ(お店など)で、ていねいに聞こえる言い方
 POLITE_BETTER: List[Tuple[str, str, str]] = [
-    (r"^i want (?!to\b)(.+?)[.!]?$", "Could I get {1}, please?", "お店では I want 〜 より Could I get 〜, please? がていねいです。"),
+    (r"^i want (?!to\b|(?:pay|go|eat|drink|buy|get|have|see|watch|try|take|make|do|order|sit|stay|leave|come|know|"
+     r"ask|check|use|cancel|return|book|reserve|find|send|call|talk|speak|move|start|visit|wait|keep|pick|put)\b)(.+?)[.!]?$",
+     "Could I get {1}, please?", "お店では I want 〜 より Could I get 〜, please? がていねいです。"),
     (r"^i want to (.+?)[.!]?$", "I'd like to {1}.", "I want to 〜 より I'd like to 〜 のほうがていねいです。"),
     (r"^give me (.+?)[.!]?$", "Could I have {1}, please?", "Give me 〜 は命令に聞こえます。Could I have 〜, please? を使いましょう。"),
     (r"^(?:what|huh)\??$", "Sorry, could you say that again?", "What? は失礼に聞こえることも。Sorry? や Could you say that again? が安心です。"),

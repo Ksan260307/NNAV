@@ -339,17 +339,25 @@ _BE_ED = (r"I'm|I am|I was|we're|we are|we were|they're|they are|they were|you'r
 _VERB_AFTER_CAN = (r"(?=\s+(?:go|come|swim|speak|sleep|eat|do|see|find|understand|hear|say|get|make|play|use|read|write|"
                    r"answer|stop|help|believe|wait|attend|join|meet|buy|finish|remember|move|catch|take|drive|run|"
                    r"cook|sing|dance|call|visit)\b)")
+# want / need のあとに to なしで続くと間違いの動詞(名詞・形容詞にもなる live・close・open・study・sleep・rest・work・
+# help・change などは入れない)。pay は名詞(pay raise・equal pay)にもなるので、払い方・払う物が続くときだけ
+_TO_MORE = ("stay", "start", "relax", "sing", "listen", "send", "bring", "sell", "improve", "explain", "understand",
+            "remember", "forget", "give", "join", "hear", "sit", "spend", "save", "climb", "finish", "lose", "win",
+            "cook", "move", "walk", "fix", "pick")
+_PAY_VERB = r"|pay(?=\s+(?:by|with|in cash|now|later|cash|the bill|it|this|that|you|him|her|them|me|us|online|back)\b)"
 
 RULES += [
     # --- to + 動詞 / 元の形 ---
     ("to + verb", r"\b(want|wants|wanted|hope|hopes|hoped|decide|decides|decided|would like|'d like|"
                   r"would (?:you|they|he|she|we) like)\s+(" + _alt(("go", "eat", "see", "buy", "watch", "visit", "meet",
                   "make", "learn", "be", "have", "do", "try", "get", "take", "come", "ask", "say", "tell", "know", "find",
-                  "become", "keep", "use", "speak", "talk", "read", "write", "play")) + r")\b(?!-)",
+                  "become", "keep", "use", "speak", "talk", "read", "write", "play") + _TO_MORE) + _PAY_VERB
+                  + r")\b(?!-)",
      lambda m: f"{m.group(1)} to {m.group(2)}",
      "want / hope / would like のあとに動詞を続けるときは to を付けます(want to go)。", None),
     ("to + verb", r"\b(need|needs|needed)\s+(" + _alt(("go", "buy", "eat", "see", "do", "make", "get", "take", "come",
-                  "ask", "say", "tell", "know", "find", "become", "speak", "try", "learn", "meet", "visit")) + r")\b(?!-)",
+                  "ask", "say", "tell", "know", "find", "become", "speak", "try", "learn", "meet", "visit") + _TO_MORE)
+                  + _PAY_VERB + r")\b(?!-)",
      lambda m: f"{m.group(1)} to {m.group(2)}", "need のあとに動詞を続けるときは to を付けます(need to go)。",
      _prev_not("nobody", "one", "none", "never", "hardly")),
     ("to + verb", r"\b(want|wants|wanted|would like|'d like)\s+(you|him|her|them|us|me)\s+(" + _alt(("go", "come", "eat",

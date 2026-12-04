@@ -13,6 +13,10 @@ const AI = { mode: store.get("learn.aiMode", "read"), reading: null, readings: n
 function openAiTab() {
   AI.local = !!(L.home && L.home.local);
   $("aiLocal").hidden = !AI.local;
+  $("aiSub").textContent = AI.local ? "ナビが、用意した教材と決まりで、あなたに合う教材と直しを選びます"
+    : "ナビ(Claude)が、あなた専用の教材と直しを作ります";
+  $("rdHow").textContent = AI.local ? "用意した物語・会話(38 本)から英文を選びます(まだ読んでいないものから)。"
+    : "少しだけ背伸びした英文を作ります。覚えている途中のカードや 🎯 のフレーズも、自然に入れます。";
   setAiMode(AI.mode);
 }
 
