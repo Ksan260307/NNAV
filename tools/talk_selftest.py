@@ -4288,6 +4288,26 @@ def test_local_mode(tmp: str) -> None:
     hs = lt.answer_hints("What did you do last weekend?")
     check("ヒント: ナビの質問への答え方の例(英語・日本語・書き出し)", hs and all(h["en"] and h["ja"] and h["start"] for h in hs), str(hs))
     check("ヒント: 質問でなければ出さない", lt.answer_hints("That sounds fun.") == [])
+    _first = {q: (lt.answer_hints(q) or [{"en": ""}])[0]["en"] for q in (
+        "What did you eat for lunch?", "What did you watch last night?", "What did you buy?", "What did you do last weekend?",
+        "How did you get there?", "How did you feel?", "How did it go?", "What are you doing right now?",
+        "What are you doing this weekend?", "Who did you go with?", "Who cooks at your house?")}
+    check("ヒント: 質問の動詞に合う答え方(eat → I had・watch → I watched・How did you → By・いま → I'm …)",
+          list(_first.values()) == ["I had ___.", "I watched ___.", "I bought ___.", "I went to ___.", "By ___.",
+                                    "I felt ___.", "It was great! I ___.", "I'm ___ right now.", "I'm going to ___.",
+                                    "With my ___.", "My ___ does."], str(_first))
+    _pick = {q: (lt.answer_hints(q) or [{"en": ""}])[0]["en"] for q in (
+        "Do you like coffee or tea?", "Do you have any brothers or sisters?", "Are you a dog person or a cat person?",
+        "How do you get to work or school?", "Who is the funniest person in your family?", "How long does it take?",
+        "What do you want to do in English someday?", "What was your favorite subject at school?",
+        "Have you ever baked bread or a cake?", "What's the best trip you've ever taken?")}
+    check("ヒント: 選ぶ質問は I prefer・any … or …・Have you ever … or … は Yes・行き方は By・Who is は My ___ is.",
+          list(_pick.values()) == ["I prefer ___.", "Yes, I do. ___", "I'm ___.", "By ___.", "My ___ is.",
+                                   "About ___ minutes.", "I want to ___.", "My favorite subject was ___.",
+                                   "Yes, I have. It was ___.", "The best trip was ___."], str(_pick))
+    _generic = [str(q[0]) for t in lt.TOPICS for q in t["qs"]  # type: ignore[index]
+                if lt.answer_hints(str(q[0]))[0]["en"] == lt._HINT_DEFAULT[0][0]]
+    check("ヒント: ナビの 120 の質問は、どれも質問に合う答え方(「えーと…」だけにならない)", not _generic, str(_generic))
     # ブラウザで見つかった: 「I want pay by card.」を直さず「Could I get pay by card」にした・Thank you so much の so をほめた
     from talk import grammar as _g
     from talk import local_teach as _lteach
