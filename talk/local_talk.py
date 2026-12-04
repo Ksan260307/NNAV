@@ -1037,12 +1037,21 @@ def last_question(text: str) -> str:
     return qs[-1].strip() if qs else ""
 
 
+# ジョークのなぞなぞ(答えをすぐあとに言っている)には、答え方のヒントを出さない
+_JOKE_QS = {" ".join(last_question(en).lower().split()) for en, _ in JOKES}
+_RIDDLE = re.compile(r"^what do you call (?:a|an)\b")
+
+
 def answer_hints(text: str) -> List[Dict[str, str]]:
-    """ナビの発言の最後の質問への答え方の例 [{en, ja, start}]。start は入力欄に入れる書き出し(___ の前まで)。"""
+    """ナビの発言の最後の質問への答え方の例 [{en, ja, start}]。start は入力欄に入れる書き出し(___ の前まで)。
+    ジョークのなぞなぞ(用意したジョーク・質問のすぐあとに Because … や答えがあるもの)には出さない。"""
     q = last_question(text)
     if not q:
         return []
     low = " ".join(q.lower().replace("’", "'").split())
+    after = str(text or "").rsplit("?", 1)[-1].strip().lower()
+    if low in _JOKE_QS or (re.search(r"[a-z]", after) and (after.startswith("because") or _RIDDLE.search(low))):
+        return []
     found: List[Pair] = []
     for rx, pairs in _HINT_RULES:
         m = re.search(rx, low)

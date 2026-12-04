@@ -4288,6 +4288,34 @@ def test_local_mode(tmp: str) -> None:
     hs = lt.answer_hints("What did you do last weekend?")
     check("ヒント: ナビの質問への答え方の例(英語・日本語・書き出し)", hs and all(h["en"] and h["ja"] and h["start"] for h in hs), str(hs))
     check("ヒント: 質問でなければ出さない", lt.answer_hints("That sounds fun.") == [])
+    # ブラウザで見つかった: 「I want pay by card.」を直さず「Could I get pay by card」にした・Thank you so much の so をほめた
+    from talk import grammar as _g
+    from talk import local_teach as _lteach
+    check("文法: want / need + 動詞(pay・stay など)にも to を付ける",
+          [_g.fix(x) for x in ("I want pay by card.", "I want stay here.", "I need relax.", "She wants explain it.")]
+          == ["I want to pay by card.", "I want to stay here.", "I need to relax.", "She wants to explain it."])
+    check("文法: want + 名詞・形容詞(pay raise・live music・more sleep)は間違いにしない",
+          not any(_g.check(x) for x in ("I want a pay raise.", "We want equal pay.", "I want live music.",
+                                        "I need more sleep.", "I want close friends.", "I need rest.", "I want help.",
+                                        "I want the pay to be fair.")))
+    rv = _lteach.better_lines(["I want pay by card.", "I want coffee.", "I want eat here."], polite=True)
+    check("ロールプレイ: 「I want + 動詞」を Could I get にしない(I want coffee. はていねいに)",
+          [b for _, b, _ in rv] == ["Could I get coffee, please?"], str(rv))
+    check("ロールプレイ: Thank you so much の so は「文をつなげた」とほめない",
+          _lteach.joined_with("Thank you so much! It was so good.") == ""
+          and _lteach.joined_with("It was raining, so I stayed home.") == "so"
+          and _lteach.joined_with("When is it? I'll go after school.") == ""
+          and _lteach.joined_with("When I was a child, I lived in Osaka.") == "when"
+          and not any("so を使って" in g for g in _lteach.good_points("Thank you so much!", [], spoken=True)))
+    check("ヒント: ジョークのなぞなぞ(答えを言ったあと)には出さない",
+          all(lt.answer_hints(en) == [] for en, _ in lt.JOKES)
+          and lt.answer_hints("Why did the computer go to the doctor? Because it had a virus! "
+                              "It's always nice talking with you.") == []
+          and lt.answer_hints("Sure! What do you call a fish with no eyes? A fsh!") == []
+          and lt.answer_hints("Why is the sky blue? Because of the light!") == [])
+    check("ヒント: 質問のあとに短いひとことがあっても出す",
+          bool(lt.answer_hints("What's your favorite food? Mine is sushi!"))
+          and bool(lt.answer_hints("Why do you like it?")) and bool(lt.answer_hints("How was it? 😊")))
     try:
         from fastapi.testclient import TestClient
 
