@@ -746,6 +746,11 @@ function onEvent(ev) {
       toast(`💞 ナビとの親しさが「${ev.ja}」になりました`, 6000);
       vibrate(30);
       break;
+    case "star_up":
+      toast(`⭐ ナビとのきずなが、もっと深まりました(★${ev.stars})`, 6000);
+      vibrate([30, 60, 30]);
+      refreshStatus();
+      break;
     case "mic_state":
       setMic(ev);
       break;

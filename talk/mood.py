@@ -7,6 +7,7 @@
   valence   機嫌(-1..1)   あなたの気持ちと 👍/👎 で上下する(悪い気持ちには引きずられすぎない)
 
 親密度は、増えた理由(会話・新しく知った・👍・今日も話せた…)ごとに日ごとに記録する(30 日分)。
+1 日の区切りは朝 4 時(growth.day_key と同じ。夜ふかしの長話で 1 日の上限がリセットされない)。
 1 日に BOND_DAILY_SOFT_CAP を超えると増え方が 1/4 になり(1 日の長話だけで最終段階にならず、毎日話すほど育つ)、
 👍 などは理由ごとにも 1 日の上限がある (BOND_REASON_CAPS)。
 時間による変化は経過時間で計算する(常駐スレッドの刻みの間隔によらない)。
@@ -21,11 +22,16 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Any, Dict, List, Optional
 
+from .growth import day_key, life_date
+
 BOND_DAILY_SOFT_CAP = 20.0
-BOND_REASON_CAPS: Dict[str, float] = {"thumbs": 5.0, "ask": 0.9}   # 理由ごとの 1 日の上限(増やす前の量で)
+# 理由ごとの 1 日の上限(増やす前の量で)。同じ理由だけで 1 日に何度も増えない
+BOND_REASON_CAPS: Dict[str, float] = {"thumbs": 5.0, "ask": 0.9, "new": 6.0, "moment": 3.0, "trust": 2.0,
+                                      "followup": 2.4, "progress": 2.0, "proactive": 1.8, "reunion": 1.0,
+                                      "daily": 0.5}
 BOND_LOG_DAYS = 30
 BOND_REASONS = ("talk", "new", "thumbs", "daily", "reunion", "followup", "moment", "trust", "proactive",
                 "progress", "ask")
@@ -37,10 +43,15 @@ MOOD_REASONS_EN: Dict[str, str] = {
     "fun": "the conversation is fun",
     "sad": "the operator seemed down",
     "rested": "you just had a good rest",
+    "grew": "you feel you have grown a little thanks to your talks",
+    "closer": "you feel closer to the operator than before",
+    "celebrated": "you just celebrated a special day together",
+    "proud": "the operator used an expression you taught them",
 }
 MOOD_REASONS_JA: Dict[str, str] = {
     "missed": "久しぶりに会えた", "back": "また来てくれた", "thumbs_up": "👍 をもらった",
     "thumbs_down": "👎 をもらった", "fun": "話が楽しい", "sad": "あなたが元気なさそう", "rested": "ぐっすり眠った",
+    "grew": "成長できた", "closer": "親しくなれた", "celebrated": "記念日を祝えた", "proud": "教えた表現を使ってくれた",
 }
 BOND_REASONS_JA: Dict[str, str] = {
     "talk": "会話", "new": "新しく知った", "thumbs": "👍", "daily": "今日も話せた", "reunion": "久しぶりの再会",
@@ -55,7 +66,8 @@ LABEL_MARGIN = 0.05             # 気分のラベルの境目の幅(ころころ
 
 
 def _day(ts: float) -> str:
-    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d")
+    """親密度を数える 1 日(朝 4 時で区切る。growth.day_key と同じ)。"""
+    return day_key(ts)
 
 
 def _clamp(v: Any, lo: float, hi: float, default: float) -> float:
@@ -129,18 +141,18 @@ class Mood:
 
     def bond_days(self, n: int = 14, now: Optional[float] = None) -> List[Dict[str, Any]]:
         """直近 n 日の、1 日に増えた親密度と理由の内訳(古い順。話さなかった日は 0)。"""
-        today = datetime.fromtimestamp(time.time() if now is None else now).date()
+        today = life_date(time.time() if now is None else now)
         out = []
         for i in range(n - 1, -1, -1):
             d = (today - timedelta(days=i)).isoformat()
             parts = {k: round(v, 2) for k, v in self.bond_log.get(d, {}).items() if v > 0}
-            out.append({"date": d, "total": round(sum(parts.values()), 2), "parts": parts})
+            total = round(sum(parts.values()), 2)
+            out.append({"date": d, "total": total, "parts": parts, "capped": total >= BOND_DAILY_SOFT_CAP})
         return out
 
     def bond_parts(self, days: int = 30, now: Optional[float] = None) -> Dict[str, float]:
         """直近 days 日に、何で親密度が増えたか(多い順)。"""
-        start = (datetime.fromtimestamp(time.time() if now is None else now).date()
-                 - timedelta(days=days - 1)).isoformat()
+        start = (life_date(time.time() if now is None else now) - timedelta(days=days - 1)).isoformat()
         tot: Dict[str, float] = {}
         for d, parts in self.bond_log.items():
             if d >= start:
@@ -213,6 +225,14 @@ class Mood:
         self.energy += (target - self.energy) * (1 - math.exp(-rate * h))
         self.curiosity = min(1.0, self.curiosity + 0.05 * h)
         self.valence *= math.exp(-0.1 * h)
+        self._relabel()
+
+    def on_event(self, key: str, now: Optional[float] = None, lift: float = 0.1) -> None:
+        """うれしい出来事(成長できた・親しくなれた・記念日を祝えた・教えた表現を使ってくれた)。
+        機嫌が少し上がり、気分の理由になる。"""
+        self.valence = min(1.0, self.valence + max(0.0, lift))
+        if key in MOOD_REASONS_EN:
+            self.set_reason(key, now)
         self._relabel()
 
     def after_sleep(self, now: Optional[float] = None) -> None:

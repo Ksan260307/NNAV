@@ -134,6 +134,7 @@ class NaviHub:
         return {"id": nid, "name": navi.name, "hue": int(item.get("hue", 0)), "created": item.get("created", 0.0),
                 "turns": navi.growth.turns, "stage": st.code, "stage_name": st.name, "level": st.level,
                 "closeness": near.key, "closeness_ja": near.ja, "days": len(navi.growth.days),
+                "stars": navi.growth.best_star,
                 "last": msgs[-1]["ts"] if msgs else 0.0, "preset": persona.match_preset(navi.profile),
                 "voice": navi.profile.voice.summary(), "current": nid == self.current_id,
                 "profile": navi.profile.profile[:80], "deletable": nid not in (MAIN, self.current_id)}
