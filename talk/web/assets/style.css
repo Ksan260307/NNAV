@@ -867,6 +867,9 @@ mark.target-hl { background: none; color: inherit; text-decoration: underline 2p
 .ask-ex strong { font-size: 14px; }
 
 /* 会話画面: 💡 答え方のヒント(押すと書き出しが入力欄に入る) */
+.quick-row { display: flex; gap: 6px; overflow-x: auto; padding: 0 0 8px; scrollbar-width: thin; align-items: center; }
+.quick-row .chip-btn { flex: none; white-space: nowrap; }
+.quick-row .chip-btn:hover { border-color: var(--accent); color: var(--accent); }
 .hint-row { margin-top: 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; }
 .hint-label { font-size: 12px; color: var(--muted); }
 .chip-btn.hint { font-size: 13px; text-align: left; }

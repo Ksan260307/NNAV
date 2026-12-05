@@ -28,6 +28,7 @@ from . import learn_lessons as ll
 from . import learn_quiz as lq
 from . import local_ja as lj
 from . import local_talk as lt
+from . import local_words as lw
 from .llm import (AskAnswer, AskExample, CoachFix, CoachResult, CoachTip, DebriefResult, DrillItem, DrillSet, Gloss,
                   ReadingPassage, ReadingQuestion, RetellResult)
 
@@ -168,6 +169,8 @@ def good_points(text: str, found: Sequence[Dict[str, str]], spoken: bool = False
     words = _words(text)
     low = " " + " ".join(words) + " "
     out: List[str] = []
+    if not spoken and is_email(text):
+        out.append("メールの形(宛名と結びのあいさつ)がきちんと書けています。")
     m = _THIRD_OK.search(text)
     if m and "third-person -s" not in pats:
         out.append(f"he / she のあとの動詞に -s を付けられています({m.group(1)})。")
@@ -280,11 +283,26 @@ TOPIC_COMMENT = {
 }
 
 
+_EMAIL_HEAD = re.compile(r"^\s*(?:dear|hi|hello|hey)\s+[A-Za-z][\w.]*(?:\s+[A-Za-z][\w.]*)?\s*,", re.I)
+_EMAIL_SIGN = re.compile(r"\b(?i:best regards|kind regards|warm regards|regards|sincerely|best wishes|best|cheers|thanks|"
+                         r"thank you|take care),?\s+[A-Z][a-z]+\.?\s*$")
+
+
+def is_email(text: str) -> bool:
+    """メールの形(宛名で始まり、結びのあいさつと名前で終わる)か。"""
+    t = str(text or "").strip()
+    return bool(_EMAIL_HEAD.search(t)) and bool(_EMAIL_SIGN.search(t))
+
+
 def writing_comment(text: str) -> str:
     """英作文へのひとこと(友だちとして、内容に。やさしい英語で 1〜2 文)。"""
     low = " " + " ".join(_words(text)) + " "
     pos = sum(1 for w in _POS if f" {w} " in low)
     neg = sum(1 for w in _NEG if f" {w} " in low)
+    if is_email(text):
+        return "Thanks for the email! It's clear and polite."
+    if neg > pos and (" english " in low or lt.find_topic(text) == "english"):
+        return "Thanks for sharing. English can be hard, but you're making progress. Keep going!"
     if neg > pos:
         second = "I hope tomorrow is a better day!" if _PAST_OK.search(text) else "I'm here if you want to talk."
         return f"Thanks for sharing. That sounds tough. {second}"
@@ -343,12 +361,24 @@ def coach(system: str, text: str) -> CoachResult:
                            level=estimate_level(joined, len(found)))
     learner = str(text or "")
     found = grammar.check(learner, limit=8)
-    corrected = "\n".join(grammar.fix(ln) for ln in learner.splitlines()) if found else ""
-    better = better_lines(_sentences(learner))
+    errors = len(found)
+    # 大文字だけの直し(i → I・english → English・文の頭)は、文法の直しのあとに 3 つまで
+    seen = {(c["original"], c["corrected"]) for c in found}
+    caps: List[Dict[str, str]] = []
+    for c in grammar.check(learner, limit=16, case=True):
+        k = (c["original"], c["corrected"])
+        if c["original"].lower() == c["corrected"].lower() and k not in seen:   # 同じ直しは 1 回だけ
+            seen.add(k)
+            caps.append(c)
+    found += caps[:max(0, min(3, 8 - len(found)))]
+    corrected = "\n".join(grammar.fix(ln, case=True) for ln in learner.splitlines()) if found else ""
+    better = better_lines(_sentences(corrected or learner))
+    level = estimate_level(learner, errors)
+    if is_email(learner) and level == "A1" and errors <= 1:
+        level = "A2"                                # 宛名・結びのあるメールが書ける
     return CoachResult(corrected_text=corrected, corrections=_fixes(found),
                        better=[CoachTip(original=o, better=b, explanation=w) for o, b, w in better],
-                       good_points=good_points(learner, found), comment=writing_comment(learner),
-                       level=estimate_level(learner, len(found)))
+                       good_points=good_points(learner, found), comment=writing_comment(learner), level=level)
 
 
 # ---------------------------------------------------------------------------
@@ -431,6 +461,11 @@ _REPEAT = re.compile(r"\b(sorry\??$|pardon|say (?:that|it) again|one more time|o
                      r"didn't catch|what did you say)", re.I)
 _LEAVE = re.compile(r"\b(bye|goodbye|good-bye|see you|gotta go|have to go|i'm done|let's stop|stop here)\b", re.I)
 _SAY_AGAIN = "Sure, no problem. "
+_HINT_SAY = "Here's a hint: "
+_HELP = re.compile(r"^(?:help|help me|hint|a hint|hint,? please|ヒント|たすけて|助けて)[.!?!?]*$|"
+                   r"\b(?:give me|can i (?:have|get)|could i (?:have|get)|i need|any) (?:a |another |some )?hints?\b|"
+                   r"^i(?:'m| am) stuck[.!?]*$|ヒントを?(?:ください|ちょうだい|教えて)|"
+                   r"\bwhat (?:should|can|do) i say\b|\bi don'?t know what to say\b|なんて言えば|何て言えば|どう言えば", re.I)
 
 
 def _key_in(key: str, text: str) -> bool:
@@ -500,11 +535,14 @@ def roleplay_reply(system: str, messages: Sequence[Dict[str, Any]], rng: Optiona
     if cur < 0:                                   # 台本の行が見つからない(前の版の会話など): 最後に言った段から
         cur = max((i for i, st in enumerate(steps) for t in mine if st["navi"] in t), default=0)
     st = steps[cur]
-    tries = sum(1 for t in mine if st["navi"] in t and not t.startswith(_SAY_AGAIN))
+    tries = sum(1 for t in mine if st["navi"] in t and not t.startswith((_SAY_AGAIN, _HINT_SAY)))
     if last and _LEAVE.search(last) and cur < len(steps) - 1:
         return "Oh, okay. " + _closing(last) + " [END]"
     if silent:
         return ("Take your time. " + st["navi"]) if tries < 2 else _advance(steps, cur, "", "Okay. ")
+    if last and _HELP.search(last):              # 言い方がわからない: 例を 1 つ
+        model = st.get("model")
+        return (f"{_HINT_SAY}you can say \"{model}\" {st['navi']}" if model else "Take your time. " + st["navi"])
     if last and _REPEAT.search(last) and not step_ok(st, last):
         return _SAY_AGAIN + st["navi"]
     if lj.has_japanese(last) and not _words(last):
@@ -841,6 +879,144 @@ READINGS: List[Dict[str, Any]] = [
      "points": ["The writer is staying with her grandfather in the countryside.", "He works in his garden every morning.",
                 "The tomatoes were very sweet.", "He told stories about the writer's mother.",
                 "The writer wants to start a garden at home."]},
+    # --- 季節の読み物(months = 選ばれやすい月)---
+    {"id": "hanami", "kind": "diary", "level": "A1", "title": "Cherry Blossoms in the Park", "months": (3, 4),
+     "tags": "spring hanami cherry blossoms park picnic friends april season",
+     "lines": [("Saturday, April 5", "4 月 5 日(土)"),
+               ("Today I went to see the cherry blossoms with my friends.", "今日は友だちとお花見に行きました。"),
+               ("We went to a big park near my house.", "家の近くの大きな公園に行きました。"),
+               ("The trees were pink and white, and they were very beautiful.", "木はピンクと白で、とてもきれいでした。"),
+               ("Many families had picnics under the trees.", "たくさんの家族が木の下でピクニックをしていました。"),
+               ("We ate rice balls and sweets, and we took a lot of pictures.", "おにぎりとお菓子を食べて、写真をたくさん撮りました。"),
+               ("It was a little cold in the evening, so I was glad I had a jacket.", "夕方は少し寒かったので、上着を持っていてよかったです。"),
+               ("Cherry blossoms only last about a week, so I want to go again tomorrow.",
+                "桜は 1 週間くらいしかもたないので、明日もまた行きたいです。")],
+     "glossary": [("cherry blossoms", "桜の花"), ("picnics", "ピクニック"), ("rice balls", "おにぎり"), ("pictures", "写真"),
+                  ("jacket", "上着"), ("last", "続く・もつ")],
+     "questions": [("Where did the writer see the cherry blossoms?", ["In a big park near the house", "At school", "In Kyoto"],
+                    "家の近くの大きな公園で見ました。"),
+                   ("What did they eat?", ["Rice balls and sweets", "Ramen", "Pizza and cake"], "おにぎりとお菓子を食べました。"),
+                   ("Why does the writer want to go again tomorrow?", ["Cherry blossoms only last about a week.",
+                                                                     "The writer lost a jacket.", "The park is closed today."],
+                    "桜は 1 週間くらいしかもたないからです。")],
+     "points": ["The writer saw the cherry blossoms with friends.", "Many families had picnics under the trees.",
+                "They ate rice balls and took a lot of pictures.", "The writer wants to go again tomorrow."]},
+    {"id": "matsuri", "kind": "story", "level": "A2", "title": "The Summer Festival", "months": (7, 8),
+     "tags": "summer festival fireworks goldfish yukata friends august season",
+     "lines": [("Every August, there is a summer festival in Taro's town.", "毎年 8 月、太郎の町では夏祭りがあります。"),
+               ("This year, Taro went with his friend Ken.", "今年、太郎は友だちのケンと行きました。"),
+               ("They both wore yukata, a light summer kimono.", "ふたりとも浴衣(夏の薄い着物)を着ました。"),
+               ("There were many food stands, and the air smelled of grilled corn.", "屋台がたくさん並んでいて、焼きとうもろこしのにおいがしました。"),
+               ("Ken tried the goldfish game five times, but he could not catch any fish.",
+                "ケンは金魚すくいを 5 回やりましたが、1 匹もすくえませんでした。"),
+               ("Taro caught two on his first try and gave one to Ken.", "太郎は 1 回目で 2 匹すくって、1 匹をケンにあげました。"),
+               ("At nine o'clock, the fireworks started over the river.", "9 時に、川の上で花火が始まりました。"),
+               ("Everyone looked up and said, \"Wow!\"", "みんなが見上げて「わあ!」と言いました。"),
+               ("On the way home, Ken said, \"Let's come again next year!\"", "帰り道、ケンは「来年もまた来よう!」と言いました。")],
+     "glossary": [("festival", "祭り"), ("food stands", "屋台"), ("grilled", "焼いた"), ("goldfish", "金魚"),
+                  ("first try", "1 回目"), ("fireworks", "花火")],
+     "questions": [("Who did Taro go to the festival with?", ["His friend Ken", "His grandmother", "His sister"],
+                    "友だちのケンと行きました。"),
+                   ("How many fish did Ken catch?", ["None", "Two", "Five"], "ケンは 1 匹もすくえませんでした。"),
+                   ("Where were the fireworks?", ["Over the river", "Over the school", "In the park"], "川の上で花火が上がりました。")],
+     "points": ["Taro and Ken went to the summer festival.", "They wore yukata.", "Taro caught two goldfish and gave one to Ken.",
+                "They watched the fireworks over the river."]},
+    {"id": "momiji", "kind": "email", "level": "A2", "title": "Autumn Leaves in Kyoto", "months": (10, 11),
+     "tags": "autumn fall leaves kyoto travel temple tea november season",
+     "lines": [("Hi Anna,", "アンナへ"),
+               ("I'm writing to you from Kyoto!", "京都からメールしているよ!"),
+               ("I came here with my family to see the autumn leaves.", "家族と紅葉を見に来たんだ。"),
+               ("The trees are red, orange and yellow, and the temples look even more beautiful than usual.",
+                "木が赤やオレンジや黄色で、お寺がいつもよりもっときれいに見えるよ。"),
+               ("This morning, we walked along a small river for about an hour.", "今朝は小さな川沿いを 1 時間くらい歩いたよ。"),
+               ("After that, we had matcha and Japanese sweets at an old tea house.", "そのあと、古い茶屋で抹茶と和菓子をいただいたよ。"),
+               ("The matcha was a little bitter, but it was perfect with the sweets.", "抹茶は少し苦かったけど、和菓子とよく合ったよ。"),
+               ("It's getting cold at night, so don't forget your coat if you come in November.",
+                "夜は寒くなってきたから、11 月に来るならコートを忘れないでね。"),
+               ("I'll send you some photos tonight.", "今夜、写真を送るね。"),
+               ("Love, Yuki", "ユキより")],
+     "glossary": [("autumn leaves", "紅葉"), ("than usual", "いつもより"), ("along", "〜に沿って"), ("tea house", "茶屋"),
+                  ("bitter", "苦い"), ("getting cold", "寒くなってきている")],
+     "questions": [("Why did Yuki go to Kyoto?", ["To see the autumn leaves", "To visit a friend", "To work"],
+                    "家族と紅葉を見に行きました。"),
+                   ("What did Yuki have at the tea house?", ["Matcha and Japanese sweets", "Coffee and cake", "Ramen"],
+                    "茶屋で抹茶と和菓子をいただきました。"),
+                   ("What does Yuki tell Anna to bring?", ["A coat", "An umbrella", "A camera"],
+                    "夜は寒いので、コートを忘れないように言っています。")],
+     "points": ["Yuki went to Kyoto with family to see the autumn leaves.", "The trees are red, orange and yellow.",
+                "They had matcha and sweets at an old tea house.", "It is cold at night, so Anna should bring a coat."]},
+    {"id": "xmas", "kind": "article", "level": "B1", "title": "Christmas in Japan and Around the World", "months": (12,),
+     "tags": "christmas winter december holiday cake chicken presents season",
+     "lines": [("Christmas is celebrated in many countries, but not always in the same way.",
+                "クリスマスは多くの国で祝われますが、いつも同じやり方とは限りません。"),
+               ("In many Western countries, it is mainly a family holiday.", "欧米の多くの国では、おもに家族で過ごす祝日です。"),
+               ("People decorate a tree, exchange presents and eat a big dinner together at home.",
+                "ツリーを飾り、プレゼントを交換して、家でいっしょに豪華な夕食を食べます。"),
+               ("In Japan, Christmas is not a national holiday, so most people go to work or school as usual.",
+                "日本ではクリスマスは祝日ではないので、多くの人はいつもどおり仕事や学校に行きます。"),
+               ("Christmas Eve is often a romantic night for couples, a bit like Valentine's Day.",
+                "クリスマスイブは、バレンタインデーに少し似て、恋人たちのロマンチックな夜になることが多いです。"),
+               ("Many families also eat fried chicken and strawberry shortcake.", "多くの家族は、フライドチキンといちごのショートケーキも食べます。"),
+               ("This tradition became popular in the 1970s, partly because of a famous advertising campaign.",
+                "この習慣は 1970 年代に広まりました。有名な広告がひとつのきっかけでした。"),
+               ("In Australia, Christmas comes in summer, so some people have a barbecue on the beach.",
+                "オーストラリアではクリスマスは夏なので、ビーチでバーベキューをする人もいます。"),
+               ("Although the customs are different, the holiday is usually about spending time with the people you love.",
+                "習慣はちがっても、この日はたいてい、大切な人といっしょに過ごす日です。")],
+     "glossary": [("celebrated", "祝われる"), ("decorate", "飾る"), ("exchange", "交換する"), ("national holiday", "国民の祝日"),
+                  ("tradition", "伝統・習慣"), ("customs", "習慣")],
+     "questions": [("Is Christmas a national holiday in Japan?", ["No, most people go to work or school.",
+                                                                 "Yes, everyone stays home.", "Yes, but only for children."],
+                    "日本では祝日ではありません。"),
+                   ("What do many Japanese families eat at Christmas?", ["Fried chicken and strawberry shortcake",
+                                                                        "Turkey and pudding", "Rice cakes"],
+                    "フライドチキンといちごのショートケーキを食べます。"),
+                   ("Why do some people in Australia have a barbecue on the beach?",
+                    ["Because Christmas comes in summer", "Because it is snowing", "Because the shops are closed"],
+                    "オーストラリアではクリスマスが夏だからです。")],
+     "points": ["Christmas is celebrated in different ways.", "In many Western countries, it is a family holiday.",
+                "In Japan, many families eat fried chicken and strawberry shortcake.", "In Australia, Christmas comes in summer."]},
+    {"id": "oshogatsu", "kind": "dialog", "level": "A1", "title": "Happy New Year!", "months": (12, 1),
+     "tags": "new year january shrine fortune holiday family season",
+     "lines": [("Mia: Happy New Year, Sota!", "ミア: あけましておめでとう、ソウタ!"),
+               ("Sota: Happy New Year! What did you do yesterday?", "ソウタ: あけましておめでとう! 昨日は何をしたの?"),
+               ("Mia: I stayed home and ate special New Year food with my family.", "ミア: 家にいて、家族とおせち料理を食べたよ。"),
+               ("Sota: Nice! I went to a shrine with my parents.", "ソウタ: いいね! ぼくは両親と神社に行ったよ。"),
+               ("Mia: Was it crowded?", "ミア: 混んでた?"),
+               ("Sota: Yes, very! We waited for an hour.", "ソウタ: うん、すごく! 1 時間待ったよ。"),
+               ("Mia: Did you draw a fortune slip?", "ミア: おみくじは引いた?"),
+               ("Sota: Yes, and I got the best one!", "ソウタ: うん、大吉だったよ!"),
+               ("Mia: Lucky you! Let's go to the shrine together next year.", "ミア: いいなあ! 来年はいっしょに神社に行こうよ。")],
+     "glossary": [("Happy New Year", "あけましておめでとう"), ("shrine", "神社"), ("crowded", "混んでいる"),
+                  ("fortune slip", "おみくじ"), ("the best one", "いちばんいいもの(ここでは大吉)"), ("Lucky you", "いいなあ")],
+     "questions": [("What did Mia do yesterday?", ["She ate special New Year food with her family.", "She went to a shrine.",
+                                                   "She went shopping."], "家族とおせち料理を食べました。"),
+                   ("How long did Sota wait at the shrine?", ["For an hour", "For ten minutes", "For three hours"],
+                    "1 時間待ちました。"),
+                   ("What fortune did Sota get?", ["The best one", "A bad one", "He didn't draw one."], "大吉でした。")],
+     "points": ["Mia ate special New Year food with her family.", "Sota went to a shrine with his parents.",
+                "The shrine was crowded.", "Sota got the best fortune."]},
+    {"id": "valentine", "kind": "article", "level": "A2", "title": "Valentine's Day in Japan", "months": (2,),
+     "tags": "valentine february chocolate love friends white day season",
+     "lines": [("In many countries, Valentine's Day is on February 14.", "多くの国で、バレンタインデーは 2 月 14 日です。"),
+               ("In the United States, people often give cards, flowers or chocolate to someone they love.",
+                "アメリカでは、好きな人にカードや花やチョコレートを贈ることがよくあります。"),
+               ("In Japan, it is a little different.", "日本では少しちがいます。"),
+               ("Traditionally, women gave chocolate to men on this day.", "昔から、この日は女性が男性にチョコレートを贈ってきました。"),
+               ("Today, many people also give \"friend chocolate\" to their friends.",
+                "今では、友だちに「友チョコ」を贈る人もたくさんいます。"),
+               ("Some people make chocolate by hand at home.", "家で手作りのチョコレートを作る人もいます。"),
+               ("Then, one month later, on March 14, there is White Day.", "そして 1 か月後の 3 月 14 日には、ホワイトデーがあります。"),
+               ("On White Day, people give a present back to say thank you.", "ホワイトデーには、お礼にお返しを贈ります。")],
+     "glossary": [("someone they love", "好きな人"), ("different", "ちがう"), ("traditionally", "昔から・伝統的に"),
+                  ("by hand", "手で(手作りで)"), ("later", "〜後に"), ("give a present back", "お返しを贈る")],
+     "questions": [("When is Valentine's Day?", ["February 14", "March 14", "December 25"], "2 月 14 日です。"),
+                   ("What is \"friend chocolate\"?", ["Chocolate for friends", "Chocolate for teachers", "Very expensive chocolate"],
+                    "友だちに贈るチョコレートです。"),
+                   ("What do people do on White Day?", ["They give a present back to say thank you.", "They eat a big dinner.",
+                                                        "They go to a shrine."], "お礼にお返しを贈ります。")],
+     "points": ["Valentine's Day is on February 14.", "In Japan, women traditionally gave chocolate to men.",
+                "Many people also give chocolate to their friends.", "On White Day, people give a present back."]},
 ]
 # 台本の会話を読み物に(英語の題・相手の呼び名)
 SCENE_EN: Dict[str, Tuple[str, str]] = {
@@ -897,11 +1073,26 @@ def all_readings() -> List[Dict[str, Any]]:
     return _ALL
 
 
+# 季節の行事の日本語 → 英語の話題の言葉(読み物を選ぶとき。単語の意味表にない言葉)
+_SEASON_JA: Dict[str, str] = {
+    "クリスマス": "christmas", "サンタ": "christmas", "イブ": "christmas eve",
+    "お正月": "new year shrine", "正月": "new year shrine", "初詣": "shrine new year", "おみくじ": "fortune shrine",
+    "大晦日": "new year", "元旦": "new year", "新年": "new year", "年末年始": "new year",
+    "バレンタイン": "valentine chocolate", "ホワイトデー": "valentine white day", "チョコ": "chocolate",
+    "花見": "hanami cherry blossoms", "桜": "cherry blossoms", "さくら": "cherry blossoms",
+    "夏祭り": "summer festival", "祭り": "festival", "まつり": "festival", "浴衣": "yukata festival", "金魚": "goldfish",
+    "紅葉": "autumn leaves", "もみじ": "autumn leaves",
+}
+
+
 def _topic_words(text: str) -> Set[str]:
     """話題の言葉(英語はそのまま、日本語は単語の意味表と話題の名前から英語に)。"""
     text = str(text or "")
     out = _lemmas(_content(text))
     if lj.has_japanese(text):
+        for ja, en in _SEASON_JA.items():
+            if ja in text:
+                out.update(_lemmas(en.split()))
         for seg, ens in lj._reverse().items():
             if (len(seg) >= 2 or re.match(r"[一-鿿]", seg)) and seg in text:
                 out.update(_lemmas(ens))
@@ -912,8 +1103,9 @@ def _topic_words(text: str) -> Set[str]:
 
 
 def pick_reading(level: str, kind: str, topic: str = "", interests: Sequence[str] = (), avoid: Sequence[str] = (),
-                 rng: Optional[random.Random] = None, length: Optional[Tuple[int, int]] = None) -> Dict[str, Any]:
-    """種類・レベル・話題・興味・まだ読んでいないか(・長さ)で、いちばん合う読み物を選ぶ。"""
+                 rng: Optional[random.Random] = None, length: Optional[Tuple[int, int]] = None,
+                 month: int = 0) -> Dict[str, Any]:
+    """種類・レベル・話題・興味・まだ読んでいないか(・長さ・季節)で、いちばん合う読み物を選ぶ。"""
     rng = rng or random.Random()
     want = _topic_words(topic)
     likes = _topic_words(" ".join(interests))
@@ -926,6 +1118,8 @@ def pick_reading(level: str, kind: str, topic: str = "", interests: Sequence[str
         score += 10 if r["kind"] == kind else 0
         score -= 3 * abs(LEVELS.index(r["level"]) - min(lv, 3))
         score += 15 * len(want & bag) + 1.5 * min(3, len(likes & bag)) + rng.random()
+        if month and not want and month in r.get("months", ()) and abs(LEVELS.index(r["level"]) - min(lv, 3)) <= 1:
+            score += 4              # 季節の読み物は、その季節に(話題の指定がなく、レベルが近いとき)
         if length:                  # 「長めにする」: 頼まれた長さに近いものを少しだけ選びやすく
             n = sum(len(en.split()) for en, _ in r["lines"])
             score -= max(0, length[0] - n, n - length[1]) / 15
@@ -936,9 +1130,9 @@ def pick_reading(level: str, kind: str, topic: str = "", interests: Sequence[str
 
 def reading(level: str, kind: str, topic: str = "", interests: Sequence[str] = (), targets: Sequence[str] = (),
             avoid: Sequence[str] = (), rng: Optional[random.Random] = None,
-            length: Optional[Tuple[int, int]] = None) -> ReadingPassage:
+            length: Optional[Tuple[int, int]] = None, month: int = 0) -> ReadingPassage:
     rng = rng or random.Random()
-    r = pick_reading(level, kind, topic, interests, avoid, rng, length)
+    r = pick_reading(level, kind, topic, interests, avoid, rng, length, month)
     qs = []
     for q, opts, why in r["questions"]:
         o = list(opts)
@@ -964,15 +1158,16 @@ def _after(text: str, header: str) -> List[str]:
     return []
 
 
-def reading_from(system: str, text: str, avoid: Sequence[str] = (), rng: Optional[random.Random] = None) -> ReadingPassage:
-    """Claude に渡すのと同じ指示から(learn_ai.reading_system / reading_prompt)。"""
+def reading_from(system: str, text: str, avoid: Sequence[str] = (), rng: Optional[random.Random] = None,
+                 month: int = 0) -> ReadingPassage:
+    """Claude に渡すのと同じ指示から(learn_ai.reading_system / reading_prompt)。month = いまの月(季節の読み物)。"""
     kind = next((k for k, (_, desc) in la.READING_KINDS.items() if desc in str(system or "")), "story")
     m = re.search(r"^Topic: (.*)$", str(text or ""), re.M)
     topic = m.group(1).strip() if m and not m.group(1).startswith("(choose") else ""
     n = re.search(r"Length: about (\d+)-(\d+) words", str(system or ""))
     return reading(level_of(system), kind, topic, _after(text, "The learner's interests and facts:"),
                    _after(text, "Target expressions to recycle:"), avoid, rng,
-                   (int(n.group(1)), int(n.group(2))) if n else None)
+                   (int(n.group(1)), int(n.group(2))) if n else None, month)
 
 
 # ---------------------------------------------------------------------------
@@ -1099,6 +1294,7 @@ FAQ: List[Dict[str, Any]] = [
      "ph": [("in the morning", "朝に"), ("on the weekend", "週末に"), ("at night", "夜に")],
      "fu": ["for と to の違いは?", "a と the の違いは?"]},
     {"q": "a と the の違いは?", "keys": [r"冠詞", r"\ban?\b.*\bthe\b|\bthe\b.*\ban?\b"], "need": 1, "words": ["a", "an", "the"],
+     "alt": [r"\b(?:why|when)\b.*['\"“]an? \w+|\ban (?:hour|honest|umbrella|apple|egg|orange|idea|uniform|university)\b.*(?:\?|なぜ|どうして)"],
      "answer": "a / an は「(いくつもある中の)ひとつ」で、相手がまだどれか知らないものに使います。the は「(話し手も聞き手も)どれのことかわかる、その」です。"
                "I saw a cat. The cat was very cute.(1 回目は a、2 回目は the)。the sun のように 1 つしかないものや、その場でどれかわかるもの"
                "(Close the door, please.)にも the を使います。母音の音で始まる語の前は an(an apple / an hour)です。",
@@ -1290,6 +1486,151 @@ FAQ: List[Dict[str, Any]] = [
      "ex": [("What time is it?", "いま何時?"), ("It's half past six.", "6 時半です。"), ("The meeting is at 3 p.m.", "会議は午後 3 時からです。"),
             ("My birthday is on July 7th.", "誕生日は 7 月 7 日です。")],
      "ph": [("What time ~?", "何時に〜?"), ("What's the date today?", "今日は何日?")], "fu": ["in / on / at の違いは?", "過去形の作り方は?"]},
+    {"q": "英語のメールの書き方は?", "keys": [r"メール|e-?mail"], "need": 1,
+     "answer": "英語のメールは「宛名 → 用件 → 結び」の順に、短く書きます。宛名は親しい相手なら Hi Tom,、ていねいにするなら "
+               "Dear Mr. Smith,。はじめの 1 文で用件を伝え(I'm writing to ask about the meeting.)、頼みごとは Could you 〜? で"
+               "ていねいに。最後は Thank you. や Best regards, のあとに名前を書きます。",
+     "ex": [("I'm writing to ask about the meeting.", "会議についてお聞きしたくて、ご連絡しました。"),
+            ("Could you send me the file by Friday?", "金曜日までにファイルを送っていただけますか?"),
+            ("Thank you for your quick reply.", "早いお返事をありがとうございます。"),
+            ("I look forward to hearing from you.", "お返事をお待ちしています。")],
+     "ph": [("Best regards,", "よろしくお願いします(メールの結び)"), ("Thank you for your email.", "メールをありがとうございます。")],
+     "fu": ["ていねいなお願いの仕方は?", "「お世話になっております」は英語で?"]},
+    {"q": "「お世話になっております」は英語で?", "keys": [r"お世話|おせわ"], "need": 1,
+     "answer": "メールの書き出しの「お世話になっております」にあたる決まり文句は、英語にはありません。I hope you're doing well. と"
+               "一言添えるか、そのまま用件から書き始めるのが自然です。お礼を伝えたいときは Thank you for your continued support."
+               "(いつもありがとうございます)と言えます。",
+     "ex": [("I hope you're doing well.", "お元気でお過ごしのことと思います。"),
+            ("Thank you for your continued support.", "いつもお世話になっております。"),
+            ("Thank you for your help last week.", "先週はお世話になりました。")],
+     "ph": [("I hope you're doing well.", "お元気ですか(メールの書き出し)")], "fu": ["英語のメールの書き方は?", "「よろしくお願いします」は英語で?"]},
+    {"q": "used to の使い方は?", "keys": [r"\bused? to\b"], "need": 1, "alt": [r"\bused to\b.*(?:使い方|意味|違い)|昔はよく"],
+     "answer": "used to + 動詞の元の形 で、「(今はしていないけれど)昔はよく〜した」「昔は〜だった」を表します(I used to play soccer.)。"
+               "否定は I didn't use to 〜、質問は Did you use to 〜? です。be used to + -ing(〜に慣れている)は別の表現なので"
+               "気をつけましょう(I'm used to getting up early.)。",
+     "ex": [("I used to play soccer.", "昔はサッカーをしていました。"), ("There used to be a park here.", "昔ここには公園がありました。"),
+            ("Did you use to live in Osaka?", "以前は大阪に住んでいたの?"), ("I'm used to getting up early.", "早起きには慣れています。")],
+     "ph": [("I used to ~.", "昔はよく〜した。")], "fu": ["過去形の作り方は?", "現在完了(have + 過去分詞)はいつ使う?"]},
+    {"q": "can と be able to の違いは?", "keys": [r"\bcan\b|\bcould\b", r"\bable to\b"], "need": 2, "alt": [r"be able to"],
+     "answer": "どちらも「〜できる」ですが、can は今のこと(過去は could)にしか使えません。未来や「〜できるようになった」は "
+               "be able to を使います(I'll be able to drive next year.)。過去に 1 回「なんとかできた」ことは、could より "
+               "was able to が自然です(I was able to catch the last train.)。",
+     "ex": [("I can swim.", "泳げます。"), ("I'll be able to drive next year.", "来年は運転できるようになります。"),
+            ("I was able to catch the last train.", "なんとか終電に間に合いました。")],
+     "ph": [("I was able to ~.", "(なんとか)〜できた。")], "fu": ["have to と must の違いは?", "「〜すればよかった」は英語で?"]},
+    {"q": "「〜すればよかった」は英語で?", "keys": [r"すればよかった|しておけばよかった|すべきだった|ばよかった", r"should have|should've"],
+     "need": 1,
+     "answer": "should have + 過去分詞 で「〜すればよかった(のに、しなかった)」という後悔を言えます(I should have studied harder.)。"
+               "「〜しなければよかった」は shouldn't have + 過去分詞 です(I shouldn't have eaten so much.)。人に言うと"
+               "「〜すればよかったのに」という意味になります。",
+     "ex": [("I should have studied harder.", "もっと勉強すればよかった。"), ("I shouldn't have eaten so much.", "あんなに食べなければよかった。"),
+            ("You should have told me.", "言ってくれればよかったのに。")],
+     "ph": [("I should have ~.", "〜すればよかった。")], "fu": ["過去形の作り方は?", "can と be able to の違いは?"]},
+    {"q": "「〜かもしれない」は英語で?", "keys": [r"かもしれ", r"\bmight\b|\bmaybe\b|\bperhaps\b"], "need": 1,
+     "answer": "「〜かもしれない」は might(または may)+ 動詞の元の形で言います(It might rain tomorrow.)。文の頭に Maybe を"
+               "付けても同じ意味です(Maybe I'll stay home tonight.)。may は少し改まった言い方で、会話では might がよく使われます。",
+     "ex": [("It might rain tomorrow.", "明日は雨が降るかもしれない。"), ("Maybe I'll stay home tonight.", "今夜は家にいるかも。"),
+            ("She may be late.", "彼女は遅れるかもしれません。")],
+     "ph": [("It might ~.", "〜かもしれない。")], "fu": ["will と be going to の違いは?", "「〜みたい」「〜そう」は英語で?"]},
+    {"q": "「〜すぎる」は英語で?", "keys": [r"すぎる|すぎた|過ぎる|過ぎた|すぎて"], "need": 1,
+     "answer": "「(形容詞)すぎる」は too + 形容詞です(This coffee is too hot.)。「〜しすぎた」は 動詞 + too much です"
+               "(I ate too much.)。too には「多すぎて困る」という気持ちがあるので、ほめるときは so や very を使いましょう"
+               "(It's so beautiful!)。",
+     "ex": [("This coffee is too hot.", "このコーヒーは熱すぎる。"), ("I ate too much.", "食べすぎた。"),
+            ("It's too expensive for me.", "わたしには高すぎます。")],
+     "ph": [("too + 形容詞", "〜すぎる")], "fu": ["比較級(-er と more)の使い分けは?", "much / many / a lot of の違いは?"]},
+    {"q": "「〜みたい」「〜そう」は英語で?", "keys": [r"(?<!て)みたい|っぽい|(?:おいし|楽し|たのし|難し|むずかし)そう",
+                                               r"\bseems?\b|\blooks? like\b|\bsounds? like\b"], "need": 1,
+     "answer": "見た目から「〜そう」は look(That cake looks delicious.)、聞いた話から「〜そう」は sound(That sounds fun!)、"
+               "様子から「〜みたい」は seem(He seems tired.)を使います。後ろに名詞が続くときは like を付けます"
+               "(It looks like rain.)。",
+     "ex": [("That cake looks delicious.", "あのケーキ、おいしそう。"), ("That sounds fun!", "それは楽しそう!"),
+            ("He seems tired today.", "彼は今日、疲れているみたい。"), ("It looks like rain.", "雨が降りそうだね。")],
+     "ph": [("That sounds ~!", "それは〜そう!")], "fu": ["「〜かもしれない」は英語で?", "相づちは何て言う?"]},
+    {"q": "make と let と have(〜させる)の違いは?", "keys": [r"\bmake\b|\bmade\b", r"\blet\b", r"させる|させて"], "need": 2,
+     "answer": "どれも「人 + 動詞の元の形」で「人に〜させる」ですが、気持ちが違います。make は「(いやでも)〜させる」"
+               "(My mom made me clean my room.)、let は「(したいように)〜させてあげる」(Let me help you.)、have は"
+               "「(頼んで・仕事として)〜してもらう」(I had my hair cut.)です。",
+     "ex": [("My mom made me clean my room.", "母に部屋を掃除させられた。"), ("Let me help you.", "手伝わせて。"),
+            ("I had my hair cut yesterday.", "昨日、髪を切ってもらった。")],
+     "ph": [("Let me ~.", "〜させて。")], "fu": ["動詞のあとは to と -ing のどっち?", "ていねいなお願いの仕方は?"]},
+    {"q": "大きな数や値段はどう言う?", "keys": [r"値段|数字|大きな数|桁|金額", r"how much is|\bprice\b|thousand|million"], "need": 1,
+     "answer": "英語は 3 けたごとに区切って数えます。1,000 = one thousand、10,000(1 万)= ten thousand、100,000(10 万)= "
+               "one hundred thousand、1,000,000(100 万)= one million です。1,500 円は one thousand five hundred yen、会話では "
+               "fifteen hundred yen とも言います。値段は How much is it? で聞きます。",
+     "ex": [("How much is this?", "これはいくらですか?"), ("It's three thousand yen.", "3,000 円です。"),
+            ("About ten thousand people came.", "約 1 万人が来ました。")],
+     "ph": [("How much is it?", "いくらですか?")], "fu": ["時刻や日付はどう言う?", "ていねいなお願いの仕方は?"]},
+    {"q": "電話で使う表現は?", "keys": [r"電話", r"on the phone|phone call"], "need": 1,
+     "answer": "電話では、名乗るときに This is 〜 を使います(Hello, this is Ken.)。相手を呼んでもらうときは May I speak to 〜?、"
+               "待ってもらうときは Could you hold on a moment?、聞き取れないときは Could you speak a little louder? と言います。",
+     "ex": [("Hello, this is Ken speaking.", "もしもし、ケンです。"), ("May I speak to Ms. Tanaka?", "田中さんはいらっしゃいますか?"),
+            ("Could you hold on a moment?", "少々お待ちください。"),
+            ("Could you speak a little louder?", "もう少し大きな声で話していただけますか?")],
+     "ph": [("This is ~.", "(電話で)〜です。")], "fu": ["聞き取れなかったときは何て言う?", "ていねいなお願いの仕方は?"]},
+    {"q": "道を聞く・教える表現は?", "keys": [r"道(?:を|案内|順)|みちを", r"directions|how (?:do|can) i get to|turn (?:left|right)"],
+     "need": 1,
+     "answer": "道を聞くときは Excuse me, how can I get to the station? / Where is the nearest station?。教えるときは "
+               "Go straight.(まっすぐ)、Turn left at the corner.(角を左に)、It's on your right.(右側にあります)、"
+               "It's next to the bank.(銀行の隣)のように言います。",
+     "ex": [("Excuse me, how can I get to the station?", "すみません、駅へはどう行けばいいですか?"),
+            ("Go straight and turn left at the corner.", "まっすぐ行って、角を左に曲がってください。"),
+            ("It's on your right.", "右側にあります。"), ("It's next to the bank.", "銀行の隣です。")],
+     "ph": [("How can I get to ~?", "〜へはどう行けばいい?")], "fu": ["「すみません」は英語で?", "in / on / at の違いは?"]},
+    {"q": "ていねいに断るには?", "keys": [r"断(?:る|り|わ)|ことわ", r"\bdecline\b|say no|turn down"], "need": 1,
+     "alt": [r"断(?:る|り|わ)|ことわ"],
+     "answer": "英語でも、まずお礼や「行きたいけれど」を言ってから断ると、やわらかく聞こえます。Thanks for asking, but I can't make it."
+               "(誘ってくれてありがとう、でも行けないんだ)、I'd love to, but I have other plans.(行きたいけど予定があって)、"
+               "Maybe next time!(また今度ね!)のように言います。",
+     "ex": [("Thanks for asking, but I can't make it.", "誘ってくれてありがとう、でも行けないんだ。"),
+            ("I'd love to, but I have other plans.", "行きたいけど、ほかに予定があるんだ。"), ("Maybe next time!", "また今度ね!"),
+            ("No, thank you. I'm fine.", "いいえ、けっこうです。大丈夫です。")],
+     "ph": [("I'd love to, but ~.", "ぜひそうしたいけど、〜。")], "fu": ["ていねいなお願いの仕方は?", "「すみません」は英語で?"]},
+    {"q": "Hello 以外のあいさつは?", "keys": [r"あいさつ|挨拶", r"greetings?|\bhello\b"], "need": 1, "alt": [r"あいさつ|挨拶|greeting"],
+     "answer": "親しい人には Hi! / Hey! が自然です。続けて How's it going? / What's up?(元気?)と聞くとよく使われます。"
+               "久しぶりなら Long time no see! / It's good to see you again!、朝なら Good morning! です。How do you do? は今では"
+               "ほとんど使いません。",
+     "ex": [("Hi! How's it going?", "やあ! 元気?"), ("Long time no see!", "久しぶり!"),
+            ("It's good to see you again!", "また会えてうれしい!"), ("Good morning! Did you sleep well?", "おはよう! よく眠れた?")],
+     "ph": [("How's it going?", "元気?")], "fu": ["How are you? にはどう答える?", "自己紹介はどうすればいい?"]},
+    {"q": "「もったいない」は英語で?", "keys": [r"もったいな|勿体な"], "need": 1,
+     "answer": "「もったいない」にぴったりの 1 語はないので、場面で言い分けます。食べ物を残すときなどは What a waste!、"
+               "It's a waste of food.、お金や時間なら a waste of money / a waste of time です。「(自分には)もったいない」は "
+               "That's too good for me. と言えます。",
+     "ex": [("What a waste!", "もったいない!"), ("It's a waste of food.", "食べ物がもったいない。"),
+            ("Don't waste your time.", "時間をむだにしないで。")],
+     "ph": [("What a waste!", "もったいない!")], "fu": ["「しょうがない」は英語で?", "「いただきます」は英語で?"]},
+    {"q": "「しょうがない」は英語で?", "keys": [r"しょうがない|仕方(?:が)?ない|しかた(?:が)?ない"], "need": 1,
+     "answer": "あきらめる気持ちの「しょうがない」は It can't be helped. / Oh, well.、「起きてしまったことは気にしない」なら "
+               "It is what it is. と言います。人をなぐさめるときは It's not your fault.(あなたのせいじゃない)もよく使います。",
+     "ex": [("It can't be helped.", "しょうがないね。"), ("Oh, well. Maybe next time.", "まあいいか。また今度。"),
+            ("It's not your fault.", "あなたのせいじゃないよ。")],
+     "ph": [("Oh, well.", "まあ、しょうがない。")], "fu": ["「もったいない」は英語で?", "「大丈夫」は英語で?"]},
+    {"q": "「懐かしい」は英語で?", "keys": [r"懐かし|なつかし"], "need": 1,
+     "answer": "「懐かしい」にぴったりの形容詞はありません。This brings back memories.(思い出がよみがえる)、I miss those days."
+               "(あのころが恋しい)のように、気持ちを文で言います。nostalgic という語もありますが、会話では文で言うほうが自然です。",
+     "ex": [("This song brings back memories.", "この歌、懐かしいな。"), ("I miss those days.", "あのころが懐かしい。"),
+            ("Wow, it's been so long!", "わあ、懐かしい(久しぶり)!")],
+     "ph": [("This brings back memories.", "懐かしいな。")], "fu": ["「しょうがない」は英語で?", "「楽しみにしてる」は英語で?"]},
+    {"q": "「微妙」は英語で?", "keys": [r"微妙|びみょう|ビミョー"], "need": 1,
+     "answer": "よくないことを遠回しに言う「微妙」は It's not that great. / It's just okay. / I'm not sure about it. と言います。"
+               "「どちらとも言えない」なら It's hard to say.、「わずかな違い」の意味なら a subtle difference です。",
+     "ex": [("It's not that great.", "微妙だね(あまりよくない)。"), ("It was just okay.", "まあまあ(微妙)だった。"),
+            ("It's hard to say.", "なんとも言えない。")],
+     "ph": [("It's just okay.", "微妙(まあまあ)。")], "fu": ["「大丈夫」は英語で?", "相づちは何て言う?"]},
+    {"q": "「いってらっしゃい」「ただいま」は英語で?",
+     "keys": [r"いってらっしゃい|行ってらっしゃい|いってきます|行ってきます|ただいま|おかえり|お帰り"], "need": 1,
+     "answer": "出かけるときや帰ったときの決まったあいさつは、英語にはありません。出かける人には Have a good day! / See you later!、"
+               "出かける自分は I'm heading out!、帰ったときは I'm home!、むかえる人は Welcome back! / How was your day? と言います。",
+     "ex": [("Have a good day!", "いってらっしゃい!"), ("I'm heading out!", "いってきます!"), ("I'm home!", "ただいま!"),
+            ("Welcome back! How was your day?", "おかえり! 今日はどうだった?")],
+     "ph": [("Have a good day!", "いってらっしゃい!")], "fu": ["「いただきます」は英語で?", "「お疲れさま」は英語で?"]},
+    {"q": "「どうぞ」は英語で?", "keys": [r"どうぞ"], "need": 1,
+     "answer": "「どうぞ」は場面で言い分けます。物を渡すときは Here you are. / Here you go.、先をゆずるときは After you.、"
+               "「してもいいですよ」と許すときは Go ahead.、部屋に入ってもらうときは Please come in. です。",
+     "ex": [("Here you are.", "(渡しながら)どうぞ。"), ("After you.", "(ドアなどで)お先にどうぞ。"),
+            ("Go ahead.", "(してもいいですよ)どうぞ。"), ("Please come in.", "どうぞお入りください。")],
+     "ph": [("Here you go.", "はい、どうぞ。")], "fu": ["「〜してもいい?」は英語で?", "「すみません」は英語で?"]},
 ]
 _FAQ_RX = [([re.compile(k, re.I) for k in f["keys"]], [re.compile(k, re.I) for k in f.get("alt", [])]) for f in FAQ]
 LESSON_ALIASES = {"be 動詞": "be-verb", "be動詞": "be-verb", "一般動詞": "be-verb", "三単現": "third-s", "三人称": "third-s",
@@ -1318,10 +1659,16 @@ def find_lessons(text: str) -> List[str]:
     """テーマに合う文法レッスンの ID(合う順)。"""
     low = str(text or "").lower()
     scored: List[Tuple[int, str]] = []
+    def part_in(p: str) -> bool:
+        if re.fullmatch(r"[ -~]+", p):           # 英語の部分: 単語として。the・on のようなありふれた語は数えない
+            k = p.lower()
+            return len(k) >= 3 and k not in _STOP and re.search(r"(?<![a-z])" + re.escape(k) + r"(?![a-z])", low) is not None
+        return p in text
+
     for lesson in ll.LESSONS:
         s = 0
         parts = [p.strip() for p in re.split(r"[()()・/]", lesson["title"]) if len(p.strip()) >= 2]
-        if lesson["title"] in text or any(p in text for p in parts):
+        if lesson["title"] in text or any(part_in(p) for p in parts):
             s += 5
         s += sum(2 for kw in lesson["match"] if len(kw) >= 3 and re.search(r"(?<![a-z])" + re.escape(kw) + r"(?![a-z])", low))
         s += sum(5 for k, lid in LESSON_ALIASES.items() if lid == lesson["id"] and k in text)
@@ -1421,7 +1768,7 @@ def meaning_of(x: str) -> Optional[Tuple[str, List[Pair], str]]:
         for e, j in lesson["examples"]:
             if len(ex) < 3 and re.search(r"\b" + re.escape(key) + r"\b", e.lower()):
                 ex.append((e, j))
-    meaning = _reading_gloss(key) or (lt.gloss(key) if " " not in key else "")
+    meaning = _reading_gloss(key) or lw.MEANINGS.get(key, "") or (lt.gloss(key) if " " not in key else "")
     if not meaning and not ex:
         return None
     return meaning, ex, ""
@@ -1452,6 +1799,36 @@ def _lesson_answer(lid: str) -> AskAnswer:
     return _ans(answer, [(e, j) for e, j in lesson["examples"]], phrases, [f"「{x['title']}」について教えて" for x in others])
 
 
+# 言葉の質問のうち、決まった説明より先に答えるもの(過去形・複数形・反対の言葉・似た言葉・発音)
+_WORD_FIRST = (lw._PAST_Q, lw._PAST_Q_JA, lw._PLURAL_Q, lw._PLURAL_Q_JA, lw._OPP_Q, lw._OPP_Q_JA, lw._SYN_Q, lw._SYN_Q_JA,
+               lw._PRON_Q, lw._PRON_Q_JA)
+_WORD_FU = [((lw._PAST_Q, lw._PAST_Q_JA), ["過去形の作り方は?", "現在完了(have + 過去分詞)はいつ使う?"]),
+            ((lw._PLURAL_Q, lw._PLURAL_Q_JA), ["much / many / a lot of の違いは?", "a と the の違いは?"]),
+            ((lw._PRON_Q, lw._PRON_Q_JA), ["L と R の発音のコツは?", "聞き取れなかったときは何て言う?"]),
+            ((lw._OPP_Q, lw._OPP_Q_JA, lw._SYN_Q, lw._SYN_Q_JA), ["fun と funny の違いは?", "interested と interesting の違いは?"])]
+
+
+def _word_answer(q: str, first: bool) -> Optional[AskAnswer]:
+    """言葉の質問(過去形・反対の言葉・例文・違い・勉強のしかた)への答え。first なら、決まった説明より先に答えるものだけ。"""
+    if first and not any(rx.search(q) for rx in _WORD_FIRST):
+        return None
+    try:
+        got = lw.answer(q)
+    except Exception:  # noqa: BLE001 - 読めなくても、ほかの答え方を試す
+        return None
+    if not got:
+        return None
+    (en, ja), examples = got
+    tips = lw.STUDY_TIPS + lw.VOCAB_TIPS + lw.EXAM_TIPS
+    if (en, ja) in tips:                            # 勉強のしかた: コツをいくつか
+        rest = [tuple(e) for e in examples if tuple(e) != (en, ja) and tuple(e) in tips]
+        return _ans("".join(x[1] for x in [(en, ja)] + rest[:3]), [], [], ["単語の覚え方は?", "英語のメールの書き方は?"])
+    fu = next((f for rxs, f in _WORD_FU if any(rx.search(q) for rx in rxs)),
+              ["see / look / watch の違いは?", "say / tell / speak / talk の違いは?"])
+    ex = [(e[0], e[1]) for e in examples]
+    return _ans(re.sub(r"^いいよ!\s*", "", ja), ex, ex[:1], fu)
+
+
 def ask(question: str, context: str = "") -> AskAnswer:
     """質問箱(用意した説明から答える。見つからなければ、使える聞き方を案内する)。"""
     q = _clean(question, 500)
@@ -1466,9 +1843,15 @@ def ask(question: str, context: str = "") -> AskAnswer:
             got = _meaning_answer(m.group(1), ctx)
             if got:
                 return got
+    got = _word_answer(q, True)                     # 「go の過去形は?」「comfortable の発音は?」
+    if got:
+        return got
     f = faq_match(q)
     if f:
         return _ans(f["answer"], f["ex"], f["ph"], f["fu"])
+    got = _word_answer(q, False)                    # 「make と do の違いは?」「英語が上達するには?」
+    if got:
+        return got
     for rx in _JA_EN_Q:
         m = rx.search(q)
         if m:
