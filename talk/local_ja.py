@@ -51,6 +51,12 @@ def has_japanese(text: str) -> bool:
 # ---------------------------------------------------------------------------
 # 決まった文の表
 # ---------------------------------------------------------------------------
+def _more() -> list:
+    """第 2 弾の材料(知っていること・言葉・ゲーム・答えへの反応)。"""
+    from . import local_answer, local_games, local_know, local_words
+    return [local_know, local_words, local_games, local_answer]
+
+
 def table() -> Dict[str, str]:
     """英語の決まった文(小文字) → 日本語訳。"""
     global _TABLE
@@ -67,6 +73,9 @@ def table() -> Dict[str, str]:
         for lesson in ll.LESSONS:
             for ex in lesson.get("examples", []):
                 t.setdefault(_key(ex[0]), ex[1])
+        for mod in _more():
+            for en, ja in mod.sentences_with_ja().items():
+                t.setdefault(_key(en), ja)
         for en, ja in _EXTRA:
             t.setdefault(_key(en), ja)
         _TABLE = t
@@ -116,7 +125,11 @@ def templates() -> List[Tuple[Pattern[str], str, str]]:
     """{x} の入る文 (正規表現, 英語, 日本語)。決まった文字の多い枠から試す。"""
     global _TPL
     if _TPL is None:
-        out = [(_compile(en), en, ja) for en, ja in lt.templates_with_ja() + EXTRA_TEMPLATES]
+        pairs = lt.templates_with_ja() + EXTRA_TEMPLATES
+        for mod in _more():
+            if hasattr(mod, "templates_with_ja"):
+                pairs += mod.templates_with_ja()
+        out = [(_compile(en), en, ja) for en, ja in pairs]
         out.sort(key=lambda t: -len(_SLOT.sub("", t[1])))
         _TPL = out
     return _TPL
@@ -181,6 +194,14 @@ def word_ja(phrase: str) -> str:
     p = phrase.strip().strip(".,!?")
     words = re.findall(r"[A-Za-z][A-Za-z'-]*", p)
     core = [w for w in words if w.lower() not in ("a", "an", "the", "some", "my", "your", "to")]
+    if len(core) == 1 and len(words) <= 3 and core[0][:1].isupper() and core[0].lower() not in lt.GLOSSARY:
+        place = lt.glossary_extra().get(" ".join(w.lower() for w in core))
+        if place:                           # 地名・作品名(Kyoto → 京都)
+            return place
+    if len(core) >= 2 and len(words) <= 4:
+        name = lt.glossary_extra().get(" ".join(w.lower() for w in core))
+        if name:                            # New York → ニューヨーク
+            return name
     if len(core) == 1 and len(words) <= 3 and not core[0][:1].isupper():
         g = lt.gloss(core[0])
         if g:

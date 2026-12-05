@@ -998,6 +998,8 @@ function setupVoice() {
   $("autoTrToggle").addEventListener("change", (e) => store.set("autoTr", e.target.checked));
   $("hintsToggle").checked = store.get("hints", true);
   $("hintsToggle").addEventListener("change", (e) => store.set("hints", e.target.checked));
+  $("quickToggle").checked = store.get("quick", true);
+  $("quickToggle").addEventListener("change", (e) => store.set("quick", e.target.checked));
   $("voiceTry").addEventListener("click", () => speakAs(sampleLine(), collectVoice()));
   $("voiceAdjReset").addEventListener("click", () => {
     $("voicePitch").value = 0; $("voiceBright").value = 0; $("voiceExpr").value = 1;
