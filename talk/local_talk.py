@@ -214,7 +214,7 @@ TOPICS: List[Dict[str, object]] = [
     {"id": "family", "ja": "友だち・家族", "words": ("friend", "friends", "family", "mother", "father", "mom", "dad",
                                                   "sister", "brother", "parents", "kids", "son", "daughter", "wife",
                                                   "husband", "grandma", "grandpa"), "qs": [
-        ("Who do you usually hang out with?", "Who are your friends?", "ふだん誰と遊ぶの?",
+        ("Who do you usually hang out with?", "Who do you spend time with?", "ふだん誰と遊ぶの?",
          "I usually hang out with you. You're my best friend!", "ふだんはあなたと一緒にいるよ。あなたが親友だもん!"),
         ("What do you like to do with your friends?", "What do you do with friends?", "友だちと何をするのが好き?",
          "With friends, I like to just talk and laugh.", "友だちとは、ただ話して笑うのが好き。"),
@@ -445,6 +445,9 @@ REACT: Dict[str, List[Pair]] = {
 }
 REACT_POS: List[Pair] = [("That sounds great!", "すごくいいね!"), ("How fun!", "楽しそう!"), ("I love that!", "それいいね!"),
                          ("Awesome!", "最高!"), ("That's wonderful!", "すてき!")]
+# 打ち消しの文(I can't eat natto. / I didn't go.)への相づち(「Nice!」「Sounds good!」にしない)
+REACT_NEUTRAL: List[Pair] = [("I see.", "なるほど。"), ("Oh, I see.", "そうなんだ。"), ("Got it.", "わかった。"),
+                             ("Oh, really?", "へえ、そうなの?")]
 REACT_NEG: List[Pair] = [("Oh no.", "あらら。"), ("That sounds hard.", "大変そうだね。"),
                          ("I'm sorry to hear that.", "それはつらかったね。"), ("Hang in there.", "がんばってね。")]
 YES_WORDS: List[Pair] = [("Great!", "いいね!"), ("Nice!", "いいね!"), ("Cool!", "すてき!")]
@@ -663,6 +666,23 @@ JA_EN: List[Tuple[str, str]] = [
     ("眠くない|ねむくない", "I'm not sleepy."), ("疲れてない|疲れていない", "I'm not tired."),
     ("忙しくない|いそがしくない", "I'm not busy."), ("わからなかった|分からなかった", "I didn't understand."),
     ("行きたい|いきたい", "I want to go."), ("食べたい|たべたい", "I want to eat it."), ("見たい", "I want to see it."),
+    # 英語にぴったりの 1 語がない言葉(先に。「お先に失礼します」を「失礼します」より前に)
+    ("お先に失礼|おさきに失礼|おさきにしつれい", "I'm heading out. See you tomorrow!"), ("もったいない|勿体ない", "What a waste!"),
+    ("しょうがない|仕方ない|仕方がない|しかたない", "It can't be helped."), ("懐かしい|なつかしい", "That brings back memories!"),
+    ("微妙|びみょう", "It's not that great."), ("失礼します|しつれいします", "Excuse me."), ("おかげさまで", "I'm doing well, thanks."),
+    ("気をつけて|きをつけて", "Take care!"), ("お邪魔します|おじゃまします", "Thank you for having me."),
+    ("面倒くさい|めんどくさい|めんどうくさい", "It's such a pain."), ("さすが", "I knew you could do it!"),
+    ("やばい|ヤバい|ヤバイ", "That's crazy!"), ("迷う|まよう|迷ってる|迷っている", "I can't decide."),
+    ("悔しい|くやしい", "That's so frustrating!"), ("恥ずかしい|はずかしい", "I'm embarrassed."), ("偉い|えらい", "Good for you!"),
+    ("おめでとう", "Congratulations!"), ("いってらっしゃい|行ってらっしゃい", "Have a good day!"), ("乾杯|かんぱい", "Cheers!"),
+    ("ごちそうさま|ご馳走様", "That was delicious!"), ("いい感じ|いいかんじ", "Looking good!"), ("しんどい", "I'm exhausted."),
+    ("ほっとした|ホッとした", "What a relief!"), ("ぎりぎり|ギリギリ", "That was close!"),
+    ("うらやましい|羨ましい", "I'm jealous!"), ("お腹いっぱい|おなかいっぱい", "I'm full."), ("どうしよう", "What should I do?"),
+    ("まじで|マジで", "Seriously?"), ("ドキドキ|どきどき", "I'm so nervous!"), ("わくわく|ワクワク", "I'm so excited!"),
+    ("イライラ|いらいら", "I'm annoyed."), ("頑張った|がんばった", "I did my best!"), ("寝坊|ねぼう", "I overslept."),
+    ("二日酔い|ふつかよい", "I have a hangover."), ("筋肉痛|きんにくつう", "My muscles are sore."),
+    ("花粉症|かふんしょう", "I have hay fever."), ("肩こり|かたこり", "My shoulders are stiff."),
+    ("ちょうどいい", "It's just right."), ("よかった", "I'm so glad!"),
     ("お腹すいた|おなかすいた|腹減った|はらへった", "I'm hungry."), ("疲れた|つかれた", "I'm tired."),
     ("眠い|ねむい", "I'm sleepy."), ("眠れない|ねむれない", "I can't sleep."), ("ありがとう", "Thank you."),
     ("ごめん|すみません|すいません", "I'm sorry."), ("おはよう", "Good morning."), ("こんにちは", "Hello."),
@@ -678,7 +698,7 @@ JA_EN: List[Tuple[str, str]] = [
     ("ただいま", "I'm home!"), ("おかえり", "Welcome back!"), ("お疲れ|おつかれ", "Good job today!"),
     ("よろしく", "Nice to meet you."), ("難しい|むずかしい", "It's difficult."), ("簡単|かんたん", "It's easy."),
     ("風邪|かぜ", "I have a cold."), ("頭が痛い|頭痛", "I have a headache."), ("遅刻|ちこく", "Sorry I'm late."),
-    ("休み|やすみ", "I have a day off."), ("雨", "It's raining."), ("楽しみ|たのしみ", "I'm looking forward to it."),
+    ("(?<!お)休み|(?<!お)やすみ", "I have a day off."), ("雨", "It's raining."), ("楽しみ|たのしみ", "I'm looking forward to it."),
     ("心配|しんぱい", "I'm worried."), ("緊張|きんちょう", "I'm nervous."), ("びっくり|驚いた", "I was surprised."),
     ("最高|さいこう", "It's the best!"), ("まあまあ", "So-so."), ("ちょっと待って|ちょっとまって", "Wait a minute."),
     ("えーと|ええと|うーん", "Let me think."), ("了解|わかった", "Got it."), ("いいね", "Sounds good!"),
@@ -716,6 +736,44 @@ JOKES: List[Pair] = [
      "生徒はなぜ宿題を食べたの? 先生が「a piece of cake(朝飯前)」って言ったから!"),
     ("What's a cat's favorite color? Purr-ple!", "猫の好きな色は? パープル(purr = ゴロゴロ)!"),
     ("Why did the banana go to the doctor? It wasn't peeling well!", "バナナはなぜ病院に行ったの? 気分がすぐれなかった(peel = 皮をむく、feel と似た音)から!"),
+    ("Why did the scarecrow win an award? Because he was outstanding in his field!",
+     "かかしはなぜ賞をもらったの? 畑の中でずっと立っていた(outstanding = すばらしい・外に立っている)から!"),
+    ("What do you call a dog magician? A labracadabrador!", "手品をする犬は何て呼ぶ? ラブラカダブラドール(Labrador + abracadabra)!"),
+    ("Why did the bicycle fall over? Because it was two tired!",
+     "自転車はなぜ倒れたの? two tired(タイヤが 2 つ = too tired、疲れすぎ)だから!"),
+    ("What did one wall say to the other wall? I'll meet you at the corner!", "壁はもう 1 つの壁に何て言った? 角(corner)で会おうね!"),
+    ("Why did the cookie go to the doctor? Because it felt crummy!",
+     "クッキーはなぜ病院に行ったの? 気分が悪かった(crummy = 調子が悪い、crumb = クッキーのくず)から!"),
+    ("What do you call a pig that does karate? A pork chop!", "空手をするブタは何て呼ぶ? ポークチョップ(chop = 空手チョップ・骨付き肉)!"),
+    ("Why did the tomato turn red? Because it saw the salad dressing!",
+     "トマトはなぜ赤くなったの? サラダが着替えている(dressing = ドレッシング・着替え)のを見たから!"),
+    ("Why do bees have sticky hair? Because they use honeycombs!", "ハチの毛はなぜベタベタなの? ハチミツのくし(honeycomb = 巣、comb = くし)を使うから!"),
+    ("What do you call a cow with no legs? Ground beef!", "足のないウシは何て呼ぶ? ひき肉(ground beef = 地面にいるウシ)!"),
+    ("How do elves learn to spell? They use the elf-abet!", "妖精(elf)はどうやってつづりを覚えるの? エルファベット(elf + alphabet)で!"),
+    ("Why was the broom late? It over-swept!", "ほうきはなぜ遅刻したの? 掃きすぎた(over-swept = overslept、寝坊した)から!"),
+    ("What did zero say to eight? Nice belt!", "0 は 8 に何て言った? すてきなベルトだね!(8 は 0 がベルトをしめた形)"),
+    ("Why did the boy throw the clock out the window? He wanted to see time fly!",
+     "男の子はなぜ時計を窓から投げたの? 時間が飛ぶ(time flies = 時がたつのは早い)のを見たかったから!"),
+    ("What do you call a sleeping bull? A bulldozer!", "眠っている雄牛は何て呼ぶ? ブルドーザー(bull + dozer = うとうとする人)!"),
+    ("What do you call a train that sneezes? An achoo-choo train!", "くしゃみをする電車は何て呼ぶ? アチューチュートレイン(achoo = はくしょん、choo-choo = 汽車)!"),
+    ("Why did the singer climb a ladder? She wanted to reach the high notes!",
+     "歌手はなぜはしごを登ったの? 高い音(high notes)に届きたかったから!"),
+    ("What kind of tree fits in your hand? A palm tree!", "手にのる木は何? ヤシの木(palm = 手のひら・ヤシ)!"),
+    ("Why are ghosts bad at lying? Because you can see right through them!",
+     "おばけはなぜうそが下手なの? すけて見える(see through = 見抜く)から!"),
+    ("What did the big flower say to the little flower? Hi, bud!", "大きい花は小さい花に何て言った? やあ、bud(つぼみ・仲間)!"),
+    ("Why didn't the teddy bear eat dessert? Because it was already stuffed!",
+     "テディベアはなぜデザートを食べなかったの? もう中身がつまっていた(stuffed = おなかいっぱい・綿がつまった)から!"),
+    ("What do you call a boomerang that doesn't come back? A stick!", "戻ってこないブーメランは何て呼ぶ? ただの棒(stick)!"),
+    ("Why don't skeletons fight each other? They don't have the guts!", "がいこつはなぜけんかしないの? 度胸(guts = 内臓・勇気)がないから!"),
+    ("Why did the chicken join a band? Because it had the drumsticks!",
+     "ニワトリはなぜバンドに入ったの? ドラムスティック(鶏の足・太鼓のばち)を持っていたから!"),
+    ("What do you call a bear in the rain? A drizzly bear!", "雨の中のクマは何て呼ぶ? ドリズリーベア(drizzle = 霧雨、grizzly bear と似た音)!"),
+    ("Why did the student bring a ladder to school? She wanted to go to high school!",
+     "生徒はなぜ学校にはしごを持ってきたの? high school(高校・高い学校)に行きたかったから!"),
+    ("Why can't a nose be twelve inches long? Then it would be a foot!", "鼻はなぜ 12 インチの長さになれないの? そうしたら foot(足・30 cm ぐらいの長さ)になっちゃうから!"),
+    ("What do you call a reindeer with no eyes? No idea!", "目のないトナカイは何て呼ぶ? ノーアイディア(no eye deer = no idea、わからない)!"),
+    ("What do you call cheese that isn't yours? Nacho cheese!", "自分のじゃないチーズは何て呼ぶ? ナチョチーズ(not your cheese と似た音)!"),
 ]
 JOKE_SERIOUS: Pair = ("I'm not great at jokes, but here's one.", "ジョークは得意じゃないけど、1 つだけ。")
 RATHER: List[Pair] = [
@@ -727,6 +785,29 @@ RATHER: List[Pair] = [
     ("Would you rather read a book or watch a movie?", "本を読むのと映画を見るの、どっちがいい?"),
     ("Would you rather have summer all year or winter all year?", "一年じゅう夏と一年じゅう冬、どっちがいい?"),
     ("Would you rather talk to animals or speak every language?", "動物と話せるのと、すべての言葉を話せるの、どっちがいい?"),
+    ("Would you rather be a bird or a fish?", "鳥と魚、なるならどっち?"),
+    ("Would you rather have a big party or a small dinner?", "大きなパーティーと少人数の夕食、どっちがいい?"),
+    ("Would you rather live in the city or the countryside?", "都会と田舎、住むならどっち?"),
+    ("Would you rather be a famous singer or a famous actor?", "有名な歌手と有名な俳優、なるならどっち?"),
+    ("Would you rather go to the beach or go skiing?", "海に行くのとスキーに行くの、どっちがいい?"),
+    ("Would you rather eat only sweet food or only spicy food?", "甘いものだけと辛いものだけ、食べるならどっち?"),
+    ("Would you rather have a robot or a time machine?", "ロボットとタイムマシン、持つならどっち?"),
+    ("Would you rather wake up early or stay up late?", "早起きと夜ふかし、どっちがいい?"),
+    ("Would you rather visit space or the deep sea?", "宇宙と深海、行くならどっち?"),
+    ("Would you rather never use a phone again or never watch TV again?",
+     "二度とスマホを使えないのと、二度とテレビを見られないの、どっちがいい?"),
+    ("Would you rather have a big house or a small house near the station?", "大きな家と駅の近くの小さな家、住むならどっち?"),
+    ("Would you rather cook dinner or wash the dishes?", "夕食を作るのとお皿を洗うの、どっちがいい?"),
+    ("Would you rather travel by train or by plane?", "電車と飛行機、旅行するならどっち?"),
+    ("Would you rather speak English perfectly or play the piano perfectly?", "英語を完璧に話せるのと、ピアノを完璧にひけるの、どっちがいい?"),
+    ("Would you rather have breakfast for dinner or dinner for breakfast?", "夜に朝ごはんを食べるのと、朝に夕ごはんを食べるの、どっちがいい?"),
+    ("Would you rather explore a jungle or a desert?", "ジャングルと砂漠、探検するならどっち?"),
+    ("Would you rather have a pet dragon or a pet unicorn?", "ペットにするならドラゴンとユニコーン、どっち?"),
+    ("Would you rather watch the sunrise or the sunset?", "日の出と夕日、見るならどっち?"),
+    ("Would you rather live without music or without movies?", "音楽のない生活と映画のない生活、どっちがいい?"),
+    ("Would you rather have a snowball fight or build a snowman?", "雪合戦と雪だるま作り、どっちがいい?"),
+    ("Would you rather eat ramen or curry every day?", "毎日食べるなら、ラーメンとカレーどっち?"),
+    ("Would you rather read minds or see the future?", "人の心が読めるのと未来が見えるの、どっちがいい?"),
 ]
 
 # ナビのひとりごと(自分から話しかけるとき)
@@ -915,11 +996,27 @@ def lemma_candidates(word: str) -> List[str]:
     return list(dict.fromkeys(out))
 
 
+GLOSSARY_EXTRA: Dict[str, str] = {}
+
+
+def glossary_extra() -> Dict[str, str]:
+    """知識の表(食べもの・場所・動物など)の名前 → 日本語。はじめて使うときに作る。"""
+    if not GLOSSARY_EXTRA:
+        from . import local_know as lk
+        GLOSSARY_EXTRA.update({k: v for k, v in lk.glossary_extra().items() if k not in GLOSSARY})
+    return GLOSSARY_EXTRA
+
+
 def gloss(word: str) -> str:
-    """英単語の意味(知らなければ "")。"""
+    """英単語の意味(知らなければ "")。GLOSSARY になければ知識の表の名前も見る。"""
     for c in lemma_candidates(word):
         if c in GLOSSARY:
             return GLOSSARY[c]
+    extra = glossary_extra()
+    low = " ".join(str(word or "").lower().split())
+    for c in [low] + lemma_candidates(word):
+        if c in extra:
+            return extra[c]
     return ""
 
 
@@ -1013,6 +1110,9 @@ _HINT_RULES: List[Tuple[str, List[Pair]]] = [
                                                                      ("It's a little ___.", "少し ___ です。")]),
     # 行き方(or を含むので、選ぶ質問より先に)
     (r"^how do you (?:usually )?(?:get|go|come) to\b", [("By ___.", "___ で。"), ("I take the ___.", "___ に乗ります。")]),
+    # 3 つ以上の中から選ぶ、名前だけの質問(Food, movies, books, music, or places? / Word chain, a word quiz, … or unscramble?)
+    (r"^(?:[a-z0-9][a-z0-9' -]*, ){2,}(?:or )?[a-z0-9][a-z0-9' -]*\?$",
+     [("How about ___?", "___ はどう?"), ("Let's go with ___!", "___ にしよう!")]),
     # どちらかを選ぶ質問(any … or … は「ある?」、Have you ever … X or Y? などは「したことある?」の質問なので、
     # はい・いいえで答える)
     (r"^are you\b(?!.*\bany\b).*\bor\b", [("I'm ___.", "___ だよ。"), ("A little of both!", "どっちも少しずつ!")]),
@@ -1053,6 +1153,8 @@ _HINT_RULES: List[Tuple[str, List[Pair]]] = [
                                   ("I loved ___ when I was little.", "小さいころ ___ が大好きでした。")]),
     (r"^what did you want to be\b", [("I wanted to be a ___.", "___ になりたかったです。"),
                                      ("I dreamed of being a ___.", "___ になるのが夢でした。")]),
+    (r"^what did you (?:make|cook)\b", [("I made ___.", "___ を作りました。"),
+                                        ("Just something simple, like ___.", "簡単なものだよ。___ とか。")]),
     (r"^what did you (?:eat|have)\b", [("I had ___.", "___ を食べました。"), ("I made ___ at home.", "家で ___ を作りました。")]),
     (r"^what did you watch\b", [("I watched ___.", "___ を見ました。"), ("I saw a movie called ___.", "___ という映画を見ました。")]),
     (r"^what did you buy\b", [("I bought ___.", "___ を買いました。"), ("I got a new ___.", "新しい ___ を買いました。")]),
@@ -1147,6 +1249,11 @@ def answer_hints(text: str) -> List[Dict[str, str]]:
     return out
 
 
+# 「はい」と答えたら「いいね」ではなく、気づかう状態
+HARD_STATES = {"busy", "tired", "sleepy", "sick", "sad", "stressed", "nervous", "worried", "lonely", "bored", "hungry",
+               "thirsty", "cold", "angry", "upset", "scared", "afraid", "exhausted", "sore", "injured", "hurt"}
+
+
 def yes_no_kind(question: str) -> str:
     """はい・いいえで答える質問の種類(do / did / are / have / can / is / "")。"""
     low = " ".join(str(question or "").lower().split())
@@ -1164,11 +1271,17 @@ def echo_answer(question: str, yes: bool) -> Optional[Pair]:
         rest = re.sub(r"\byour\b", "your", rest)
         body = f"{v} {rest}".strip()
         if yes:
+            body = re.sub(r"^(\w+) any ", r"\1 ", body)          # have any pets → have pets
+            body = re.sub(r"\bany(thing|one)?\b", lambda a: "some" + (a.group(1) or ""), body)  # try any new hobbies → some
             return f"Oh, you {body}! Nice.", f"へえ、「{body}」なんだね! いいね。"
         return f"Oh, you don't {body}? That's okay!", f"「{body}」じゃないんだね? 大丈夫だよ!"
     m = re.match(r"^Are you (.+)$", q, re.I)
     if m:
         body = m.group(1)
+        first = re.sub(r"^(?:very|so|really|too|a bit|a little) ", "", body.lower()).split(" ")[0]
+        if first in HARD_STATES:
+            return ((f"Oh, you're {body}? That sounds tough. Take it easy!", f"「{body}」なんだね? 大変だね。無理しないでね!")
+                    if yes else (f"Oh, you're not {body}? That's good!", f"「{body}」じゃないんだね? よかった!"))
         return ((f"Oh, you're {body}! Nice.", f"へえ、{body} なんだね! いいね。") if yes else
                 (f"Oh, you're not {body}? I see.", f"{body} じゃないんだね? そっか。"))
     if re.match(r"^Have you ever\b", q, re.I):
@@ -1205,7 +1318,8 @@ def sentences_with_ja() -> Dict[str, str]:
             out[q[3]] = q[4]
     for en, ja in FEELINGS_PAIRS.values():
         out[en] = ja
-    pools: List[List[Pair]] = list(REACT.values()) + [REACT_POS, REACT_NEG, YES_WORDS, NO_WORDS, OPINION, JOKES, RATHER]
+    pools: List[List[Pair]] = list(REACT.values()) + [REACT_POS, REACT_NEG, REACT_NEUTRAL, YES_WORDS, NO_WORDS, OPINION,
+                                                       JOKES, RATHER]
     pools += list(SMALL.values()) + list(FOLLOW.values()) + [qs for _, qs in FOCUS_QUESTIONS]
     pools += [[p for _, p in SELF_ANSWERS], list(HOW_ARE_YOU.values()), list(WEATHER.values()), THOUGHTS]
     pools += list(DREAMS.values())
@@ -1229,6 +1343,8 @@ def templates_with_ja() -> List[Pair]:
             HAVE_FAMILY, WORK_AT, JOB_REACT, STUDY_REACT, SICK_OTHER, DONT_KNOW_X, THINK_ABOUT, CANT_DO,
             DO_YOU_LIKE_YES, DO_YOU_LIKE_NO, DO_YOU_LIKE_MAYBE, NAVI_INTRO, NAVI_LIKES, AGE_DAYS, JA_SAY, JA_PHRASE,
             ROMAJI_SAY] + LIKE_REACT
+    out += [("Oh, you're {x}? That sounds tough. Take it easy!", "「{x}」なんだね? 大変だね。無理しないでね!"),
+            ("Oh, you're not {x}? That's good!", "「{x}」じゃないんだね? よかった!")]
     return out
 
 

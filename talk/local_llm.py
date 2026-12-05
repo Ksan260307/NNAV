@@ -4,10 +4,14 @@
 
   stream_reply  決まりで返事を作る。ナビの指示文(成長段階・できること・口調・気分・親しさ・覚えていること・
                 お祝い・予定・ほめること・時刻…)を読み(_context)、次の順に組み立てる:
-                ゲームの途中 → 日本語 → 別れ → お祝い・あいさつ → 頼みごと(ジョーク・クイズ・しりとり・言い方・意味…)
-                → 雑談(お礼・おわび・ほめ言葉…)→ ナビへの質問 → 発言への反応(気持ち・したこと・予定・好き嫌い…)
-                → はい/いいえ → 言い直し・ヒント → ほめる・フレーズ・挑戦 → 質問(1 つ)
+                ゲームの途中 → 日本語 → 別れ → 季節の行事・お祝い・あいさつ
+                → 頼みごと(ゲーム 6 種類・ジョーク・言葉の質問・おすすめ・言い方・意味…)
+                → 雑談(お礼・おわび・ほめ言葉…)→ ナビへの質問 → ナビの質問への答え(local_answer.py)
+                → 発言への反応(気持ち・したこと・予定・好き嫌い・困ったこと・よい知らせ・知っていること…)
+                → はい/いいえ → 言い直し・ヒント → ほめる・フレーズ・挑戦 → 質問(1 つ。言われたことは聞かない)
                 文にはすべて日本語訳がつく(翻訳ボタンで訳せる)。成長段階に合わせて、できることを増やす
+                材料: local_talk.py(話題・反応)・local_answer.py(答えの読み方)・local_know.py(知っていること・
+                行事・困ったこと)・local_words.py(言葉の質問)・local_games.py(ゲーム)
   reflect       間違いは grammar.py の決まりで見つける。名前・住まい・好きなもの・誕生日・できることなどは文の形から覚える
   sleep         今日の話を短くまとめ、話題に合った夢を見る
   translate     返事のキャッシュ・教材・決まった文・枠つきの文から訳す(local_ja.py)
@@ -23,14 +27,19 @@ import os
 import random
 import re
 import threading
+import time
 import zlib
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from . import grammar
 from . import learn_content as lc
+from . import local_answer as lans
+from . import local_games as lg
 from . import local_ja as lj
+from . import local_know as lk
 from . import local_talk as lt
 from . import local_teach
+from . import local_words as lw
 from . import memory_rules as rules
 from .journal import atomic_write_json, read_json
 from .llm import (AskAnswer, CoachResult, Correction, DebriefResult, DrillSet, FactItem, FactRef, NaviStimulus,
@@ -39,7 +48,7 @@ from .llm import (AskAnswer, CoachResult, Correction, DebriefResult, DrillSet, F
 Pair = Tuple[str, str]
 FEELINGS = lt.FEELINGS                 # 前からの名前(気持ちへの返事)
 STATE_FILE = "local_state.json"
-STATE_VERSION = 1
+STATE_VERSION = 2                      # 2: 話してくれたこと・ゲームの点数・季節の行事など(第 2 弾)
 PHRASE_EVERY = 4                       # フレーズを教える間隔(往復)
 POSITIVE = ("fun", "great", "happy", "good", "love", "nice", "awesome", "amazing", "excited", "enjoy", "like",
             "wonderful", "glad", "best", "beautiful", "delicious", "relaxed", "proud", "lucky", "perfect")
@@ -125,6 +134,61 @@ S: Dict[str, Pair] = {
     "hello_again": ("Hi again!", "また会えたね!"),
     "fun_today": ("It was fun talking today.", "今日は話せて楽しかった。"),
     "not_sure_q": ("No problem! Let's try another one.", "大丈夫! ほかの質問にしよう。"),
+    # 第 2 弾
+    "name_unknown": ("I don't know your name yet. What's your name?", "まだ名前を知らないんだ。名前は何ていうの?"),
+    "know_little": ("I don't know much about you yet. Tell me about yourself!", "まだあなたのことをあまり知らないんだ。あなたのことを教えて!"),
+    "not_told": ("Hmm, you haven't told me that yet.", "うーん、それはまだ聞いてないよ。"),
+    "like_there": ("Do you like living there?", "住み心地はどう?"),
+    "quit": ("That's a big decision. Is everything okay?", "大きな決断だね。何かあったの?"),
+    "moving": ("Moving is a big step! Where are you thinking of moving to?", "引っ越しは大きな一歩だね! どこに引っ越そうと思ってるの?"),
+    "celebrate_q": ("How are you going to celebrate?", "どうやってお祝いするの?"),
+    "what_make": ("That's so nice! What did you make?", "すてき! 何を作ったの?"),
+    "cant_wait": ("I can tell you're excited!", "わくわくしてるのが伝わってくるよ!"),
+    "bday_today": ("Happy birthday! I hope you have a wonderful day!", "お誕生日おめでとう! すてきな一日になりますように!"),
+    "bday_past": ("Happy belated birthday! Did you do anything special?", "遅くなったけど、お誕生日おめでとう! 何か特別なことはした?"),
+    "how_long_play": ("How long have you been playing?", "どれくらい続けてるの?"),
+    "why_better": ("What do you like better about it?", "どんなところが好きなの?"),
+    "hope_better": ("Oh no, that sounds tough. I hope things get better.", "それは大変だね。よくなるといいね。"),
+    "sounds_nice": ("Aww, that's so nice!", "わあ、すてきだね!"),
+    "sounds_cute": ("Aww, that sounds so cute!", "わあ、かわいいんだろうな!"),
+    "how_go": ("How did it go?", "どうだった?"),
+    "how_going": ("How's it going?", "調子はどう?"),
+    "jokes_again": ("Okay! Here's the first one again.", "わかった! じゃあ最初のをもう一度。"),
+    "joke_ok": ("Okay! Just ask me anytime.", "わかった! いつでも聞いてね。"),
+    "hint_none": ("Sorry, no more hints! Try your best guess.", "ごめんね、ヒントはもうないよ! 思いきって答えてみて。"),
+    "quiz_time": ("Quiz time!", "クイズだよ!"),
+    "game_fun": ("That was fun! Let's play again sometime.", "楽しかった! またやろうね。"),
+    "twister_try": ("Nice try! You can practice it anytime.", "いい挑戦だったね! いつでも練習してね。"),
+    "change_topic": ("Sure! Let's change the topic.", "いいよ! 話題を変えよう。"),
+    "big_dream": ("That's a big dream! I hope it comes true.", "大きな夢だね! かなうといいね。"),
+    "good_time": ("Sounds like you had a great time!", "楽しい時間を過ごせたんだね!"),
+    "hardest": ("What's the hardest part?", "いちばん大変なのはどんなところ?"),
+    "should": ("I think you should go for it if it feels right!", "いいと思うなら、やってみたらいいと思うよ!"),
+    "should_q": ("Is there anything you're worried about?", "何か心配なことはある?"),
+    "how_like": ("How do you like it so far?", "ここまでどう?"),
+    "move_why": ("What made you want to move?", "どうして引っ越したいと思ったの?"),
+    "where_live_q": ("Where do you live?", "どこに住んでるの?"),
+    "from_q": ("Where are you from?", "出身はどこ?"),
+    "age_q": ("How old are you?", "何歳?"),
+    "bday_q": ("When is your birthday?", "誕生日はいつ?"),
+    "job_q": ("What do you do?", "お仕事は何をしているの?"),
+    "like_q": ("What do you like?", "何が好き?"),
+    "everything_ok": ("Is everything okay?", "何かあったの?"),
+    "anything_special": ("Did you do anything special?", "何か特別なことはした?"),
+    "unscramble_start": ("Sure! Let's play unscramble!", "いいよ! ならべかえをしよう!"),
+    "sug_what": ("Sure! What kind of recommendations? Food, movies, books, music, or places?",
+                 "いいよ! 何のおすすめ? 食べ物、映画、本、音楽、それとも場所?"),
+    "wfh": ("Oh, you work from home! No commute sounds nice.", "在宅で仕事してるんだね! 通勤がないのはいいね。"),
+    "wfh_q": ("Do you like working from home?", "在宅の仕事は好き?"),
+    "english_ok": ("Don't worry! I can understand you, and you're getting better every day.",
+                   "心配しないで! ちゃんと伝わってるし、毎日上達してるよ。"),
+    "english_q": ("What do you want to do with English?", "英語で何がしたい?"),
+    "talk_q": ("Do you want to talk about it?", "そのこと、話したい?"),
+    "listening": ("Of course. I'm listening.", "もちろん。聞いてるよ。"),
+    "here_for_you": ("Okay. I'm here if you need me.", "わかった。話したくなったら、いつでも聞くからね。"),
+    "job_like_q": ("Do you like your job?", "仕事は好き?"),
+    "stay_home": ("Staying home sounds relaxing!", "家でのんびりするのもいいよね!"),
+    "home_do_q": ("What did you do at home?", "家で何をしてたの?"),
 }
 TEMPLATES: List[Pair] = [
     ("Oh, you live in {x}! Do you like living there?", "へえ、{x} に住んでるんだね! 住み心地はどう?"),
@@ -158,9 +222,44 @@ TEMPLATES: List[Pair] = [
     ("Here's a joke: {x}", "ジョークを 1 つ: {x}"),
     ("You could also say \"{x}\"", "「{x}」とも言えるよ"),
     ("Me? {x}", "わたし? {x}"),
+    # 第 2 弾(覚えていること・場所・好み・家族・ゲーム)
+    ("Of course! You're {n}.", "もちろん! あなたは {n} だよ。"),
+    ("Your name is {n}.", "あなたの名前は {n}。"),
+    ("You live in {x}.", "{x} に住んでるよね。"),
+    ("You're from {x}.", "{x} 出身だよね。"),
+    ("You work at {x}.", "{x} で働いてるよね。"),
+    ("You like {x}.", "{x} が好きだよね。"),
+    ("You have {x}.", "{x} がいるよね。"),
+    ("Your birthday is {x}.", "誕生日は {x} だよね。"),
+    ("You're {x} years old.", "{x} 歳だよね。"),
+    ("Your favorite {w} is {x}.", "好きな {w} は {x} だよね。"),
+    ("Oh, you live in {x}!", "{x} に住んでるんだね!"),
+    ("Oh, you're from {x}!", "{x} 出身なんだね!"),
+    ("Oh, you prefer {x} to {o}!", "{o} より {x} が好きなんだね!"),
+    ("Oh, your {r} likes {x}! Do you like {x}, too?", "{rj}は {x} が好きなんだね! あなたも {x} は好き?"),
+    ("Oh, your {r} plays {x}! That's cool.", "{rj}は {x} をするんだね! かっこいいね。"),
+    ("Oh, your {r} {x}! Tell me more about {p}.", "{rj}のこと、もっと聞かせて!"),
+    ("Oh, you're thinking about {x}? Tell me more!", "「{x}」を考えてるんだね? もっと聞かせて!"),
+    ("Oh, you had {x}! How did it go?", "{x} があったんだね! どうだった?"),
+    ("Oh, you're {x}! How's it going?", "「{x}」中なんだね! 調子はどう?"),
+    ("Example: \"{x}\"", "例文:「{x}」"),
+    ("The answer is: {x}", "答えは: {x}"),
+    ("The answer was \"{x}\". Want to play again?", "答えは「{x}」だったよ。もう一回やる?"),
+    ("That's 20 questions! The answer was \"{x}\".", "20 問になったよ! 答えは「{x}」だったんだ。"),
+    ("Oh, you're tired of {x}? That sounds hard.", "{x} にうんざりしてるんだね? 大変だね。"),
+    ("Oh, you've been {x}! Keep it up!", "「{x}」を続けてるんだね! その調子!"),
+    ("Oh no, you had {x}?", "えっ、{x} があったの?"),
+    ("Oh, you had {x}!", "{x} があったんだね!"),
+    ("Oh, you're thinking about moving to {x}? That's exciting!", "{x} への引っ越しを考えてるんだね? わくわくするね!"),
+    ("What do you like about {x}?", "{x} のどんなところが好き?"),
+    ("Do you like {x}, too?", "あなたも {x} は好き?"),
+    ("You work as {x}.", "{x} として働いてるよね。"),
+    ("Oh, you're {x}!", "「{x}」中なんだね!"),
+    ("Oh, you're {x}?", "へえ、「{x}」の予定なんだね?"),
 ]
 lj.register(S.values())
 lj.register_templates(TEMPLATES)
+_TPL: Dict[str, Pair] = {en: (en, ja) for en, ja in TEMPLATES}
 
 # 気持ち・調子の言葉(打ち消し・過去も)
 _INTENS = r"(?:so |very |really |a little |a bit |kind of |pretty |super |quite |too |extremely |totally |a little bit )*"
@@ -204,7 +303,19 @@ _FAV = re.compile(r"\bmy favou?rite ([a-z]+(?: [a-z]+)?) (?:is|are) ([\w' -]{2,4
 _OPINION = re.compile(r"^(?:i think|i believe|in my opinion|i feel like|personally|i guess)\b", re.I)
 _CAN = re.compile(r"\bi can (?:also |really |even )?(?!not\b)([a-z][\w' -]{1,30}?)(?=[.!?,;]|$| well| very| a little| because| but| and )",
                   re.I)
-_CANT = re.compile(r"\bi (?:can't|cannot|can not) ([a-z][\w' -]{1,30}?)(?=[.!?,;]|$| well| very| because| but| and )", re.I)
+# できないこと(I can't swim.)。「I can't wait / decide / find …」はできることの話ではないので読まない
+_CANT = re.compile(r"\bi (?:can't|cannot|can not) ((?:swim|drive|cook|ski|skate|snowboard|surf|dance|sing|play|speak|ride|"
+                   r"draw|paint|type|knit|sew|bake|dive|whistle|juggle)\b[\w' -]{0,30}?)"
+                   r"(?=[.!?,;]|$| well| very| because| but| and )", re.I)
+_CANT_WAIT = re.compile(r"\bi (?:can't|cannot|can not) wait\b", re.I)
+# 打ち消しの文(相づちを「Nice!」にしない)
+_NEGATED = re.compile(r"\b(?:can't|cannot|can not|couldn't|could not|don't|do not|didn't|did not|haven't|have not|won't|"
+                      r"wasn't|weren't|isn't|aren't|never)\b|\bi(?:'m| am) not\b", re.I)
+# 近い予定の進行形(I'm moving next month. / I'm going on a business trip next week.)。いましていることにしない
+_SOON = re.compile(r"\bi(?:'m| am) ([a-z]+ing)\b[\w' -]{0,40}?\b(?:tomorrow|tonight|next (?:week|month|year|weekend|time|"
+                   r"monday|tuesday|wednesday|thursday|friday|saturday|sunday)|this (?:weekend|evening|afternoon|friday|"
+                   r"saturday|sunday)|soon|later today|on (?:monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b",
+                   re.I)
 _BEEN = re.compile(r"\bi(?:'ve| have) (?:already |just )?been to ([\w' -]{2,40}?)(?=[.!?,;]|$| before| twice| once| many| "
                    r"\d| last| with| and )", re.I)
 _NEVER = re.compile(r"\bi(?:'ve| have) never ([\w' -]{2,40}?)(?=[.!?,;]|$| before| but| and )", re.I)
@@ -213,10 +324,17 @@ _PET = re.compile(r"\b(?:i|we) (?:have|has|have got|'ve got) (?:a |an |one |two 
 _FAMILY = re.compile(r"\b(?:i|we) (?:have|'ve got|have got) ((?:a|an|one|two|three|four|\d+) (?:little |older |younger |big |baby "
                      r"|twin )?(?:brothers?|sisters?|sons?|daughters?|kids?|child|children|twins|grandchildren|grandchild|"
                      r"grandsons?|granddaughters?))\b", re.I)
-_LIVE = re.compile(r"\b(?:i|we) live in ([A-Z][\w-]*(?: [A-Z][\w-]*)*)")
-_FROM = re.compile(r"\bI(?:'m| am) from ([A-Z][\w-]*(?: [A-Z][\w-]*)*)")
+# 「I live in Yokohama.」(入力の I は大文字でも小文字でも。小文字の地名・a small town も)
+_LIVE = re.compile(r"\b(?i:i|we) (?i:live|am living|'m living|are living|'re living) in "
+                   r"([A-Z][\w-]*(?: [A-Z][\w-]*)*|(?i:(?:a |an |the )?[a-z][\w-]*(?: [a-z][\w-]*){0,3}?)"
+                   r"(?=[.!?,;]|$| (?i:now|with|and|but|because|near|for|alone)\b))")
+_FROM = re.compile(r"\b(?i:I(?:'m| am) from|I come from) ([A-Z][\w-]*(?: [A-Z][\w-]*)*|"
+                   r"(?i:[a-z][\w-]*(?: [a-z][\w-]*)?)(?=[.!?,;]|$| (?i:and|but|originally)\b))")
 _WORK_AT = re.compile(r"\b(?:i|we) work (?:at|for|in) ([\w&' -]{2,40}?)(?=[.!?,;]|$| as | and | but | because )", re.I)
-_JOB = re.compile(r"\bi(?:'m| am) (?:a |an )(" + "|".join(sorted(lt.JOBS, key=len, reverse=True)) + r")\b|"
+# 仕事(I'm a software engineer. も)。「I'm a good cook.」は仕事ではない
+_JOB_MOD = r"(?!(?:good|bad|great|terrible|big|little|real|true|lazy|busy|happy|tired|huge|fast|slow)\b)(?:[a-z]+ ){0,2}"
+_JOB = re.compile(r"\bi(?:'m| am) (?:a |an )(" + _JOB_MOD + "(?:" + "|".join(sorted(lt.JOBS, key=len, reverse=True)) +
+                  r"))\b|"
                   r"\bi work as (?:a |an )?([a-z][\w -]{2,30}?)(?=[.!?,;]|$| at | for | in | and )", re.I)
 _STUDY = re.compile(r"\bi (?:study|am studying|'m studying|major in|majored in|learn|am learning|'m learning) "
                     r"([\w' -]{2,30}?)(?=[.!?,;]|$| at | in | because | and | every| now)", re.I)
@@ -224,6 +342,90 @@ _AGE = re.compile(r"\bi(?:'m| am) (\d{1,2}) (?:years old|years|yrs old)\b", re.I
 _BIRTHDAY = re.compile(r"\bmy birthday is (?:on )?([\w /-]{3,20}?)(?=[.!?,;]|$| and | but )", re.I)
 _WEATHER = re.compile(r"\b(?:it(?:'s| is)|it was|it's been|it has been) (?:so |very |really |a little |kind of |pretty )?"
                       r"(hot|cold|raining|rainy|snowing|snowy|sunny|cloudy|windy|humid)\b", re.I)
+# 第 2 弾: 誕生日・やめたい・考え中・家族のこと・楽器やスポーツ・好みの比べっこ
+_BDAY_TODAY = re.compile(r"\b(?:today is|today's|it'?s|it is) my birthday\b|\bmy birthday is today\b", re.I)
+_BDAY_PAST = re.compile(r"\b(?:yesterday was|it was) my birthday\b|\bmy birthday was (?:yesterday|last week|on (?:sunday|"
+                        r"monday|tuesday|wednesday|thursday|friday|saturday))\b", re.I)
+_QUIT = re.compile(r"\bi(?: want to| wanna|'m going to| am going to|'d like to| would like to| might| will| plan to|"
+                   r"'m planning to| am planning to|(?:'m| am) (?:seriously )?thinking (?:about|of)| need to| have to) "
+                   r"(?:quit|quitting|leave|leaving|change|changing) (?:my |the )?(job|work|company|school|club|team|"
+                   r"part-time job)\b", re.I)
+_THINKING = re.compile(r"\bi(?:'m| am) (?:seriously )?thinking (?:about|of) ([\w' -]{2,40}?)"
+                       r"(?=[.!?,;]|$| because| but| and | next| this| soon)", re.I)
+_REL = re.compile(r"\bmy (" + lk.REL_RX + r") (?:really |also |just |still |always |usually )?(likes|loves|enjoys|plays|is|"
+                  r"was|looks|seems)\b ?([\w' -]{0,40}?)(?=[.!?,;]|$| because| but| and | so | when )", re.I)
+_PLAY = re.compile(r"\b(?:i|we) (?:can |often |usually |sometimes |also |really |still |love to |like to )?play (?:the )?"
+                   r"([a-z]+(?: [a-z]+)?)(?=[.!?,;]|$| every| on | at | with | and | but | because | a lot| well| "
+                   r"sometimes| after| in )", re.I)
+_PREFER = re.compile(r"\bi prefer (?!to\b)([\w' -]{2,25}?) (?:to|over) ([\w' -]{2,25}?)(?=[.!?,;]|$| because| but)|"
+                     r"\bi like ([\w' -]{2,25}?) (?:more than|better than) ([\w' -]{2,25}?)(?=[.!?,;]|$| because| but)",
+                     re.I)
+_HAD_EVENT = re.compile(r"^(?:a |an |my |the |our )?(?:big |long |important |job |online )?(?:meeting|class|lesson|test|"
+                        r"exam|interview|appointment|presentation|party|date|game|match|practice|lot of work|"
+                        r"busy day)\b", re.I)
+_LONG_ING = ("learning", "studying", "reading", "working", "living", "taking", "practicing", "training", "saving",
+             "planning", "looking", "preparing", "writing", "building", "trying", "teaching")
+_TIRED_OF = re.compile(r"\bi(?:'m| am) (?:so |really |a little |kind of |getting |just )*(?:tired|sick) of "
+                       r"([\w' -]{2,30}?)(?=[.!?,;]|$| because| but| and )", re.I)
+# 「I've been learning English for 3 years.」(期間を言ったときだけ)
+_BEEN_ING = re.compile(r"\bi(?:'ve| have) been ((?:learning|studying|practicing|practising|working|playing|running|jogging|"
+                       r"training|reading|writing|teaching|taking|saving|living|using|doing|cooking|swimming|drawing|"
+                       r"painting|walking|exercising|collecting)\b[\w' -]{0,30}? (?:for|since) [\w' -]{1,20}?)"
+                       r"(?=[.!?,;]|$| but| and | because)", re.I)
+_Q_SHOULD = re.compile(r"^(?:so,? )?(?:do you think (?:that )?)?(?:i should|should i)\b", re.I)
+_SUGGEST_MORE = re.compile(r"^(?:any )?(?:other |more )?(?:recommendations?|suggestions?|ideas)[.!?]*$|"
+                           r"^(?:anything|something) else[.!?]*$|^what else[.!?]*$|^(?:another|one more)(?: one)?[.!?]*$",
+                           re.I)
+# 何のおすすめかを言わない頼み(Can you recommend something? / Any recommendations? / What do you recommend?)
+_SUGGEST_ANY = re.compile(r"^(?:can|could|would|will) you (?:please )?(?:recommend|suggest) (?:me )?(?:something|anything)"
+                          r"(?: good| fun| nice)?(?: (?:for me|to me))?(?:,? please)?[.!?]*$|"
+                          r"^(?:do you have|have you got) any (?:good )?(?:recommendations?|suggestions?|ideas)[.!?]*$|"
+                          r"^what (?:do|would|can) you (?:recommend|suggest)[.!?]*$|"
+                          r"^(?:please )?(?:recommend|suggest) (?:me )?(?:something|anything)(?: good| fun)?(?:,? please)?[.!?]*$|"
+                          r"^(?:can|could) you give me (?:some |any )?(?:ideas|recommendations?|suggestions?)[.!?]*$", re.I)
+# 「何のおすすめ?」の答え(Food. / Movies, please.)
+_SUG_KIND: List[Tuple["re.Pattern[str]", str]] = [
+    (re.compile(r"\b(?:food|eat|eating|dinner|lunch|breakfast|snacks?|cook|cooking|recipes?)\b", re.I), "food"),
+    (re.compile(r"\b(?:movies?|films?|shows?|anime|dramas?|watch|tv)\b", re.I), "watch"),
+    (re.compile(r"\b(?:books?|read|reading|novels?|manga)\b", re.I), "read"),
+    (re.compile(r"\b(?:music|songs?|listen|podcasts?)\b", re.I), "listen"),
+    (re.compile(r"\b(?:places?|travel|trips?|go|visit|sightseeing)\b", re.I), "place"),
+    (re.compile(r"\b(?:things to do|activities|activity|fun|weekend|hobby|hobbies|do)\b", re.I), "do"),
+]
+# ゲームの答えではない発言(What should I eat? / How are you?)。ゲームはひと休みして、ふつうに答える
+_OFF_GAME_Q = re.compile(r"^(?:what|where|when|why|how|who|which)\b.*\?$|"
+                         r"^(?:can|could|would|will|do|did|are|have|should) (?:you|i|we)\b.*\?$", re.I)
+_GAME_TALK = re.compile(r"\b(?:answer|hint|clue|letters?|spell|spelling|means?|meaning|starts?|is it|was it|right|correct|"
+                        r"again|repeat|game|quiz|riddle|questions?|twister|turn|word|try|guess)\b", re.I)
+# 前の質問を受ける質問(すぐ前にその質問をして、答えが「ない」でないときだけ聞く)
+_FOLLOW_UP_QS = {"How did you get into it?", "What do you like about it?", "Was it busy this week?",
+                 "Do you like living there?", "What do you like to do in that season?", "How long does it take?"}
+# 同じような質問(How often do you eat it? と Do you eat it often?)を続けないための、質問の中身の言葉
+_Q_STOP = {"do", "does", "did", "you", "your", "it", "is", "was", "are", "were", "the", "a", "an", "how", "what", "where",
+           "when", "why", "who", "which", "there", "that", "this", "to", "of", "in", "on", "for", "about", "with", "so",
+           "far", "any", "have", "has", "can", "usually"}
+
+
+def _q_words(q: str) -> set:
+    return {w for w in re.findall(r"[a-z']+", str(q or "").lower()) if w not in _Q_STOP}
+
+
+_STAY_HOME = re.compile(r"\bi (?:just |mostly |mainly )?stayed (?:at )?home\b|\bi stayed in(?= all day|[.!,]|$)", re.I)
+_NEG_ANS = re.compile(r"^(?:no|nope|nah|not really|nothing|none|never)\b|\b(?:don'?t|do not|didn'?t|did not) have\b|"
+                      r"\bi have no\b|^i (?:don'?t|never)\b", re.I)
+# いつもすること・起きる/寝る時間・在宅の仕事・英語の悩み
+_HABIT = re.compile(r"\bi (?:(?:usually|sometimes|often|always|normally|regularly|also) )?go "
+                    r"(jogging|running|swimming|hiking|walking|cycling|fishing|camping|shopping|skiing|snowboarding|"
+                    r"surfing|skating|bowling|dancing|climbing)\b", re.I)
+_ROUTINE_TIME = re.compile(r"\bi (?:(?:usually|always|often|normally|generally|sometimes) )?(?:get up|wake up|go to bed|"
+                           r"go to sleep) (?:at|around|about|by) (?:around |about )?\d{1,2}(?::\d{2})?"
+                           r"(?:\s*(?:a\.?m\.?|p\.?m\.?|o'clock)\b)?", re.I)
+_WFH = re.compile(r"\bi (?:(?:usually|mostly|now|often|sometimes) )?(?:work|am working|'m working) (?:from|at) home\b|"
+                  r"\bi work remotely\b|\bi(?:'m| am) working remotely\b", re.I)
+_ENG_BAD = re.compile(r"\bmy english (?:is|isn't|is not|'s) (?:so |very |really |too |still )?(?:bad|poor|terrible|awful|"
+                      r"not good|not very good|not great|not so good)\b|"
+                      r"\bi(?:'m| am) (?:so |very |really )?(?:bad|terrible|poor|not good|not very good) at "
+                      r"(?:speaking )?english\b|\bi can'?t speak english (?:well|very well|at all)\b", re.I)
 
 # 頼みごと
 _REQ_CHECK = re.compile(r"\b(?:correct|check|fix) my (?:english|sentence|grammar)\b|\bis (?:this|that|it|my english) "
@@ -233,11 +435,54 @@ _REQ_HOWSAY = re.compile(r"\bhow (?:do|can|would|should) (?:you|i) say [\"'「]?
 _REQ_MEAN = re.compile(r"\bwhat does [\"']?(.+?)[\"']? mean\b|\bwhat is the meaning of [\"']?([\w' -]+?)[\"']?\??$|"
                        r"\bwhat'?s [\"']?([\w' -]+?)[\"']? in japanese\b", re.I)
 _REQ_SPELL = re.compile(r"\bhow (?:do you|do i|to) spell [\"']?([a-z'-]+)", re.I)
-_REQ_JOKE = re.compile(r"\b(?:tell me a joke|tell me another joke|say something funny|make me laugh|know any jokes|"
-                       r"another joke|one more joke)\b", re.I)
-_REQ_CHAIN = re.compile(r"\b(?:word chain|shiritori|play a (?:word )?game|let's play a game|play shiritori)\b", re.I)
-_REQ_QUIZ = re.compile(r"\b(?:quiz me|give me a quiz|vocabulary quiz|word quiz|let's do a quiz|a quiz)\b", re.I)
+_REQ_JOKE = re.compile(r"\b(?:tell me a joke|tell me another joke|tell me a funny joke|say something funny|make me laugh|"
+                       r"know any jokes|another joke|one more joke|joke please)\b|^(?:a |another |one more )?jokes?[.!?]*$",
+                       re.I)
+# ゲーム: 「Let's play a game!」はどれにするか聞く。名前を言えばそのゲーム(word chain・quiz・20 questions・riddle…)
+_REQ_PLAY = re.compile(r"\b(?:let'?s|can we|could we|shall we|i want to|i'd like to|wanna|want to) play\b|"
+                       r"\bplay (?:a |another |some )?(?:word |fun )?games?\b|\bplay with me\b|\bgames? please\b", re.I)
+_REQ_ASK_GAME = re.compile(r"\b(?:tell me|give me|quiz me|let'?s|can we|could we|can you|could you|i want|i'd like|wanna|"
+                           r"another|one more|how about|please|do a|try a|start)\b", re.I)
 _REQ_ASKME = re.compile(r"\bask me (?:a question|something|anything|questions)\b|\bwould you rather\b", re.I)
+_GIVE_UP = re.compile(r"\b(?:i give up|give up|tell me the answer|what'?s the answer|what is the answer|no idea|"
+                      r"i don'?t know|i have no idea|i'm not sure|pass)\b|降参|わからない|答えは?$", re.I)
+_HINT = re.compile(r"\bhints?\b|\bclue\b|\bhelp me\b|ヒント", re.I)
+# ゲームの遊び方を聞かれた(What should I ask? / How do I play? / What are the rules?)
+_GAME_HELP = re.compile(r"\bwhat (?:should|can|do) i (?:ask|say|do)\b|\bhow (?:do|can|should) (?:i|we|you) play\b|"
+                        r"\bwhat are the rules\b|\bhow does (?:it|this|this game|the game) work\b|"
+                        r"\bi don'?t (?:know|understand) (?:how to play|the rules|what to (?:do|say|ask))\b|遊び方|ルール", re.I)
+_MORE = re.compile(r"\b(?:another|next|one more|more|again|sure|ok|okay|let's do it|why not)\b|もう一回|もう 1 回|もっと|次",
+                   re.I)
+# おすすめ(何を食べよう・何を見よう・どこに行こう)
+_SUGGEST: List[Tuple["re.Pattern[str]", str]] = [
+    (re.compile(r"\bwhat should i (?:eat|have|cook|make)\b|\b(?:can'?t|cannot) decide what to (?:eat|have|cook|make)\b|"
+                r"\bdon'?t know what to (?:eat|have|cook|make)\b|\b(?:any )?(?:ideas|recommendations?|suggestions?) for "
+                r"(?:dinner|lunch|breakfast)\b|\bwhat(?:'s| is) good (?:to eat|for dinner|for lunch)\b|"
+                r"\b(?:recommend|suggest) (?:a |some |any )?(?:good )?(?:restaurants?|food|dishes|snacks?)\b", re.I), "food"),
+    (re.compile(r"\bwhat should i (?:watch|see)\b|\b(?:can'?t|cannot) decide what to watch\b|\bdon'?t know what to watch\b|\b(?:recommend|suggest) (?:a |some |any )?(?:good )?(?:movies?|films?|"
+                r"shows?|anime)\b|\bgood movies? to watch\b", re.I), "watch"),
+    (re.compile(r"\bwhat should i read\b|\b(?:recommend|suggest) (?:a |some |any )?(?:good )?books?\b|"
+                r"\bgood books? to read\b", re.I), "read"),
+    (re.compile(r"\bwhat should i listen to\b|\b(?:recommend|suggest) (?:a |some |any )?(?:good )?(?:songs?|music|"
+                r"podcasts?)\b", re.I), "listen"),
+    (re.compile(r"\bwhere should i (?:go|travel|visit)\b|\b(?:recommend|suggest) (?:a |some |any )?(?:good )?(?:places?|"
+                r"trips?)\b|\bgood places? to (?:go|visit|travel)\b", re.I), "place"),
+    (re.compile(r"\bwhat should i do\b|\bwhat can i do (?:today|now|this weekend|tonight)\b|"
+                r"\bi(?:'m| am) bored\b.*\?|\bany (?:fun )?ideas\b.*\?", re.I), "do"),
+]
+# 覚えている? と聞かれた
+_MEM_NAME = re.compile(r"\b(?:remember|know) my name\b|\bwhat(?:'s| is) my name\b|\bwho am i\b", re.I)
+_MEM_LIVE = re.compile(r"\bwhere do i live\b|\b(?:remember|know) where i live\b", re.I)
+_MEM_FROM = re.compile(r"\bwhere am i from\b|\b(?:remember|know) where i(?:'m| am) from\b|\bwhere(?:'s| is) my hometown\b",
+                       re.I)
+_MEM_AGE = re.compile(r"\bhow old am i\b|\b(?:remember|know) (?:my age|how old i am)\b", re.I)
+_MEM_BDAY = re.compile(r"\bwhen(?:'s| is) my birthday\b|\b(?:remember|know) (?:my birthday|when my birthday is)\b", re.I)
+_MEM_JOB = re.compile(r"\bwhat(?:'s| is) my job\b|\bwhat do i do for (?:a living|work)\b|\b(?:remember|know) (?:my job|"
+                      r"what i do)\b|\bwhere do i work\b", re.I)
+_MEM_LIKE = re.compile(r"\bwhat do i like\b|\b(?:remember|know) what i like\b|\bwhat(?:'s| is) my favou?rite "
+                       r"([a-z]+)\b", re.I)
+_MEM_ALL = re.compile(r"\bwhat do you (?:know|remember) about me\b|\bdo you remember me\b|\bwhat have i told you\b|"
+                      r"\bwhat do you remember\b|\btell me what you know about me\b", re.I)
 _REQ_PHRASE = re.compile(r"\bteach me (?:a |some |an |one |another )?(?:new |useful |english )?(?:phrase|expression|word|"
                          r"idiom)s?\b|\bteach me (?:some )?english\b", re.I)
 _REQ_TOPIC = re.compile(r"\b(?:let's|let us|can we|could we|i want to|i'd like to|shall we) talk about (.+?)[.!?]*$", re.I)
@@ -252,7 +497,8 @@ _REQ_HARDER = re.compile(r"\b(?:(?:speak|talk|use) (?:more )?(?:difficult|advanc
 _REQ_TIME = re.compile(r"\bwhat time is it\b", re.I)
 _REQ_DAY = re.compile(r"\bwhat (?:day|date) is (?:it|today)\b|\bwhat'?s (?:the date|today'?s date)\b", re.I)
 _REQ_WHY = re.compile(r"^(?:why|why do you ask|why do you want to know|why not)\??[.!?]*$", re.I)
-_REQ_STOP = re.compile(r"\b(?:stop|quit|end|finish) (?:the )?(?:game|quiz|shiritori)\b|^(?:stop|quit|enough)[.!]*$", re.I)
+_REQ_STOP = re.compile(r"\b(?:stop|quit|end|finish) (?:the |this )?(?:game|quiz|shiritori|riddles?|twisters?|word chain)\b|"
+                       r"^(?:stop|quit|enough|i'?m done|no more|let'?s stop)[.!]*$|やめ|おしまい|終わり|もういい", re.I)
 _DONT_UNDERSTAND = re.compile(r"\b(?:don't understand|didn't understand|do not understand|what do you mean|pardon|"
                               r"say that again|more slowly|didn't catch|not sure what you mean|one more time|"
                               r"can you repeat|could you repeat|repeat that|what did you say)\b", re.I)
@@ -272,11 +518,22 @@ _COMPLIMENT = re.compile(r"\byou(?:'re| are) (?:so |very |really )?(?:cute|funny
 _LAUGH = re.compile(r"\b(?:ha(?:ha)+|lol|hehe+|lmao|that's funny|so funny)\b|😂|🤣", re.I)
 _AGREE = re.compile(r"\b(?:i agree|me too|same here|exactly|definitely|absolutely|i think so too|you're right|"
                     r"that's right|that's true)\b", re.I)
-_FILLER = re.compile(r"^(?:u+m+|u+h+|h+m+|well|let me think|let's see|er+|ah+)[.!?…\s]*$", re.I)
-_YES = re.compile(r"^(?:yes|yeah|yep|yup|sure|of course|definitely|absolutely|i do|i did|i am|i have|i can|i will|"
-                  r"right|correct|uh-huh|yes,? i do|yes,? i did)\b", re.I)
-_NO = re.compile(r"^(?:no|nope|nah|not really|not yet|i don't|i didn't|i'm not|i am not|i haven't|i can't|i won't|never)\b",
-                 re.I)
+# 考え中(um… / Hmm, let me think… / Well…)
+_FILLER = re.compile(r"^(?:(?:u+m+|u+h+m*|h+m+|m{2,}|well|so+|eh+|er+m*|ah+|let me think|let me see|let's see)"
+                     r"[\s,.!?…]*)+$", re.I)
+# はい・いいえ。「I have …」「I can't …」のような文は、文が終わるときだけ(I have a headache. を「はい」にしない)
+_YN_END = (r"(?=\s*(?:[.!,]|$)|\s+(?:too|already|yet|a lot|sometimes|often|really|at all|anymore|any more|before|once|"
+           r"twice|of course|so|every day)\b)")
+_YES = re.compile(r"^(?:yes|yeah|yep|yup|sure|of course|definitely|absolutely|right|correct|uh-huh)\b|"
+                  r"^i (?:do|did|am|have|can|will|sure do|really do|think so)" + _YN_END, re.I)
+_NO = re.compile(r"^(?:no|nope|nah|not really|not yet|never(?! mind))\b|"
+                 r"^i (?:don't|didn't|do not|did not|'m not|am not|haven't|have not|won't)\b|"
+                 r"^i (?:can't|cannot)" + _YN_END, re.I)
+_MAYBE = re.compile(r"^(?:maybe|perhaps|probably|possibly|i guess(?: so)?|i think so|kind of|sort of|a little|"
+                    r"it depends)[.!…]*$", re.I)
+# 「I'm good, thanks.」の thanks はお礼ではない(どういたしまして、と言わない)
+_FINE_THANKS = re.compile(r"\b(?:good|fine|great|well|ok|okay|not bad|alright|all right|pretty good|so-so)[,.!]*\s+"
+                          r"(?:thanks|thank you|thx)\b", re.I)
 # ナビへの質問
 _Q_NAME = re.compile(r"\bwhat(?:'s| is) your name\b|\bwho are you\b", re.I)
 _Q_AGE = re.compile(r"\bhow old are you\b|\bwhen (?:is|was) your birthday\b", re.I)
@@ -392,6 +649,50 @@ def _last_question(messages: List[Dict[str, Any]]) -> str:
 
 def _hash(s: str) -> int:
     return zlib.crc32(s.lower().encode("utf-8"))
+
+
+def _low(text: str) -> str:
+    """くらべる用の小文字(空白をまとめ、’ を ' に)。"""
+    return " ".join(str(text or "").split()).lower().replace("’", "'")
+
+
+def _ja_tidy(ja: str) -> str:
+    """日本語どうしの間の空白をとる(「足 が」→「足が」)。"""
+    return re.sub(r"(?<=[぀-ヿ一-鿿ー]) (?=[぀-ヿ一-鿿])", "", ja)
+
+
+def _title(name: str) -> str:
+    """地名・作品名の頭を大文字に(new york → New York)。"""
+    return " ".join(w if w.isupper() else w[:1].upper() + w[1:] for w in name.split())
+
+
+_NO_ART = {"sushi", "ramen", "ice cream", "pizza", "chocolate", "tennis", "soccer", "baseball", "music", "rice", "bread"}
+
+
+def _a(noun: str) -> str:
+    """a / an をつける(数えない物・複数形・もう冠詞のあるものはそのまま)。"""
+    n = noun.strip()
+    n = "TV" if n.lower() == "tv" else n
+    low = n.lower()
+    if not n or low in _NO_ART or re.match(r"(?:a|an|the|my|your|some|one|two|three|four|five|\d+)\b", low) \
+            or (low.endswith("s") and not low.endswith(("ss", "us"))):
+        return n
+    return ("an " if low[:1] in "aeiou" else "a ") + n
+
+
+# ジョーク・「どっちがいい?」は決まった順で、全部言うまでくり返さない(最初のジョークは前と同じ)
+_JOKE_ORDER = [0] + random.Random(5).sample(range(1, len(lt.JOKES)), len(lt.JOKES) - 1)
+_RATHER_ORDER = random.Random(6).sample(range(len(lt.RATHER)), len(lt.RATHER))
+# ゲームの名前(これを言ったときだけゲームの頼みごととして読む。「I have 20 dollars」を 20 の質問にしない)
+_GAME_WORD = {"chain": r"word chain|shiritori|しりとり", "quiz": r"\bquiz|クイズ",
+              "twenty": r"questions?\b|質問|二十の扉", "riddle": r"riddles?|なぞなぞ", "twister": r"twisters?|早口言葉",
+              "anagram": r"unscramble|anagrams?|scrambled? (?:words?|letters?)|ならべかえ|並べ替え|並び替え"}
+_PLAY_GAME = re.compile(r"\bplay (?:a |another |some |one more )?(?:word |fun |little |quick )?games?\b|\bplay with me\b|"
+                        r"\bplay[.!?]*$|\bgames? please\b", re.I)
+# 食べ物らしい言葉(I had … を「食べた」と読むか)
+_FOODISH = re.compile(r"\b(?:breakfast|lunch|dinner|meal|snack|soup|salad|drink|tea|coffee|beer|wine|juice|cake|bread|rice|"
+                      r"noodles|curry|pizza|sushi|ramen|udon|soba|steak|sandwich|burger|pasta|dessert|ice cream|chocolate|"
+                      r"fruit|meat|fish|eggs?|tempura|okonomiyaki|takoyaki|yakiniku|bento)\b", re.I)
 
 
 # ---------------------------------------------------------------------------
@@ -640,6 +941,7 @@ class _Reply:
         self.units: List[Dict[str, Any]] = []
         self.no_question = False                  # 質問を足さない(考え中・お悔やみ…)
         self.gentle = False                       # そっと(ジョーク・フレーズ・口ぐせを足さない)
+        self.quiet = False                        # 頼みごと・ゲームの始まり(言い直し・ほめる・フレーズ・口ぐせを足さない)
 
     def add(self, pair: Pair, slot: str = "react", pri: int = 50, tag: str = "") -> None:
         en, ja = pair
@@ -679,6 +981,8 @@ def F(pair: Pair, **kw: str) -> Pair:
     en, ja = pair
     for k, v in kw.items():
         en = en.replace("{" + k + "}", v)
+    if "{vj}" in ja or "{p}" in ja:            # したことへの反応: 動詞の日本語と助詞(映画を見た・京都に行った)
+        return en, lj._fill(ja, kw)
     jv = {k: (lj.word_ja(v) if k in ("x", "o") and "「{" + k + "}」" not in ja else v) for k, v in kw.items()}
     for k, v in jv.items():
         ja = ja.replace("{" + k + "}", v)
@@ -713,6 +1017,19 @@ class LocalLLM:
         self.read_titles: List[str] = []
         self.shared: List[str] = []                # ナビが話した自分のこと(くり返さない)
         self.heard_name = ""                       # 会話で聞いた名前(ふり返りで覚えるまでの間も、名前を聞き直さない)
+        # 第 2 弾
+        self.q_turn = 0                            # 最後に質問した往復(古い質問への答えとして読まない)
+        self.notes: Dict[str, List[str]] = {}      # 会話で聞いたこと(「覚えてる?」に答える。ふり返りで覚えるまでの間も)
+        self.covered: Dict[str, str] = {}          # 話してくれたことの印 → 日付(その日だけの印)か ""
+        self.depth = 0                             # 答えへの深掘りの質問を続けた数(2 回で次の話題へ)
+        self.scores: Dict[str, List[int]] = {}     # ゲームの成績 [当たり, 問題数]
+        self.events_asked: List[str] = []          # 聞いた季節の行事("2026:christmas")
+        self.rather_i = 0                          # 「どっちがいい?」の次の番号
+        self.game_i: Dict[str, int] = {}           # なぞなぞ・早口言葉・20 の質問の次の番号
+        self.sug_kind = ""                         # 最後のおすすめの種類(「Any other ideas?」に同じ種類で答える)
+        self.neg = False                           # いまの発言が「ない・しない」の答えか(前の質問を受ける質問をしない)
+        self.content_turn = False                  # いまの発言の中身に反応できたか(できなければ前の質問を受ける質問をしない)
+        self.phrase_due = False                    # フレーズを教える番だったが、深掘りの途中だったので次に
 
     # --- 保存 ---------------------------------------------------------------
     def attach(self, navi: Any) -> None:
@@ -745,6 +1062,20 @@ class LocalLLM:
             self.read_titles = [str(x) for x in d.get("read_titles", [])][-20:]
             self.shared = [str(x) for x in d.get("shared", [])][-30:]
             self.heard_name = str(d.get("heard_name", ""))[:40]
+            self.q_turn = int(d.get("q_turn", 0) or 0)
+            notes = d.get("notes")
+            self.notes = ({str(k): [str(x) for x in v][-5:] for k, v in notes.items() if isinstance(v, list)}
+                          if isinstance(notes, dict) else {})
+            cov = d.get("covered")
+            self.covered = {str(k): str(v) for k, v in cov.items()} if isinstance(cov, dict) else {}
+            self.depth = int(d.get("depth", 0) or 0)
+            sc = d.get("scores")
+            self.scores = ({str(k): [int(x) for x in v][:2] for k, v in sc.items() if isinstance(v, list) and len(v) >= 2}
+                           if isinstance(sc, dict) else {})
+            self.events_asked = [str(x) for x in d.get("events_asked", [])][-20:]
+            self.rather_i = int(d.get("rather_i", 0) or 0)
+            gi = d.get("game_i")
+            self.game_i = {str(k): int(v) for k, v in gi.items()} if isinstance(gi, dict) else {}
 
     def state(self) -> Dict[str, Any]:
         with self._lock:
@@ -753,7 +1084,9 @@ class LocalLLM:
                     "topics_done": self.topics_done[-30:], "game": self.game, "easy": self.easy,
                     "name_asks": self.name_asks, "taught": self.taught[-30:], "jokes": self.jokes,
                     "ja_cache": dict(self.ja_cache), "read_titles": self.read_titles[-20:], "shared": self.shared[-30:],
-                    "heard_name": self.heard_name}
+                    "heard_name": self.heard_name, "q_turn": self.q_turn, "notes": {k: v[-5:] for k, v in self.notes.items()},
+                    "covered": dict(list(self.covered.items())[-80:]), "depth": self.depth, "scores": dict(self.scores),
+                    "events_asked": self.events_asked[-20:], "rather_i": self.rather_i, "game_i": dict(self.game_i)}
 
     def forget(self, subject: str, key: str, value: Optional[str] = None) -> None:
         """覚えたことを忘れたとき(成長の画面): 会話で聞いた名前も忘れる。"""
@@ -761,6 +1094,14 @@ class LocalLLM:
             with self._lock:
                 self.heard_name = ""
                 self.name_asks = 0
+            self.save_state()
+        if subject == "user" and key in self.notes:              # 会話で聞いたことも忘れる
+            with self._lock:
+                vals = [v for v in self.notes[key] if value and v.lower() != value.lower()]
+                if vals:
+                    self.notes[key] = vals
+                else:
+                    self.notes.pop(key, None)
             self.save_state()
 
     def save_state(self) -> None:
@@ -775,7 +1116,9 @@ class LocalLLM:
         with self._lock:
             return {"turn": self.turn, "topic": self.topic, "asked": len(self.asked), "topics_done": self.topics_done[-8:],
                     "game": (self.game or {}).get("kind", ""), "easy": self.easy, "translations": len(self.ja_cache),
-                    "taught": self.taught[-5:]}
+                    "taught": self.taught[-5:], "notes": sum(len(v) for v in self.notes.values()),
+                    "covered": len(self.covered), "scores": dict(self.scores), "events_asked": self.events_asked[-5:],
+                    "jokes": self.jokes, "depth": self.depth}
 
     # --- 話題の質問 ---------------------------------------------------------
     def _avoid_words(self, ctx: Dict[str, Any]) -> List[str]:
@@ -792,8 +1135,23 @@ class LocalLLM:
                 return False
         return any(self._question_ok(q, ctx) for q in t["qs"])  # type: ignore[union-attr]
 
+    def _similar_asked(self, q: str) -> bool:
+        """最近聞いた質問と同じような質問か(How often do you eat it? と Do you eat it often?)。"""
+        w = _q_words(q)
+        if len(w) < 2:
+            return False
+        for old in self.asked[-6:] + [self.last_q[0]]:
+            o = _q_words(old)
+            both = w & o
+            if len(both) >= 2 and len(both) / len(w | o) >= 0.6:
+                return True
+        return False
+
     def _question_ok(self, q: Tuple[str, ...], ctx: Dict[str, Any]) -> bool:
-        if q[0] in self.asked:
+        if q[0] in self.asked or q[0] == self.last_q[0] or q[1] == self.last_q[1] or self._similar_asked(q[0]):
+            return False
+        key = lans.QUESTION_KEYS.get(q[0])
+        if key and self._covered(key, ctx):            # もう話してくれたこと(起きる時間・ペット…)は聞かない
             return False
         when = lt.WHEN.get(q[0])
         hour = ctx.get("hour")
@@ -832,11 +1190,17 @@ class LocalLLM:
                 self.topics_done = (self.topics_done + [self.topic])[-30:]
                 hint = ""
             t = lt.TOPIC_BY_ID[self.topic]
-            for q in t["qs"]:  # type: ignore[union-attr]
+            qs = t["qs"]
+            for i, q in enumerate(qs):  # type: ignore[arg-type]
+                # 「How did you get into it?」は、すぐ前に前の質問をして、答えが「ない」でないときだけ
+                if q[0] in _FOLLOW_UP_QS and (i == 0 or self.neg or not self.content_turn  # type: ignore[index]
+                                              or self.last_q[0] != qs[i - 1][0] or self.q_turn < self.turn - 1):
+                    continue
                 if self._question_ok(q, ctx):
                     self.asked = (self.asked + [q[0]])[-80:]
                     self.last_q = (q[0], q[1])
                     self.last_q_ja = q[2]
+                    self.q_turn, self.depth = self.turn, 0
                     return q[0], q[1], q[2]
             self.topic = ""
         t = lt.TOPIC_BY_ID[self.rng.choice(list(lt.TOPIC_BY_ID))]
@@ -855,6 +1219,7 @@ class LocalLLM:
 
     def _set_q(self, en: str, easy: str, ja: str) -> None:
         self.last_q, self.last_q_ja = (en, easy or en), ja
+        self.q_turn = self.turn
 
     # --- 返事 ------------------------------------------------------------
     def respond(self, user: str, ctx: Dict[str, Any], messages: List[Dict[str, Any]]) -> str:
@@ -879,8 +1244,12 @@ class LocalLLM:
         raw = " ".join(str(user or "").split())
         low = raw.lower().replace("’", "'")
         fixed = grammar.fix(raw) if re.search(r"[A-Za-z]", raw) else raw
-        prev_q = self.last_q[0] or _last_question(messages)
+        # 直前に聞いた質問(古い質問への答えとして読まない。わからなければ、ナビの最後の発言の質問)
+        prev_q = (self.last_q[0] if self.q_turn >= self.turn - 1 else "") or _last_question(messages)
         gentle = ctx["op_mood"] == "down"
+        self.neg = bool(_NEG_ANS.search(low.strip()))
+        self.content_turn = False
+        self._note(fixed, ctx)
 
         if ctx["unsure"]:
             r.add(S["unsure"], "react", 100)
@@ -889,10 +1258,13 @@ class LocalLLM:
         if self.game:
             if self._game_turn(raw, low, r, ctx):
                 return r
-        # 2. 日本語・ローマ字
-        if lj.has_japanese(raw) and not re.search(r"[A-Za-z]{3,}", raw):
-            self._japanese(raw, r, ctx)
-            return r
+        # 2. 日本語・ローマ字(「go の過去形は?」「英語が上達するには?」のような言葉の質問にも答える)
+        if lj.has_japanese(raw):
+            if self._word_question(raw, r):
+                return r
+            if not re.search(r"[A-Za-z]{3,}", raw):
+                self._japanese(raw, r, ctx)
+                return r
         if ctx["maybe_ja"] or len(raw.split()) <= 3:
             rom = lj.romaji_to_en(raw)
             if rom:
@@ -902,7 +1274,8 @@ class LocalLLM:
         if ctx["farewell"] or rules.is_farewell(raw):
             self._farewell(low, r, ctx)
             return r
-        # 4. お祝い・特別なこと・話し始めのあいさつ
+        # 4. お祝い・特別なこと・話し始めのあいさつ(Merry Christmas! のような季節のあいさつも)
+        ev_done = self._event_greet(raw, low, r, ctx)
         greeted = bool(_GREET.search(low))
         said_name = _find_name(raw)
         if not said_name and "your name" in prev_q.lower():
@@ -930,6 +1303,7 @@ class LocalLLM:
         elif greeted and not r.has("hello"):         # あいさつのあとに話の中身がある
             n = f", {name}" if name else ""
             r.add(P(f"Hi{n}!", f"こんにちは{('、' + name) if name else ''}!"), "lead", 70, "hello")
+        handled = handled or ev_done
         # 6. 頼みごと
         if not handled:
             done = self._request(raw, low, fixed, r, ctx, messages)
@@ -941,14 +1315,16 @@ class LocalLLM:
         if not handled:
             kind = self._react(raw, low, fixed, r, ctx, prev_q, gentle)
             echoed = kind in ("echo", "ask")
+            self.content_turn = kind == "echo"
         self._finish(r, ctx, raw, fixed, echoed=echoed, ask=not r.no_question)
         return r
 
     # --- 仕上げ: 言い直し・ほめる・フレーズ・質問 ----------------------------------
     def _finish(self, r: _Reply, ctx: Dict[str, Any], raw: str, fixed: str, echoed: bool, ask: bool) -> None:
         gentle = ctx["op_mood"] == "down" or r.gentle
-        # 言い直し(間違いのあった文を、正しい形でさりげなく。I → you のように相手の立場で)
-        if fixed != raw and ctx["correction"] != "off":
+        quiet = r.quiet
+        # 言い直し(間違いのあった文を、正しい形でさりげなく。I → you のように相手の立場で)。大文字・小文字だけの違いは言わない
+        if not quiet and fixed != raw and fixed.lower() != _low(raw) and ctx["correction"] != "off":
             split = re.compile(r"(?<=[.!?])\s+")
             changed = next((f for f, w in zip(split.split(fixed), split.split(raw)) if f != w), "")
             if ctx["recast"] and not echoed and changed and len(changed.split()) <= 12 and not changed.endswith("?"):
@@ -971,6 +1347,10 @@ class LocalLLM:
             r.add(P("Nice! You used today's phrase.", "いいね! 今日のフレーズを使えたね。"), "lead", 100, "used")
         elif ctx["adopted"]:
             r.add(F(("Nice! You used \"{x}\"!", "いいね!「{x}」を使えたね!"), x=ctx["adopted"][0]), "lead", 92, "adopted")
+        if quiet:                                   # 頼みごと・ゲームの始まり: ほめる・フレーズ・口ぐせは足さない
+            if ask and not r.asks():
+                self._ask(r, ctx, raw)
+            return
         # 伸びをほめる
         for it in ctx["praise_items"][:1]:
             p = self._praise(it, ctx)
@@ -983,12 +1363,16 @@ class LocalLLM:
         if words >= 20 and ctx["praise"] != "low" and not gentle and (ctx["praise"] == "high" or self.turn % 2 == 0):
             r.add(self.rng.choice(lt.SMALL["long"]), "extra", 40, "long")
         # フレーズ(段階が PARTNER から。段階のわからない指示なら、いつでも)
-        if ctx["teach"] and not gentle and self.turn % PHRASE_EVERY == 0 and not r.has("phrase"):
-            ph = self._phrase(ctx)
-            if ph:
-                r.add(ph, "extra", 62, "phrase")
+        if ctx["teach"] and not gentle and (self.turn % PHRASE_EVERY == 0 or self.phrase_due) and not r.has("phrase"):
+            if r.asks() or any(re.search(r"\btell me\b", u["en"], re.I) for u in r.units):
+                self.phrase_due = True              # 答えを深掘りしている途中: 次の機会に
+            else:
+                ph = self._phrase(ctx)
+                if ph:
+                    r.add(ph, "extra", 62, "phrase")
+                self.phrase_due = False
         # 今日の目標フレーズを使うよう誘う
-        if not ctx["used"] and ctx["targets"] and self.turn % 3 == 2 and self.turn % 4 != 0:
+        if not ctx["used"] and ctx["targets"] and self.turn % 3 == 2 and self.turn % 4 != 0 and not self._digging(r):
             t = self.rng.choice(ctx["targets"])
             r.add(F(("Here's a little challenge: try using \"{x}\" in our chat!", "ちょっとした挑戦: 会話で「{x}」を使ってみて!"),
                     x=t), "extra", 52, "challenge")
@@ -1022,6 +1406,16 @@ class LocalLLM:
         if k == "longer":
             return P(f"Your messages are getting longer, about {it['b']} words now!")
         return None
+
+    @staticmethod
+    def _digging(r: _Reply) -> bool:
+        """前の話を受けて深掘りしている(What's its name? / How did it go? / Tell me more.)。間にほかの話をはさまない。"""
+        for u in r.units:
+            last = re.split(r"(?<=[.!?])\s+", u["en"].strip())[-1]
+            if re.search(r"\btell me\b", last, re.I) or (last.endswith("?") and u["tag"] != "recast" and re.search(
+                    r"\b(?:it|its|that|there|them|they|he|she|his|her|this|those|these)\b", last, re.I)):
+                return True
+        return False
 
     def _phrase(self, ctx: Dict[str, Any]) -> Optional[Pair]:
         """教材のフレーズを 1 つ(いまの話題に近いもの・まだ教えていないもの・レベルに合うもの)。"""
@@ -1057,6 +1451,11 @@ class LocalLLM:
             self._set_q(S["name_q"][0], S["name_q_easy"][0], S["name_q"][1])
             r.add(S["name_q"], "q", 75, "q")
             return
+        # 季節の行事(クリスマス・お花見…): その年に 1 回だけ聞く
+        ev_q = self._event_question(ctx, r)
+        if ev_q:
+            r.add(ev_q, "q", 72, "q")
+            return
         # 質問が少なめの設定: ときどき、質問の代わりに自分のことを話す
         if ctx["questions"] == "few" and self.rng.random() < 0.5:
             share = self._share(ctx)
@@ -1065,8 +1464,13 @@ class LocalLLM:
                 return
         # 短い答えが続いたら、もう少し聞く(好きな話題を提案する)
         words = len(raw.split())
-        if words <= 2 and not _YES.search(raw.lower()) and not _NO.search(raw.lower()):
-            self.short_streak += 1
+        lq = self.last_q[0].lower()
+        open_q = bool(lq) and " or " not in lq and not re.match(
+            r"(?:how (?:old|many|much|long|often|far)|what time|when|where are you from|which|do|does|did|are|is|was|were|"
+            r"can|could|have|has|would|will)\b", lq)
+        if words <= 2 and not _YES.search(raw.lower()) and not _NO.search(raw.lower()) and not self.neg:
+            if open_q:
+                self.short_streak += 1
         else:
             self.short_streak = 0
         if self.short_streak >= 3 and ctx["topics_ok"] and ctx["fav_topics"]:
@@ -1078,7 +1482,7 @@ class LocalLLM:
                 r.add(F(("Shall we talk about {x}?", "{x} の話をしない?"), x=fav), "extra", 60, "suggest")
                 r.add(self._q_pair(q, ctx), "q", 70, "q")
                 return
-        if self.short_streak == 2:
+        if self.short_streak == 2 and open_q and words <= 2:
             r.add(self.rng.choice(lt.SMALL["short"]), "q", 70, "q")
             return
         # 思い出・覚えていることから聞く(BUDDY から。ときどき)
@@ -1278,6 +1682,27 @@ class LocalLLM:
             else:
                 r.add(S["ja_unknown"], "react", 95)
             return
+        if re.search(r"えーと|えっと|うーん|あのー|んー|そうだなあ?|ちょっと待って", raw) and len(raw) <= 14:
+            r.add(self.rng.choice(lt.SMALL["filler"]), "react", 95)   # 考え中
+            return
+        want = bool(re.search(r"しよう|しない|したい|やろう|やりたい|遊ぼう|あそぼう|出して|だして|教えて|言って|ちょうだい|"
+                              r"して|お願い|ください", raw))
+        kind = self._game_named(raw) or ("twenty" if re.search(r"20\s*の質問|二十の扉", raw) else "")
+        if (kind and (want or len(raw) <= 8)) or ("ゲーム" in raw and want):
+            self._game_start(kind or "menu", raw, r, ctx)
+            return
+        if re.search(r"ジョーク|冗談|笑わせて|おもしろい話", raw) and (want or len(raw) <= 8):
+            self._joke(r, ctx)
+            return
+        if re.search(r"話題を変え|別の話|ほかの話|他の話", raw):
+            self._change_topic(r, ctx)
+            return
+        if re.search(r"やさしく|簡単に|かんたんに|ゆっくり|簡単な英語", raw):
+            self.easy = True
+            r.add(S["easier_ok"], "react", 95)
+            if self.last_q[1]:
+                r.add((self.last_q[1], self.last_q_ja), "q", 80, "q")
+            return
         if re.search(r"^(?:こんにちは|おはよう|こんばんは|やあ)", raw):
             n = ctx["user"]
             r.add(P(f"Hi, {n}!" if n else "Hi!", f"こんにちは、{n}!" if n else "こんにちは!"), "lead", 90)
@@ -1315,7 +1740,7 @@ class LocalLLM:
             if not target or lj.has_japanese(target):
                 r.add(S["check_none"], "react", 90)
                 return "stop"
-            found = grammar.check(target, limit=2)
+            found = grammar.check(target, limit=2, case=True)
             if found:
                 for c in found:
                     r.add((f"You can say \"{c['corrected']}\" instead of \"{c['original']}\".",
@@ -1324,6 +1749,12 @@ class LocalLLM:
                 r.add(S["check_ok"], "react", 90)
             r.add(S["check_note"], "extra", 40)
             return "stop"
+        # 言葉の質問(過去形・反対の言葉・例文・発音・違い・勉強のしかた)
+        if self._word_question(raw, r):
+            return "stop"
+        # おすすめ(何を食べよう・何を見よう・どこに行こう)
+        if self._suggest(raw, r, ctx):
+            return True
         m = _REQ_HOWSAY.search(raw)
         if m and m.group(1).strip().lower() not in ("this", "that", "it"):
             target = m.group(1).strip(" \"'「」?")
@@ -1343,7 +1774,7 @@ class LocalLLM:
                 r.add(S["mean_tip"], "react", 90)
                 r.add(S["mean_praise"], "extra", 50)
                 return "stop"
-            ja = lt.gloss(w) if " " not in w else lj.sentence_ja(w)
+            ja = lw.MEANINGS.get(w.lower()) or (lt.gloss(w) if " " not in w else lj.sentence_ja(w))
             if ja:
                 r.add((f"\"{w}\" means \"{ja}\" in Japanese.", f"「{w}」は日本語で「{ja}」という意味だよ。"), "react", 95)
                 r.add(S["mean_praise"], "extra", 40)
@@ -1356,21 +1787,16 @@ class LocalLLM:
             r.add((f"It's spelled {'-'.join(w.upper())}.", f"つづりは {'-'.join(w.upper())} だよ。"), "react", 95)
             return "stop"
         if _REQ_JOKE.search(low):
-            if ctx["humor"] == "none":
-                r.add(lt.JOKE_SERIOUS, "react", 80)
-            j = lt.JOKES[self.jokes % len(lt.JOKES)]
-            self.jokes += 1
-            r.add(j, "react", 95)
+            self._joke(r, ctx)
             return "stop"
-        if _REQ_CHAIN.search(low):
-            self._chain_start(r)
-            return "stop"
-        if _REQ_QUIZ.search(low):
-            self._quiz_new(r)
+        kind = self._game_request(raw, low)
+        if kind:
+            self._game_start(kind, raw, r, ctx)
             return "stop"
         if _REQ_ASKME.search(low):
-            q = self.rng.choice(lt.RATHER)
+            q = self._rather()
             self._set_q(q[0], q[0], q[1])
+            r.quiet = True
             r.add(q, "q", 90, "q")
             return "stop"
         if _REQ_PHRASE.search(low):
@@ -1392,11 +1818,7 @@ class LocalLLM:
                 r.add(F(("Sure! Tell me about {x}.", "いいよ! {x} のことを教えて。"), x=_clip(what)), "react", 95)
             return "stop"
         if _REQ_CHANGE.search(low):
-            self.topic = ""
-            self.topics_done = (self.topics_done + [self.topic])[-30:]
-            q = self._next_question(ctx)
-            r.add(P("Sure! Let's change the topic.", "いいよ! 話題を変えよう。"), "react", 95)
-            r.add(self._q_pair(q, ctx), "q", 80, "q")
+            self._change_topic(r, ctx)
             return "stop"
         if _REQ_ABOUT.search(low):
             self._about_me(r, ctx)
@@ -1438,7 +1860,16 @@ class LocalLLM:
         """雑談・ナビへの質問・発言の中身に反応する。反応の種類を返す(echo = 相手の言葉をくり返した)。"""
         flow = fixed.lower()
         # ナビの調子をたずねられた
-        if _HOW_ARE_YOU.search(low):
+        hm = _HOW_ARE_YOU.search(low)
+        fm = _FEEL.search(fixed) or (_NOTBAD.search(fixed) if hm else None)
+        if hm and fm and fm.start() < hm.start():   # 「I'm fine. How are you?」: 自分の調子を言ってから聞いている
+            if _FEEL.search(fixed):
+                self._feel(_FEEL.search(fixed), fixed, r, ctx)  # type: ignore[arg-type]
+            else:
+                r.add(lt.NOT_BAD, "react", 92, "echo")
+            r.add(lt.HOW_ARE_YOU.get(ctx["mood"], lt.HOW_ARE_YOU[""]), "react", 88)
+            return "echo"
+        if hm:
             r.add(lt.HOW_ARE_YOU.get(ctx["mood"], lt.HOW_ARE_YOU[""]), "react", 95)
             self._set_q(lt.HOW_ABOUT_YOU[0], "Are you good?", lt.HOW_ABOUT_YOU[1])
             r.add(lt.HOW_ABOUT_YOU, "q", 85, "q")
@@ -1447,6 +1878,9 @@ class LocalLLM:
             r.add(self.rng.choice(lt.SMALL["filler"]), "react", 90)
             r.no_question = True                   # 考え中: 新しい質問はしない
             return "small"
+        # 覚えている?(Do you remember my name? / Where do I live? / Tell me what you know about me.)
+        if self._memory(low.strip(), r, ctx):
+            return "ask"
         # ナビへの質問
         if raw.rstrip().endswith("?") or re.match(r"^(?:what|who|where|when|why|how|do|does|did|are|is|can|could|would|will|"
                                                    r"have|which)\b", low):
@@ -1455,7 +1889,7 @@ class LocalLLM:
                 return kind
         # 雑談
         small = ""
-        if _THANKS.search(low):
+        if _THANKS.search(low) and not _FINE_THANKS.search(low):
             small = "thanks"
         elif _COMPLIMENT.search(low):
             small = "compliment"
@@ -1465,8 +1899,20 @@ class LocalLLM:
             small = "laugh"
         elif _AGREE.search(flow) and len(raw.split()) <= 8:
             small = "agree"
+        # ナビの質問への答え(Sushi. → Oh, sushi! …)。知っているものの短い答えは、発言の形より先に
+        ans = self._answer(prev_q, raw, ctx)
+        kind = ""
+        nw = len(raw.split())
+        if ans and ans.get("known") and (nw <= 3 or (nw <= 6 and not re.match(r"(?:i|we|my)\b", low))):
+            kind = self._use_answer(ans, r)
         # 発言の中身(いちばん前に出てきたものに反応する)
-        kind = self._statement(raw, fixed, r, ctx, gentle)
+        if not kind:
+            kind = self._statement(raw, fixed, r, ctx, gentle)
+            if kind == "echo" and ans and ans.get("known") and len(ans["react"]) > 1 and not r.has("know") \
+                    and not any(u["en"].endswith("?") for u in r.units):
+                r.add(ans["react"][1], "react", 80, "know")      # 知っているもののひとこと(I had ramen. → Ramen is …)
+        if not kind and ans:
+            kind = self._use_answer(ans, r)
         if small and kind in ("", "generic"):
             r.drop("generic")
             r.add(self.rng.choice(lt.SMALL[small]), "react", 88, "small")
@@ -1484,12 +1930,25 @@ class LocalLLM:
                       "extra", 58, "ja_word")
         if kind:
             return kind
+        # 「そのこと、話したい?」への答え
+        if prev_q == S["talk_q"][0] and len(raw.split()) <= 4 and (_YES.search(low) or _NO.search(low)
+                                                                   or _MAYBE.match(low.strip())):
+            r.add(S["here_for_you"] if _NO.search(low) else S["listening"], "react", 90, "gentle")
+            r.gentle = r.no_question = True
+            return "echo"
+        # たぶん・ちょっと・場合による
+        if _MAYBE.match(low.strip()):
+            key = "depends" if "depend" in low else "kind_of" if re.search(r"kind of|sort of|a little", low) else "maybe"
+            r.add(lans.T[key], "react", 80, "small")
+            return "small"
         # はい・いいえ(直前の質問の中身でくり返す)
         if _YES.search(low) or _NO.search(low):
             yes = bool(_YES.search(low))
             echo = lt.echo_answer(prev_q, yes) if len(raw.split()) <= 5 else None
             if echo:
                 r.add(echo, "react", 85, "echo")
+                if re.search(r"\bTell me\b", echo[0]):    # 「Tell me about it.」のあとに、ほかの質問をしない
+                    r.no_question = True
                 if echo[0].endswith("?"):
                     self._set_q(echo[0].split(". ")[-1] if ". " in echo[0] else echo[0], "", echo[1])
                 return "echo"
@@ -1508,7 +1967,7 @@ class LocalLLM:
         if re.search(r"\bnot (?:very |so |really )?(?:" + "|".join(POSITIVE) + r")\b", low):
             pos, neg = 0, neg + 1
         pool = (lt.REACT_NEG if neg > pos else lt.REACT_POS if pos > neg and pos >= 1
-                else lt.REACT.get(ctx["formality"], lt.REACT["friendly"]))
+                else lt.REACT_NEUTRAL if _NEGATED.search(low) else lt.REACT.get(ctx["formality"], lt.REACT["friendly"]))
         fresh = [p for p in pool if p[0] not in self.recent[-4:]] or pool
         p = self.rng.choice(fresh)
         self.recent = (self.recent + [p[0]])[-12:]
@@ -1529,6 +1988,17 @@ class LocalLLM:
 
     def _navi_question(self, raw: str, low: str, r: _Reply, ctx: Dict[str, Any], prev_q: str) -> str:
         q = low.strip()
+        if _Q_SHOULD.search(q):                     # 「Do you think I should?」
+            r.add(S["should"], "react", 92)
+            self._set_q(S["should_q"][0], S["should_q"][0], S["should_q"][1])
+            r.add(S["should_q"], "q", 80, "q")
+            return "ask"
+        ev = lk.event_mention(raw)
+        if ev and re.search(r"\byou\b", q) and not re.search(r"\b(?:my|i)\b", q):   # 「What are you doing for Christmas?」
+            r.add(ev["me"], "react", 94)  # type: ignore[arg-type]
+            self._set_q(lt.HOW_ABOUT_YOU[0], lt.HOW_ABOUT_YOU[0], lt.HOW_ABOUT_YOU[1])
+            r.add(lt.HOW_ABOUT_YOU, "q", 82, "q")
+            return "ask"
         if _Q_ANDYOU.fullmatch(q) or re.fullmatch(r"(?:and you|what about you|how about you|you)\??", q):
             self._and_you(r, ctx, prev_q)
             r.units[-1]["slot"], r.units[-1]["pri"] = "react", 90
@@ -1605,40 +2075,69 @@ class LocalLLM:
         return ""
 
     def _statement(self, raw: str, fixed: str, r: _Reply, ctx: Dict[str, Any], gentle: bool) -> str:
-        """発言の中身への反応。いちばん前に出てきたものに 1 つだけ反応する。"""
-        cands: List[Tuple[int, int, Callable[[], str]]] = []
+        """発言の中身への反応。いちばん前に出てきたものに 1 つだけ反応する(同じ位置なら番号の小さいもの)。"""
+        cands: List[Tuple[int, float, Callable[[], str]]] = []
 
-        def cand(order: int, m: Optional["re.Match[str]"], fn: Callable[["re.Match[str]"], str]) -> None:
+        def cand(order: float, m: Optional["re.Match[str]"], fn: Callable[["re.Match[str]"], str]) -> None:
             if m:
                 cands.append((m.start(), order, lambda: fn(m)))
         f = fixed
         cand(0, _OTHER_LOSS.search(f), lambda m: self._loss(r))
+        cand(0.4, _BDAY_TODAY.search(f), lambda m: self._bday(True, r))
+        cand(0.4, _BDAY_PAST.search(f), lambda m: self._bday(False, r))
+        for rx, pair, how in lk.TROUBLES:            # けんか・なくし物・寝られない…
+            cand(0.6, re.search(rx, f, re.I), lambda m, pair=pair, how=how: self._trouble(m, pair, how, r))
+        for rx, pair in lk.GOOD_NEWS:                 # 昇進・合格・新しい家族…
+            cand(0.7, re.search(rx, f, re.I), lambda m, pair=pair: self._good(m, pair, r))
+        for rx, pair in lk.HAPPY:                     # 新しい友だち・休み・チームが勝った…(お祝いの質問はしない)
+            cand(0.75, re.search(rx, f, re.I), lambda m, pair=pair: self._trouble(m, pair, "", r))
+        cand(0.8, lk.SICK_RX.search(f), lambda m: self._symptom(f, r))
+        cand(0.9, lk.HURT_RX.search(f), lambda m: self._hurt(m, r))
         cand(1, _OTHER_SICK.search(f), lambda m: self._sick(m, r))
+        cand(1.5, _TIRED_OF.search(f), lambda m: self._tired_of(m, r))
         cand(2, _FEEL.search(f) or _FEEL_NOT.search(f), lambda m: self._feel(m, f, r, ctx))
         cand(3, _SOSO.search(f), lambda m: self._add(r, lt.SO_SO, "echo"))
         cand(3, _NOTBAD.search(f), lambda m: self._add(r, lt.NOT_BAD, "small"))
         cand(4, _HAVE_EVENT.search(f), lambda m: self._event(m, r))
-        cand(5, _PAST.search(f), lambda m: self._past(m, r, ctx))
+        cand(5, _PAST.search(f), lambda m: self._past(m, r, ctx, f))
+        cand(4.9, _STAY_HOME.search(f), lambda m: self._stay_home(f, r))
+        cand(5.5, _QUIT.search(f), lambda m: self._quit(m, r))
         cand(6, _PLAN.search(f), lambda m: self._plan(m, r))
+        cand(6.5, _THINKING.search(f), lambda m: self._thinking(m, r))
+        cand(6.8, _BEEN_ING.search(f), lambda m: self._add(r, F(_TPL["Oh, you've been {x}! Keep it up!"],
+                                                                x=_clip(m.group(1), 9)), "echo"))
+        cand(6.2, _SOON.search(f), lambda m: self._soon(m, r))
         cand(7, _NOW.search(f), lambda m: self._now(m, r))
+        cand(7.5, _REL.search(f), lambda m: self._relation(m, r))
         cand(8, _DISLIKE.search(f), lambda m: self._dislike(m, f, r))
+        cand(8.5, _PREFER.search(f), lambda m: self._prefer(m, r))
         cand(9, _LIKE.search(f), lambda m: self._like(m, r, ctx))
         cand(10, _FAV.search(f), lambda m: self._fav(m, f, r))
         cand(11, _BEEN.search(f), lambda m: self._add(r, F(lt.BEEN_REACT, x=_clip(m.group(1))), "echo"))
         cand(11, _NEVER.search(f), lambda m: self._add(r, lt.NEVER_REACT, "echo"))
+        cand(11.5, _PLAY.search(f), lambda m: self._play(m, r))
+        cand(11.6, _HABIT.search(f), lambda m: self._habit(m, f, r))
+        cand(11.7, _ROUTINE_TIME.search(f), lambda m: self._routine_time(m, f, r))
+        cand(0.95, _ENG_BAD.search(f), lambda m: self._eng_bad(r))
+        cand(14.9, _WFH.search(f), lambda m: self._wfh(r))
         cand(12, _CANT.search(f), lambda m: self._add(r, lt.CANT_REACT, "echo"))
+        cand(12, _CANT_WAIT.search(f), lambda m: self._add(r, S["cant_wait"], "echo"))
         cand(12, _CAN.search(f), lambda m: self._can(m, r))
         cand(13, _PET.search(f), lambda m: self._add(r, F(lt.HAVE_PET, x=m.group(1).lower()), "echo"))
         cand(13, _FAMILY.search(f), lambda m: self._add(r, F(lt.HAVE_FAMILY, x=_clip(m.group(1))), "echo"))
-        cand(14, _LIVE.search(f), lambda m: self._add(r, F(TEMPLATES[0], x=m.group(1)), "echo"))
-        cand(14, _FROM.search(f), lambda m: self._add(r, F(TEMPLATES[1], x=m.group(1)), "echo"))
+        cand(14, _LIVE.search(f), lambda m: self._live(m, r))
+        cand(14, _FROM.search(f), lambda m: self._from(m, r))
         cand(15, _JOB.search(f), lambda m: self._job(m, r))
         cand(15, _WORK_AT.search(f), lambda m: self._add(r, F(lt.WORK_AT, x=_clip(m.group(1))), "echo"))
         cand(16, _STUDY.search(f), lambda m: self._add(r, F(lt.STUDY_REACT, x=_clip(m.group(1))), "echo"))
         cand(17, _AGE.search(f), lambda m: self._add(r, F(TEMPLATES[4], x=m.group(1)), "echo"))
         cand(17, _BIRTHDAY.search(f), lambda m: self._add(r, F(TEMPLATES[5], x=m.group(1).strip()), "echo"))
         cand(18, _WEATHER.search(f), lambda m: self._add(r, lt.WEATHER[m.group(1).lower()], "echo"))
+        cand(18.5, lk.EVAL_RX.search(f), lambda m: self._eval(m, r))
         cand(19, _OPINION.search(f), lambda m: self._opinion(f, r))
+        ev = lk.event_mention(f)
+        if ev:                                        # It's Christmas soon.
+            cand(20, re.search(str(ev["words"]), f, re.I), lambda m, ev=ev: self._event_talk(ev, r, ctx))
         for _start, _order, fn in sorted(cands, key=lambda c: (c[0], c[1])):
             kind = fn()
             if kind:
@@ -1701,7 +2200,7 @@ class LocalLLM:
         r.add(F(tpl, x=x, w=when), "react", 92, "echo")
         return "echo"
 
-    def _past(self, m: "re.Match[str]", r: _Reply, ctx: Dict[str, Any]) -> str:
+    def _past(self, m: "re.Match[str]", r: _Reply, ctx: Dict[str, Any], text: str = "") -> str:
         verb, obj = m.group(1).lower(), m.group(2).strip()
         dq = _DAY_QUALITY.match(obj) if verb == "had" else None
         if dq:
@@ -1713,12 +2212,49 @@ class LocalLLM:
             return "echo"
         if _PAST_SKIP.match(obj):
             return ""
-        kind = lt.PAST_KIND.get(verb, ("", "activity"))[1]
-        pool = lt.PAST_REACT.get(kind) or lt.PAST_REACT["activity"]
-        pair = self.rng.choice(pool)
         x = _clip(obj)
+        if verb == "had" and _HAD_EVENT.match(obj):          # I had a meeting / a test
+            r.add(F(_TPL["Oh, you had {x}! How did it go?"], x=x), "react", 92, "echo")
+            self._set_q(S["how_go"][0], S["how_go"][0], S["how_go"][1])
+            return "echo"
+        # あとに続く「It was boring.」のような言葉(楽しかった? とは聞かない)
+        ev = lk.EVAL_RX.search(text[m.end():]) if text else None
+        pol, epair = lk.ADJ.get(ev.group(1).lower(), (0, ("", ""))) if ev else (0, ("", ""))
+        if verb == "had" and not _FOODISH.search(obj) and not lk.lookup("food", obj):
+            if re.search(r"\b(?:good|great|nice|wonderful|fun|lovely|amazing|fantastic) time\b", obj, re.I):
+                r.add(S["good_time"], "react", 92, "echo")
+                return "echo"
+            bad = re.search(r"\b(?:accident|trouble|problems?|bad|terrible|hard|tough|rough|fight|argument)\b", obj, re.I)
+            r.add(F(_TPL["Oh no, you had {x}?" if bad else "Oh, you had {x}!"], x=x), "react", 92, "gentle" if bad else "echo")
+            q = lt.FOLLOW["loss"][0] if bad else S["how_go"]
+            if bad:
+                r.gentle = True
+            elif epair[0]:
+                r.add(epair, "react", 86, "eval")
+                return "echo"
+            self._set_q(q[0], q[0], q[1])
+            r.add(q, "q", 72, "q")
+            return "echo"
+        if verb in ("cooked", "made") and re.match(r"(?:breakfast|lunch|dinner|a meal|meals|food|something)\b", obj, re.I):
+            r.add(F(lt.PAST_REACT["food"][1], v=verb, o=x), "react", 92, "echo")   # 作ってあげた: 何を作ったか聞く
+            q = S["what_make"]
+            self._set_q(q[0], q[0], q[1])
+            r.add(q, "q", 72, "q")
+            return "echo"
+        kind = lt.PAST_KIND.get(verb, ("", "activity"))[1]
+        if verb == "made" and not _FOODISH.search(obj) and not lk.lookup("food", obj):
+            kind = "activity"                                 # I made a video.(食べ物でないものを作った: Yum と言わない)
+        pool = lt.PAST_REACT.get(kind) or lt.PAST_REACT["activity"]
+        if pol < 0:                                           # つまらなかった: 「Nice, …」とは言わない
+            pool = [p for p in pool if p[0].startswith("Oh,")] or pool
+        pair = self.rng.choice(pool)
         r.add(F(pair, v=verb, o=x), "react", 92, "echo")
-        follows = [f for f in lt.FOLLOW.get(kind, []) if f[0] != self.last_q[0]]
+        if epair[0]:
+            r.add(epair, "react", 86, "eval")
+        follows = [f for f in lt.FOLLOW.get(kind, []) if f[0] != self.last_q[0] and not self._similar_asked(f[0])]
+        if epair[0]:
+            follows = [f for f in follows if not re.match(r"(?:how was it|was it |how did it go|would you recommend)",
+                                                          f[0], re.I)]
         if follows:
             f = self.rng.choice(follows)
             self._set_q(f[0], f[0], f[1])
@@ -1735,6 +2271,8 @@ class LocalLLM:
         r.add(F(lt.PLAN_REACT, m=modal, x=x), "react", 92, "echo")
         if any(w in low for w in lt.LUCK_WORDS):
             r.add(lt.PLAN_LUCK, "react", 80)
+        elif re.match(r"(?:live|move|study|work|stay|settle) (?:abroad|overseas|in |to |near )", low):
+            r.add(S["big_dream"] if re.search(r"want|hope|like|dream", key) else S["big_change"], "react", 80)
         elif any(w in low for w in lt.TRIP_WORDS) or low.startswith(("go to", "visit")):
             r.add(lt.PLAN_TRIP if "want" not in key and "hope" not in key and "like" not in key else S["where_go"]
                   if low.strip() in ("travel", "go abroad", "go somewhere") else lt.PLAN_TRIP, "react", 80)
@@ -1750,12 +2288,44 @@ class LocalLLM:
             r.add(lt.PLAN_EXCITED, "react", 80)
         return "echo"
 
+    def _soon(self, m: "re.Match[str]", r: _Reply) -> str:
+        """近い予定の進行形(I'm moving next month.)。「right now? Nice!」と言わず、予定として受ける。"""
+        verb = m.group(1).lower()
+        if verb in _NOT_ING and verb != "going":
+            return ""
+        x = _clip(m.string[m.start(1):m.end()], 10)
+        low = x.lower()
+        r.add(F(_TPL["Oh, you're {x}?"], x=x), "react", 92, "echo")
+        if any(w in low for w in lt.LUCK_WORDS) or verb in ("working", "studying"):
+            r.add(lt.PLAN_LUCK, "react", 80)
+        elif verb == "moving":
+            r.add(S["big_change"], "react", 80)
+        elif any(w in low for w in lt.TRIP_WORDS) or verb in ("flying", "traveling", "travelling"):
+            r.add(lt.PLAN_TRIP, "react", 80)
+        elif any(w in low for w in lt.FUN_WORDS):
+            r.add(lt.PLAN_FUN, "react", 80)
+        else:
+            r.add(lt.PLAN_EXCITED, "react", 80)
+        return "echo"
+
     def _now(self, m: "re.Match[str]", r: _Reply) -> str:
         verb = m.group(1).lower()
         if verb in _NOT_ING or verb.endswith("thing"):
             return ""
         x = _clip((m.group(1) + m.group(2)).strip())
+        rest = (m.group(2) or "").strip()
+        hit = lk.lookup_any(rest) if rest else None
+        if verb in _LONG_ING:                                 # 続けていること: どう? と聞く
+            r.add(F(_TPL["Oh, you're {x}!"], x=x), "react", 90, "echo")
+            if hit:
+                r.add((hit[1][2], hit[1][3]), "react", 82, "know")
+            q = S["how_like"] if verb == "reading" else S["how_going"]
+            self._set_q(q[0], q[0], q[1])
+            r.add(q, "q", 74, "q")
+            return "echo"
         r.add(F(lt.NOW_DOING, x=x), "react", 90, "echo")
+        if hit:
+            r.add((hit[1][2], hit[1][3]), "react", 82, "know")
         return "echo"
 
     def _like(self, m: "re.Match[str]", r: _Reply, ctx: Dict[str, Any]) -> str:
@@ -1781,10 +2351,17 @@ class LocalLLM:
 
     def _fav(self, m: "re.Match[str]", text: str, r: _Reply) -> str:
         val = _clip(m.group(2))
-        r.add(F(lt.FAVORITE_REACT, x=val[:1].upper() + val[1:]), "react", 92, "echo")
+        shown = val[:1].upper() + val[1:]
+        r.add(F(lt.FAVORITE_REACT, x=shown), "react", 92, "echo")
         if not re.search(r"\bbecause\b", text, re.I):
-            self._set_q(lt.FAVORITE_WHY[0], lt.FAVORITE_WHY[0], lt.FAVORITE_WHY[1])
-            r.add(lt.FAVORITE_WHY, "q", 72, "q")
+            # 人(歌手・俳優・選手…)なら「どんなところが好き?」(it と言わない)
+            if re.search(r"\b(?:singer|band|artist|actor|actress|athlete|player|youtuber|character|author|writer|idol|"
+                         r"group|comedian|rapper|musician|person|team|anime character)\b", m.group(1), re.I):
+                q = F(_TPL["What do you like about {x}?"], x=shown)
+            else:
+                q = lt.FAVORITE_WHY
+            self._set_q(q[0], q[0], q[1])
+            r.add(q, "q", 72, "q")
         return "echo"
 
     def _can(self, m: "re.Match[str]", r: _Reply) -> str:
@@ -1798,10 +2375,74 @@ class LocalLLM:
 
     def _job(self, m: "re.Match[str]", r: _Reply) -> str:
         job = (m.group(1) or m.group(2) or "").strip().lower()
-        if job == "student":
+        if job == "student" or job.endswith(" student"):
             r.add(lt.STUDENT_REACT, "react", 90, "echo")
+            return "echo"
+        jj = lk.lookup_ja(job) or lj.word_ja(job)
+        r.add((f"Oh, you're {_a(job)}!", _ja_tidy(f"へえ、{jj} なんだね!")), "react", 90, "echo")
+        k = lk.lookup_any(job)
+        if k:
+            r.add((k[1][2], k[1][3]), "react", 84, "know")
+        q = S["job_like_q"]
+        self._set_q(q[0], q[0], q[1])
+        r.add(q, "q", 74, "q")
+        return "echo"
+
+    def _habit(self, m: "re.Match[str]", text: str, r: _Reply) -> str:
+        """「I sometimes go jogging.」: いつもすること。"""
+        x = m.group(1).lower()
+        xj = lk.lookup_ja(x) or lj.word_ja(x)
+        fit = x in ("jogging", "running", "swimming", "hiking", "walking", "cycling", "climbing", "skiing", "snowboarding",
+                    "surfing", "skating", "dancing")
+        if fit:
+            r.add((f"Oh, you go {x}! That's a great habit.", f"{xj}に行くんだね! いい習慣だね。"), "react", 92, "echo")
         else:
-            r.add(F(lt.JOB_REACT, x=job), "react", 90, "echo")
+            r.add((f"Oh, you go {x}! That sounds fun.", f"{xj}に行くんだね! 楽しそう。"), "react", 92, "echo")
+        k = lk.lookup_any(x)
+        if k:
+            r.add((k[1][2], k[1][3]), "react", 84, "know")
+        place = re.match(r"\s+(?:in|at|to|near|around|along|by) (?!(?:the )?(?:morning|afternoon|evening|night|"
+                         r"weekends?|weekdays?|summer|winter|spring|fall|autumn)\b)", text[m.end():], re.I)
+        if not place:
+            q = (f"Where do you usually go {x}?", f"いつもどこで{xj}するの?")
+            self._set_q(q[0], q[0], q[1])
+            r.add(q, "q", 74, "q")
+        return "echo"
+
+    def _routine_time(self, m: "re.Match[str]", text: str, r: _Reply) -> str:
+        """「I usually get up at 6.」: 起きる・寝る時間(質問への答えと同じ反応)。"""
+        q = "What time do you go to bed?" if re.search(r"\b(?:bed|sleep)\b", m.group(0), re.I) else "What time do you get up?"
+        try:
+            got = lans.react(q, m.group(0), None, random.Random(_hash(text) + self.turn))
+        except Exception:  # noqa: BLE001 - 読めなくても話は続ける
+            got = None
+        if not got or not got.get("react"):
+            return ""
+        return self._use_answer(got, r)  # type: ignore[arg-type]
+
+    def _stay_home(self, text: str, r: _Reply) -> str:
+        """「I stayed home.」(病気で、のようなときは、そちらに反応する)。"""
+        if re.search(r"\b(?:sick|ill|cold|fever|flu|headache|hurt|injured)\b", text, re.I):
+            return ""
+        r.add(S["stay_home"], "react", 92, "echo")
+        q = S["home_do_q"]
+        self._set_q(q[0], q[0], q[1])
+        r.add(q, "q", 74, "q")
+        return "echo"
+
+    def _wfh(self, r: _Reply) -> str:
+        r.add(S["wfh"], "react", 92, "echo")
+        q = S["wfh_q"]
+        self._set_q(q[0], q[0], q[1])
+        r.add(q, "q", 74, "q")
+        return "echo"
+
+    def _eng_bad(self, r: _Reply) -> str:
+        """「My English is bad.」: はげます。"""
+        r.add(S["english_ok"], "react", 94, "echo")
+        q = S["english_q"]
+        self._set_q(q[0], q[0], q[1])
+        r.add(q, "q", 74, "q")
         return "echo"
 
     def _opinion(self, text: str, r: _Reply) -> str:
@@ -1811,7 +2452,732 @@ class LocalLLM:
             r.add(lt.WHY_THINK, "q", 72, "q")
         return "small"
 
+    def _trouble(self, m: "re.Match[str]", pair: Pair, how: str, r: _Reply) -> str:
+        """困ったこと(けんか・なくし物・寝られない…)。つらいことには、そっと。"""
+        x = (m.group(1) if m.groups() and m.group(1) else "").lower()
+        en, ja = pair
+        if "{x}" in en:
+            en, ja = en.replace("{x}", x), ja.replace("{x}", lk.lookup_ja(x) or lj.word_ja(x))
+        r.add((en, _ja_tidy(ja)), "react", 96, "gentle" if how else "echo")
+        if how:
+            r.gentle = True
+        if how == "loss":
+            r.no_question = True
+            return "loss"
+        if how == "gentle":
+            q = S["what_happened"]
+            self._set_q(q[0], q[0], q[1])
+            r.add(q, "q", 76, "q")
+        return "echo"
+
+    def _good(self, m: "re.Match[str]", pair: Pair, r: _Reply) -> str:
+        """よい知らせ(昇進・合格・新しい家族…)。"""
+        x = (m.group(1) if m.groups() and m.group(1) else "").lower()
+        en, ja = pair
+        if "{x}" in en:
+            en, ja = en.replace("{x}", x), ja.replace("{x}", lk.lookup_ja(x) or lj.word_ja(x))
+        r.add((en, _ja_tidy(ja)), "react", 96, "echo")
+        q: Optional[Pair] = None
+        if x in ("dog", "cat", "puppy", "kitten", "rabbit", "hamster"):
+            q = lans.FOLLOW["pet_name"]
+        elif x not in ("house", "car", "home", "apartment"):
+            q = S["celebrate_q"]
+        if q:
+            self._set_q(q[0], q[0], q[1])
+            r.add(q, "q", 76, "q")
+        return "echo"
+
+    def _bday(self, today: bool, r: _Reply) -> str:
+        """「Today is my birthday!」(ナビがもうお祝いを言っていれば、くり返さない)。"""
+        if today:
+            if not any(u["tag"] == "special" and "birthday" in u["en"].lower() for u in r.units):
+                r.add(S["bday_today"], "react", 97, "echo")
+            q = S["celebrate_q"]
+            self._set_q(q[0], q[0], q[1])
+            r.add(q, "q", 78, "q")
+        else:
+            r.add(S["bday_past"], "react", 97, "echo")
+            q = S["anything_special"]
+            self._set_q(q[0], q[0], q[1])
+        return "echo"
+
+    def _symptom(self, text: str, r: _Reply) -> str:
+        """体調(風邪・頭痛・花粉症…)。質問はしない。"""
+        pair = lk.symptom(text)
+        if not pair:
+            return ""
+        r.add(pair, "react", 96, "gentle")
+        r.gentle = r.no_question = True
+        return "echo"
+
+    def _hurt(self, m: "re.Match[str]", r: _Reply) -> str:
+        part = (m.group(1) or m.group(2) or "").lower()
+        en, ja = lk.HURT_REACT
+        r.add((en.replace("{x}", part), _ja_tidy(ja.replace("{x}", lk.lookup_ja(part) or part))), "react", 96, "gentle")
+        r.gentle = r.no_question = True
+        return "echo"
+
+    def _tired_of(self, m: "re.Match[str]", r: _Reply) -> str:
+        """「I'm tired of work.」(うんざり。疲れた、とはちがう)。"""
+        r.add(F(_TPL["Oh, you're tired of {x}? That sounds hard."], x=_clip(m.group(1), 5)), "react", 94, "gentle")
+        q = S["hardest"]
+        self._set_q(q[0], q[0], q[1])
+        r.add(q, "q", 76, "q")
+        r.gentle = True
+        return "echo"
+
+    def _quit(self, m: "re.Match[str]", r: _Reply) -> str:
+        """「I want to quit my job.」"""
+        r.add(S["quit"], "react", 94, "gentle")
+        q = S["everything_ok"]
+        self._set_q(q[0], q[0], q[1])
+        r.gentle = True
+        return "echo"
+
+    def _thinking(self, m: "re.Match[str]", r: _Reply) -> str:
+        """「I'm thinking about moving to Tokyo.」"""
+        x = m.group(1).strip()
+        mv = re.match(r"mov(?:e|ing)(?: to (.+))?$", x, re.I)
+        if mv and mv.group(1):
+            r.add(F(_TPL["Oh, you're thinking about moving to {x}? That's exciting!"], x=_clip(mv.group(1), 4)),
+                  "react", 92, "echo")
+            q = S["move_why"]
+            self._set_q(q[0], q[0], q[1])
+            r.add(q, "q", 74, "q")
+            return "echo"
+        if mv:
+            r.add(S["moving"], "react", 92, "echo")
+            self._set_q("Where are you thinking of moving to?", "", "どこに引っ越そうと思ってるの?")
+            return "echo"
+        r.add(F(_TPL["Oh, you're thinking about {x}? Tell me more!"], x=_clip(x)), "react", 90, "echo")
+        return "echo"
+
+    def _relation(self, m: "re.Match[str]", r: _Reply) -> str:
+        """家族・友だち・ペットのこと(My son likes soccer. / My boss is so strict. / My cat is so cute.)。"""
+        rel, verb, rest = m.group(1).lower(), m.group(2).lower(), (m.group(3) or "").strip()
+        if not rest:
+            return ""
+        pron, rel_ja = lk.RELATION.get(rel, ("they", rel))
+        if verb in ("likes", "loves", "enjoys"):
+            x = _clip(rest, 5)
+            if x.lower() in ("it", "that", "this", "me", "you", "him", "her", "them", "us"):
+                return ""
+            xj = lj.word_ja(x)
+            r.add((f"Oh, your {rel} {verb} {x}!", _ja_tidy(f"{rel_ja}は {xj} が好きなんだね!")), "react", 92, "echo")
+            q = F(_TPL["Do you like {x}, too?"], x=x)
+            self._set_q(q[0], q[0], q[1])
+            r.add(q, "q", 76, "q")
+            return "echo"
+        if verb == "plays":
+            x = _clip(rest, 5)
+            r.add((f"Oh, your {rel} plays {x}! That's cool.", _ja_tidy(f"{rel_ja}は {lj.word_ja(x)} をするんだね! かっこいいね。")),
+                  "react", 92, "echo")
+            return "echo"
+        am = re.search(r"\b(" + lk.ADJ_RX + r")\b", rest, re.I)
+        if am:
+            adj = am.group(1).lower()
+            pol = lk.ADJ[adj][0]
+            if adj == "cute":
+                r.add(S["sounds_cute"], "react", 92, "echo")
+                if rel in ("dog", "cat"):
+                    q = lans.FOLLOW["pet_name"]
+                    self._set_q(q[0], q[0], q[1])
+                    r.add(q, "q", 76, "q")
+                return "echo"
+            if pol > 0:
+                r.add(S["sounds_nice"], "react", 92, "echo")
+                return "echo"
+            if pol < 0 and adj != "busy":
+                r.add(S["hope_better"], "react", 92, "gentle")
+                r.gentle = True
+                q = S["talk_q"]
+                self._set_q(q[0], q[0], q[1])
+                r.add(q, "q", 76, "q")
+                return "echo"
+        x = _clip(f"{verb} {rest}", 7)
+        obj = {"he": "him", "she": "her", "it": "it"}.get(pron, "them")
+        r.add((f"Oh, your {rel} {x}! Tell me more about {obj}.", f"{rel_ja}のこと、もっと聞かせて!"), "react", 88, "echo")
+        return "echo"
+
+    def _prefer(self, m: "re.Match[str]", r: _Reply) -> str:
+        """「I prefer cats to dogs.」"""
+        a = (m.group(1) or m.group(3) or "").strip()
+        b = (m.group(2) or m.group(4) or "").strip()
+        if not a or not b:
+            return ""
+        x, o = _clip(a, 4), _clip(b, 4)
+        r.add(F(_TPL["Oh, you prefer {x} to {o}!"], x=x, o=o), "react", 92, "echo")
+        hit = lk.lookup_any(a)
+        if hit:
+            r.add((hit[1][2], hit[1][3]), "react", 82, "know")
+        q = F(_TPL["What do you like about {x}?"], x=x)
+        self._set_q(q[0], q[0], q[1])
+        r.add(q, "q", 74, "q")
+        return "echo"
+
+    def _play(self, m: "re.Match[str]", r: _Reply) -> str:
+        """「I play the guitar.」「I play soccer.」(知っている楽器・スポーツ・ゲームだけ)。"""
+        thing = m.group(1).strip()
+        kind, it = "", None
+        for kind in ("instrument", "sport", "game"):
+            it = lk.lookup(kind, thing)
+            if it:
+                break
+        if not it:
+            return ""
+        name = lk.found_name(kind, thing) or it[0].split("|")[0]
+        if kind == "instrument":
+            verb = ("をたたく" if re.search(r"drum|taiko", name) else
+                    "をふく" if re.search(r"flute|trumpet|sax|harmonica|recorder|clarinet|horn", name) else "をひく")
+            pair = (f"Oh, you play the {name}!", f"{it[1]}{verb}んだね!")
+        elif kind == "game" and "game" not in name:
+            pair = (f"Oh, you play {_title(name)}!", f"{it[1]}をするんだね!")
+        else:
+            pair = (f"Oh, you play {name}!", f"{it[1]}をするんだね!")
+        r.add(pair, "react", 92, "echo")
+        r.add((it[2], it[3]), "react", 84, "know")
+        q = S["how_long_play"]
+        self._set_q(q[0], q[0], q[1])
+        r.add(q, "q", 74, "q")
+        return "echo"
+
+    def _live(self, m: "re.Match[str]", r: _Reply) -> str:
+        """「I live in Yokohama.」(知っている場所なら、ひとこと)。"""
+        place = m.group(1).strip()
+        it = lk.lookup("place", place)
+        if it:
+            name = lk.found_name("place", place) or it[0].split("|")[0]
+            disp = place if place[:1].isupper() else _title(name)
+            r.add((f"Oh, you live in {disp}!", f"{it[1]}に住んでるんだね!"), "react", 92, "echo")
+            r.add((it[2], it[3]), "react", 84, "know")
+        elif place[:1].isupper() or re.match(r"(?:a|an|the)\b", place, re.I):
+            r.add(F(_TPL["Oh, you live in {x}!"], x=_clip(place)), "react", 92, "echo")
+        else:
+            return ""
+        q = S["like_there"]
+        self._set_q(q[0], q[0], q[1])
+        r.add(q, "q", 74, "q")
+        return "echo"
+
+    def _from(self, m: "re.Match[str]", r: _Reply) -> str:
+        """「I'm from Osaka.」"""
+        place = m.group(1).strip()
+        it = lk.lookup("place", place)
+        if it:
+            name = lk.found_name("place", place) or it[0].split("|")[0]
+            disp = place if place[:1].isupper() else _title(name)
+            r.add((f"Oh, you're from {disp}!", _ja_tidy(f"{it[1]} 出身なんだね!")), "react", 92, "echo")
+            r.add((it[2], it[3]), "react", 84, "know")
+            return "echo"
+        if place[:1].isupper():
+            r.add(F(TEMPLATES[1], x=place), "react", 92, "echo")
+            self._set_q("What's it like there?", "", "どんな所?")
+            return "echo"
+        return ""
+
+    def _eval(self, m: "re.Match[str]", r: _Reply) -> str:
+        """「It was delicious.」「It was expensive.」"""
+        got = lk.ADJ.get(m.group(1).lower())
+        if not got:
+            return ""
+        r.add(got[1], "react", 88, "echo")
+        return "echo"
+
+    def _event_talk(self, ev: Dict[str, Any], r: _Reply, ctx: Dict[str, Any]) -> str:
+        """行事の話(It's Christmas soon.)。近いなら予定を聞き、遠いならナビのこと。"""
+        month, day = self._md(ctx)
+        key = f"{str(ctx.get('date') or '')[:4]}:{ev['id']}"
+        if month and lk.phase(ev, month, day) in ("during", "soon") and key not in self.events_asked:
+            self.events_asked = (self.events_asked + [key])[-20:]
+            q = ev["q"]
+            r.add(q, "react", 90, "echo")
+            en = q[0].split("! ")[-1]
+            self._set_q(en, en, q[1])
+        else:
+            r.add(ev["me"], "react", 88, "echo")
+        return "echo"
+
+    # --- 覚えていること・話してくれたこと ----------------------------------------
+    def _note(self, fixed: str, ctx: Dict[str, Any]) -> None:
+        """発言から、話してくれたことの印(同じことを聞かない)と、覚えておくこと(「覚えてる?」に答える)を拾う。"""
+        if not fixed or lj.has_japanese(fixed):
+            return
+        day = ctx.get("date") or "?"
+        for key, daily in lans.covered_keys(fixed):
+            self.covered.pop(key, None)
+            self.covered[key] = day if daily else ""
+        while len(self.covered) > 80:
+            self.covered.pop(next(iter(self.covered)))
+        facts = [f for f in self._facts(fixed) if f.subject == "user" and not f.sensitive]
+        keys = {f.key for f in facts}
+        for rx, key in ((_LIVE, "lives_in"), (_FROM, "hometown")):     # 小文字の地名(i live in tokyo)も
+            m = rx.search(fixed)
+            hit = lk.lookup("place", m.group(1)) if m and key not in keys else None
+            if m and hit:
+                name = lk.found_name("place", m.group(1)) or hit[0].split("|")[0]
+                facts.append(FactItem(subject="user", key=key, value=_title(name), single_valued=True, sensitive=False))
+        for f in facts:
+            old = [] if f.single_valued else [v for v in self.notes.get(f.key, []) if v.lower() != f.value.lower()]
+            self.notes[f.key] = (old + [f.value])[-5:]
+
+    def _covered(self, key: str, ctx: Dict[str, Any]) -> bool:
+        """もう話してくれたこと(その日だけの印は、同じ日だけ)。"""
+        v = self.covered.get(key)
+        return v is not None and (v == "" or v == (ctx.get("date") or "?"))
+
+    def _known_facts(self, ctx: Dict[str, Any]) -> Dict[str, List[str]]:
+        """知っていること(会話で聞いた新しいものが先。そのあとに覚えていること)。"""
+        out: Dict[str, List[str]] = {k: list(reversed(v)) for k, v in self.notes.items() if v}
+        for k, vals in (ctx.get("facts") or {}).items():
+            have = out.setdefault(k, [])
+            for v in vals:
+                if v.lower() not in [x.lower() for x in have]:
+                    have.append(v)
+        return out
+
+    def _job_pair(self, facts: Dict[str, List[str]]) -> Optional[Pair]:
+        job = (facts.get("job") or [""])[0]
+        if job.lower() == "student":
+            return ("You're a student.", "学生だよね。")
+        if job:
+            return F(_TPL["You work as {x}."], x=_a(job))
+        place = (facts.get("workplace") or [""])[0]
+        return F(_TPL["You work at {x}."], x=place) if place else None
+
+    def _about_you(self, facts: Dict[str, List[str]], name: str) -> List[Pair]:
+        """知っていることを短く(「What do you know about me?」)。"""
+        out: List[Pair] = []
+        if name:
+            out.append(F(_TPL["Your name is {n}."], n=name))
+        if facts.get("lives_in"):
+            out.append(F(_TPL["You live in {x}."], x=facts["lives_in"][0]))
+        elif facts.get("hometown"):
+            out.append(F(_TPL["You're from {x}."], x=facts["hometown"][0]))
+        jp = self._job_pair(facts)
+        if jp:
+            out.append(jp)
+        if facts.get("likes"):
+            out.append(F(_TPL["You like {x}."], x=_and(facts["likes"][:2])))
+        fam = (facts.get("family_or_pets") or facts.get("pets") or [""])[0]
+        if fam:
+            out.append(F(_TPL["You have {x}."], x=_a(fam)))
+        return out
+
+    def _memory(self, q: str, r: _Reply, ctx: Dict[str, Any]) -> bool:
+        """「Do you remember my name?」「Where do I live?」に、話してくれたこと・覚えていることで答える。"""
+        if not re.search(r"\b(?:my|me|i|am)\b", q):
+            return False
+        facts = self._known_facts(ctx)
+        name = ctx["user"] or self.heard_name or (facts.get("name") or [""])[0]
+
+        def first(*keys: str) -> str:
+            return next((facts[k][0] for k in keys if facts.get(k)), "")
+
+        def unknown(ask: Pair) -> bool:
+            r.add(S["not_told"], "react", 95, "mem")
+            self._set_q(ask[0], ask[0], ask[1])
+            r.add(ask, "q", 80, "q")
+            return True
+
+        if _MEM_NAME.search(q):
+            if name:
+                r.add(F(_TPL["Of course! You're {n}."], n=name), "react", 96, "mem")
+            else:
+                self._set_q(S["name_q"][0], S["name_q_easy"][0], S["name_q"][1])
+                r.add(S["name_unknown"], "react", 96, "mem")
+            return True
+        if _MEM_ALL.search(q):
+            parts = self._about_you(facts, name)
+            if parts:
+                en, ja = parts[0]
+                r.add(("Of course! " + en, "もちろん! " + ja), "react", 97, "mem")
+                for i, p in enumerate(parts[1:3]):
+                    r.add(p, "react", 96 - i, "mem")
+            else:
+                r.add(S["know_little"], "react", 96, "mem")
+            r.no_question = True
+            return True
+        for rx, key, tpl, ask in ((_MEM_LIVE, "lives_in", "You live in {x}.", S["where_live_q"]),
+                                  (_MEM_FROM, "hometown", "You're from {x}.", S["from_q"]),
+                                  (_MEM_AGE, "age", "You're {x} years old.", S["age_q"]),
+                                  (_MEM_BDAY, "birthday", "Your birthday is {x}.", S["bday_q"])):
+            if rx.search(q):
+                v = first(key)
+                if not v:
+                    return unknown(ask)
+                r.add(F(_TPL[tpl], x=v), "react", 96, "mem")
+                return True
+        if _MEM_JOB.search(q):
+            jp = self._job_pair(facts)
+            if not jp:
+                return unknown(S["job_q"])
+            r.add(jp, "react", 96, "mem")
+            return True
+        m = _MEM_LIKE.search(q)
+        if m:
+            what = (m.group(1) or "").lower()
+            if what:
+                v = first("favorite_" + what)
+                if not v:
+                    return unknown((f"What's your favorite {what}?", f"好きな{lj.word_ja(what)}は何?"))
+                r.add((f"Your favorite {what} is {v}.", _ja_tidy(f"好きな{lj.word_ja(what)}は {lj.word_ja(v)} だよね。")),
+                      "react", 96, "mem")
+                return True
+            likes = facts.get("likes") or []
+            if not likes:
+                return unknown(S["like_q"])
+            r.add(F(_TPL["You like {x}."], x=_and(likes[:3])), "react", 96, "mem")
+            return True
+        return False
+
+    # --- 季節の行事 -----------------------------------------------------------
+    @staticmethod
+    def _md(ctx: Dict[str, Any]) -> Tuple[int, int]:
+        """指示文の日付の (月, 日)。わからなければ (0, 0)。"""
+        m = re.match(r"\d{4}-(\d{2})-(\d{2})", str(ctx.get("date") or ""))
+        return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+    def _event_greet(self, raw: str, low: str, r: _Reply, ctx: Dict[str, Any]) -> bool:
+        """「Merry Christmas!」のような行事のあいさつに答える。あいさつだけなら True(ほかに反応しない)。"""
+        ev = lk.event_greeting(raw)
+        if not ev:
+            return False
+        month, day = self._md(ctx)
+        name = ev["name"]
+        if month and lk.phase(ev, month, day) == "far":              # まだ先(12 月の Happy New Year!)
+            r.add((lk.EVENT_FAR[0].replace("{x}", name[0]), _ja_tidy(lk.EVENT_FAR[1].replace("{x}", name[1]))),  # type: ignore[index]
+                  "react", 96, "event")
+        else:
+            r.add(ev["reply"], "react", 96, "event")  # type: ignore[arg-type]
+        rest = re.sub(str(ev["greet"]), " ", raw, flags=re.I)
+        return len(re.findall(r"[A-Za-z]{2,}", rest)) < 3
+
+    def _event_question(self, ctx: Dict[str, Any], r: Optional[_Reply] = None) -> Optional[Pair]:
+        """季節の行事の質問(その年に 1 回だけ。話題の設定・避けたい話題を守る)。"""
+        month, day = self._md(ctx)
+        if not month or not ctx.get("topics_ok", True) or (self.turn < 2 and not (r and r.has("event"))):
+            return None
+        year = str(ctx.get("date") or "")[:4]
+        avoid = self._avoid_words(ctx)
+        for ev in lk.EVENTS:
+            if lk.phase(ev, month, day) not in ("during", "soon"):
+                continue
+            key = f"{year}:{ev['id']}"
+            name = ev["name"]
+            if key in self.events_asked or any(a in name[0].lower() or a in name[1] for a in avoid):  # type: ignore[index]
+                continue
+            self.events_asked = (self.events_asked + [key])[-20:]
+            q = ev["q"]
+            if lk.last_day(ev, month, day) and "coming" in q[0].lower():  # type: ignore[index]
+                q = lk.EVENT_TODAY                                       # 当日は「今日は何か特別なことをする?」
+            en = q[0].split("! ")[-1]  # type: ignore[index]
+            self._set_q(en, en, q[1])  # type: ignore[index]
+            return q  # type: ignore[return-value]
+        return None
+
+    # --- ナビの質問への答え・言葉の質問・おすすめ ----------------------------------
+    def _answer(self, prev_q: str, raw: str, ctx: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """直前の質問への答えなら、答えへの反応(local_answer.react)。"""
+        if not prev_q or not raw or lj.has_japanese(raw):
+            return None
+        a = re.sub(r"[\s,.!]*(?:and you|what about you|how about you)\s*\?*[.!]*$", "", raw, flags=re.I).strip()
+        if not a:
+            return None
+        try:
+            got = lans.react(prev_q, a, self._md(ctx)[0] or None, random.Random(_hash(a) + self.turn))
+        except Exception:  # noqa: BLE001 - 答えを読めなくても話は続ける
+            return None
+        return got if got and got.get("react") else None  # type: ignore[return-value]
+
+    def _use_answer(self, ans: Dict[str, Any], r: _Reply) -> str:
+        """答えへの反応を足す。深掘りの質問は 2 回まで(そのあとは次の話題へ)。"""
+        reacts = list(ans.get("react") or [])[:2]
+        if not reacts:
+            return ""
+        for i, p in enumerate(reacts):
+            r.add(tuple(p), "react", 92 - 6 * i, "echo" if i == 0 else "know")  # type: ignore[arg-type]
+        q = ans.get("q")
+        if q and self.depth < 2 and q[0] not in self.asked[-12:] and q[0] != self.last_q[0] \
+                and not self._similar_asked(q[0]):
+            self.asked = (self.asked + [q[0]])[-80:]
+            self._set_q(q[0], q[0], q[1])
+            self.depth += 1
+            r.add(tuple(q), "q", 74, "q")  # type: ignore[arg-type]
+        return "echo"
+
+    def _word_question(self, raw: str, r: _Reply) -> bool:
+        """言葉の質問(過去形・複数形・反対の言葉・言いかえ・発音・例文・違い・勉強のしかた)に答える。"""
+        try:
+            got = lw.answer(raw, self.turn)
+        except Exception:  # noqa: BLE001
+            return False
+        if not got:
+            return False
+        (en, ja), examples = got
+        r.quiet = r.no_question = True
+        r.add((en, ja), "react", 96, "word")
+        tips = lw.STUDY_TIPS + lw.VOCAB_TIPS + lw.EXAM_TIPS
+        more = [e for e in examples if tuple(e) != (en, ja) and e[0] not in en][:1]
+        for e in more:
+            if tuple(e) in tips:
+                r.add(("Another tip: " + e[0], "もう 1 つ: " + e[1]), "extra", 70, "word")
+            else:
+                r.add((f"Example: \"{e[0]}\"", f"例文:「{e[0]}」({e[1]})"), "extra", 70, "word")
+        return True
+
+    def _suggest(self, raw: str, r: _Reply, ctx: Dict[str, Any]) -> bool:
+        """おすすめを 1 つ(季節に合わせて。同じものを続けない)。"""
+        low = _low(raw)
+        kind = next((k for rx, k in _SUGGEST if rx.search(low)), "")
+        if not kind and _SUGGEST_ANY.match(low.strip()):
+            q = S["sug_what"]                      # 何のおすすめか: 聞く
+            self._set_q(q[0], q[0], q[1])
+            r.quiet = True
+            r.add(q, "q", 90, "q")
+            return True
+        if not kind and _SUGGEST_MORE.match(low.strip()):
+            if self.sug_kind:
+                kind = self.sug_kind
+            elif re.search(r"recommend|suggest|ideas", low):   # 何のおすすめか、まだわからない: 聞く
+                q = S["sug_what"]
+                self._set_q(q[0], q[0], q[1])
+                r.quiet = True
+                r.add(q, "q", 90, "q")
+                return True
+        if not kind and self.last_q[0] == S["sug_what"][0] and self.q_turn >= self.turn - 1 and len(low.split()) <= 6:
+            kind = next((k for rx, k in _SUG_KIND if rx.search(low)), "")
+        if not kind:
+            return False
+        season = lk.season_of(self._md(ctx)[0] or None)
+        pool = {"food": lk.SUGGEST_FOOD[season], "place": lk.SUGGEST_PLACE[season], "do": lk.SUGGEST_DO,
+                "watch": lk.SUGGEST_WATCH, "read": lk.SUGGEST_READ, "listen": lk.SUGGEST_LISTEN}[kind]
+        fresh = [x for x in pool if x[0] not in self.recent] or pool
+        pick = self.rng.choice(fresh)
+        self.recent = (self.recent + [pick[0]])[-12:]
+        self.sug_kind = kind
+        r.quiet = r.no_question = True
+        r.add(pick, "react", 95, "suggest")
+        return True
+
+    def _change_topic(self, r: _Reply, ctx: Dict[str, Any]) -> None:
+        if self.topic:
+            self.topics_done = (self.topics_done + [self.topic])[-30:]
+        self.topic = ""
+        q = self._next_question(ctx)
+        r.add(S["change_topic"], "react", 95)
+        r.add(self._q_pair(q, ctx), "q", 80, "q")
+
+    def _joke(self, r: _Reply, ctx: Dict[str, Any]) -> None:
+        """ジョーク(決まった順。全部言ったら「最初から聞く?」)。"""
+        r.quiet = True
+        if ctx["humor"] == "none":
+            r.add(lt.JOKE_SERIOUS, "react", 80)
+        if self.jokes >= len(lt.JOKES):
+            self.game = {"kind": "jokes"}
+            r.add(lg.JOKES_DONE, "react", 95, "game")
+            return
+        r.add(lt.JOKES[_JOKE_ORDER[self.jokes % len(_JOKE_ORDER)]], "react", 95, "joke")
+        self.jokes += 1
+
+    def _rather(self) -> Pair:
+        """「どっちがいい?」の質問(決まった順で、全部聞くまでくり返さない)。"""
+        q = lt.RATHER[_RATHER_ORDER[self.rather_i % len(_RATHER_ORDER)]]
+        self.rather_i += 1
+        return q
+
     # --- ゲーム -------------------------------------------------------------
+    @staticmethod
+    def _game_named(text: str) -> str:
+        """ゲームの名前を言った(word chain・quiz・20 questions・riddle・tongue twister・unscramble)。"""
+        kind = lg.pick_game(text)
+        return kind if kind and re.search(_GAME_WORD[kind], text, re.I) else ""
+
+    def _game_request(self, raw: str, low: str) -> str:
+        """ゲームをしたい(名前を言えばそのゲーム、言わなければ "menu")。"""
+        kind = self._game_named(low)
+        if kind and (_REQ_PLAY.search(low) or _REQ_ASK_GAME.search(low)
+                     or (len(low.split()) <= 3 and not re.match(r"(?:i|we|my|it|that|this)\b", low))):
+            return kind
+        if _REQ_PLAY.search(low) and _PLAY_GAME.search(low):
+            return "menu"
+        return ""
+
+    def _game_start(self, kind: str, raw: str, r: _Reply, ctx: Dict[str, Any]) -> None:
+        r.quiet = r.no_question = True
+        if kind == "menu":
+            self.game = {"kind": "menu"}
+            r.add(lg.MENU, "react", 96, "game")
+        elif kind == "chain":
+            self._chain_start(r)
+        elif kind == "quiz":
+            self._quiz_new(r, lg.quiz_kind(raw) or "vocab", first=True)
+        elif kind == "riddle":
+            r.add(lg.GAME_TEXT["riddle_start"], "react", 90, "game")
+            self._riddle_new(r)
+        elif kind == "twenty":
+            self._twenty_new(r)
+        elif kind == "twister":
+            r.add(lg.GAME_TEXT["twister_start"], "react", 90, "game")
+            self._twister_new(r)
+        elif kind == "anagram":
+            r.add(S["unscramble_start"], "react", 90, "game")
+            self._anagram_new(r)
+
+    def _next_i(self, key: str, n: int) -> int:
+        """なぞなぞ・早口言葉・20 の質問の次の番号(決まった順で、全部出すまでくり返さない)。"""
+        i = int(self.game_i.get(key, 0) or 0)
+        self.game_i[key] = i + 1
+        return random.Random(f"{key}:{n}").sample(range(n), n)[i % n]
+
+    @staticmethod
+    def _carry(g: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        g = g or {}
+        return {"won": int(g.get("won", 0) or 0), "played": int(g.get("played", 0) or 0)}
+
+    def _score(self, g: Dict[str, Any], kind: str, ok: bool) -> None:
+        g["played"] = int(g.get("played", 0) or 0) + 1
+        g["won"] = int(g.get("won", 0) or 0) + int(ok)
+        sc = self.scores.setdefault(kind, [0, 0])
+        sc[0] += int(ok)
+        sc[1] += 1
+
+    @staticmethod
+    def _score_line(g: Dict[str, Any]) -> Optional[Pair]:
+        """点数(クイズ・なぞなぞ・ならべかえを 2 問以上したとき)。"""
+        kind = g.get("of") or g.get("kind")
+        n, ok = int(g.get("played", 0) or 0), int(g.get("won", 0) or 0)
+        if kind in ("quiz", "riddle", "anagram") and n >= 2:
+            return (f"Score: {ok} out of {n}.", f"点数: {n} 問中 {ok} 問正解。")
+        return None
+
+    def _end_round(self, r: _Reply, g: Dict[str, Any], kind: str, pair: Pair) -> None:
+        """1 回分のおわり:「もう 1 回?」と聞く(はい → 次、いいえ → おしまい)。"""
+        self.game = {"kind": "more", "of": kind, "qk": g.get("qk", ""), "seen": list(g.get("seen", []))[-30:],
+                     **self._carry(g)}
+        r.add(pair, "q", 80, "game")
+
+    def _leave(self, r: _Reply) -> bool:
+        """ゲームと関係のない話をしはじめた: ゲームはひと休みして、ふつうに答える。"""
+        self.game = None
+        r.add(lg.GAME_TEXT["left"], "lead", 60, "game")
+        return False
+
+    def _game_turn(self, raw: str, low: str, r: _Reply, ctx: Dict[str, Any]) -> bool:
+        """ゲームの途中なら答えて True。やめたい・関係のない話なら False(ゲームを終える)。"""
+        g = self.game or {}
+        kind = str(g.get("kind", ""))
+        if _REQ_STOP.search(low) or rules.is_farewell(raw):
+            self.game = None
+            if not _REQ_STOP.search(low):
+                return False
+            r.add(S["game_stop"], "react", 95, "game")
+            line = self._score_line(g)
+            if line:
+                r.add(line, "react", 90, "game")
+            return True
+        other = self._game_request(raw, low)
+        if other and other != "menu":                 # ほかのゲーム(同じゲームなら、はじめから)
+            self.game = None
+            self._game_start(other, raw, r, ctx)
+            return True
+        if _REQ_CHANGE.search(low) or (_REQ_JOKE.search(low) and kind != "jokes"):
+            self.game = None
+            return False
+        if kind in ("quiz", "riddle", "anagram", "twister", "chain", "twenty") and _GAME_HELP.search(raw):
+            r.add(lg.TWENTY_HELP if kind == "twenty" else lg.GAME_TEXT["help_" + kind], "react", 95, "game")
+            return True                                # 遊び方を聞かれた: 説明して、ゲームを続ける
+        if kind in ("quiz", "riddle", "anagram", "twister", "chain", "twenty") and self._off_game(raw, low, kind, g):
+            return self._leave(r)
+        turn = {"menu": self._menu_turn, "jokes": self._jokes_turn, "more": self._more_turn, "quiz": self._quiz_turn,
+                "riddle": self._riddle_turn, "twenty": self._twenty_turn, "twister": self._twister_turn,
+                "anagram": self._anagram_turn, "chain": self._chain_turn}.get(kind)
+        if not turn:
+            self.game = None
+            return False
+        return turn(raw, low, g, r, ctx)
+
+    def _off_game(self, raw: str, low: str, kind: str, g: Dict[str, Any]) -> bool:
+        """ゲームの答えではない発言(I'm hungry. / What should I eat for dinner? / How are you?)。"""
+        t = low.strip()
+        if _HINT.search(low) or _GIVE_UP.search(low) or _DONT_KNOW.search(t):
+            return False
+        try:
+            if kind == "twister" and lg.twister_score(lg.TWISTERS[int(g.get("i", 0) or 0) % len(lg.TWISTERS)][0],
+                                                      raw) >= 0.5:
+                return False
+            if kind == "quiz" and g.get("item") and lg.quiz_ok(g["item"], raw):
+                return False
+            if kind == "riddle" and lg.riddle_ok(int(g.get("i", 0) or 0), raw):
+                return False
+        except (IndexError, KeyError, TypeError, ValueError):
+            pass
+        if _FEEL.search(raw) or _HOW_ARE_YOU.search(low) or any(rx.search(low) for rx, _k in _SUGGEST):
+            return True
+        if kind == "twenty":                        # 20 の質問は、質問がゲームそのもの
+            return bool(re.match(r"(?:what|where|when|why|how|who) (?:should|can|could|do|did|are) (?:i|you|we)\b", t)) \
+                and not _GAME_TALK.search(t)
+        return bool(_OFF_GAME_Q.match(t)) and not _GAME_TALK.search(t)
+
+    def _menu_turn(self, raw: str, low: str, g: Dict[str, Any], r: _Reply, ctx: Dict[str, Any]) -> bool:
+        """「どのゲームにする?」の答え。"""
+        kind = self._game_named(raw) or lg.pick_game(raw)
+        if not kind and lg.ANY_GAME.search(raw):
+            kind = self.rng.choice(["chain", "quiz", "twenty", "riddle", "twister", "anagram"])
+        self.game = None
+        if kind:
+            self._game_start(kind, raw, r, ctx)
+            return True
+        if _NO.search(low) or re.search(r"\bnot now\b|\bnever ?mind\b", low):
+            r.add(lg.GAME_TEXT["menu_left"], "react", 95, "game")
+            return True
+        return False
+
+    def _jokes_turn(self, raw: str, low: str, g: Dict[str, Any], r: _Reply, ctx: Dict[str, Any]) -> bool:
+        """「ジョークはこれで全部! 最初から聞く?」の答え。"""
+        self.game = None
+        if _NO.search(low):
+            r.add(S["joke_ok"], "react", 95)
+            return True
+        if _YES.search(low) or _MORE.search(low) or _REQ_JOKE.search(low):
+            self.jokes = 0
+            r.add(S["jokes_again"], "react", 96)
+            self._joke(r, ctx)
+            return True
+        return False
+
+    def _more_turn(self, raw: str, low: str, g: Dict[str, Any], r: _Reply, ctx: Dict[str, Any]) -> bool:
+        """「もう 1 問やる?」の答え。"""
+        if _NO.search(low) or re.search(r"\b(?:not now|no thanks|that's enough|i'm good|maybe later|later)\b", low):
+            self.game = None
+            r.add(S["game_fun"], "react", 95, "game")
+            line = self._score_line(g)
+            if line:
+                r.add(line, "react", 92, "game")
+            return True
+        if _YES.search(low) or _MORE.search(low):
+            self._next_round(str(g.get("of", "")), r, g)
+            return True
+        self.game = None
+        return False
+
+    def _next_round(self, kind: str, r: _Reply, g: Dict[str, Any]) -> None:
+        carry = dict(g)
+        if kind == "quiz":
+            self._quiz_new(r, str(g.get("qk") or "vocab"), carry=carry)
+        elif kind == "riddle":
+            self._riddle_new(r, carry)
+        elif kind == "twenty":
+            self._twenty_new(r, carry)
+        elif kind == "twister":
+            self._twister_new(r, carry)
+        elif kind == "anagram":
+            self._anagram_new(r, carry)
+        elif kind == "chain":
+            self._chain_start(r)
+        else:
+            self.game = None
+
+    # しりとり
     def _chain_words(self) -> List[str]:
         return [w for w in lt.GLOSSARY if re.fullmatch(r"[a-z]{3,9}", w)]
 
@@ -1819,89 +3185,289 @@ class LocalLLM:
         words = self._chain_words()
         w = self.rng.choice(words)
         self.game = {"kind": "chain", "need": w[-1], "used": [w], "rounds": 0}
-        r.add(S["chain_start"], "react", 95)
+        r.add(S["chain_start"], "react", 95, "game")
         r.add((f"My word is \"{w}\". Your turn: a word that starts with \"{w[-1]}\"!",
-               f"わたしの言葉は「{w}」。次は「{w[-1]}」で始まる言葉を!"), "react", 95)
+               f"わたしの言葉は「{w}」。次は「{w[-1]}」で始まる言葉を!"), "react", 95, "game")
 
-    def _quiz_new(self, r: _Reply) -> None:
-        pool = [(en, ja) for en, ja in lt.GLOSSARY.items() if re.fullmatch(r"[a-z]{3,8}", en)
-                and not re.search(r"[・、〜(]", ja) and len(ja) <= 6]
-        en, ja = self.rng.choice(pool)
-        self.game = {"kind": "quiz", "answer": en, "ja": ja, "tries": 0, "more": False}
-        r.add((f"Quiz time! What's \"{ja}\" in English?", f"クイズ!「{ja}」は英語で何て言う?"), "react", 95)
-
-    def _game_turn(self, raw: str, low: str, r: _Reply, ctx: Dict[str, Any]) -> bool:
-        """ゲームの途中なら答えて True。やめたい・関係のない話なら False(ゲームを終える)。"""
-        g = self.game or {}
-        if _REQ_STOP.search(low) or rules.is_farewell(raw):
+    def _chain_turn(self, raw: str, low: str, g: Dict[str, Any], r: _Reply, ctx: Dict[str, Any]) -> bool:
+        toks = re.findall(r"[a-zA-Z]+", raw)
+        if not toks:
+            r.add(S["chain_need"], "react", 95)
+            return True
+        if len(toks) > 3:                       # ゲームと関係のない話をしはじめた
+            return self._leave(r)
+        w = toks[-1].lower() if len(toks) > 1 and toks[0].lower() in ("um", "my", "ok", "okay", "hmm") else toks[0].lower()
+        need = g.get("need", "")
+        if need and not w.startswith(need):
+            r.add((f"Wait, \"{w}\" doesn't start with \"{need}\"! Try again.",
+                   f"あれ、「{w}」は「{need}」で始まってないよ! もう一度。"), "react", 95)
+            return True
+        if w in g.get("used", []):
+            r.add(S["chain_used"], "react", 95)
+            return True
+        g.setdefault("used", []).append(w)
+        g["rounds"] = int(g.get("rounds", 0)) + 1
+        if g["rounds"] >= 8:
             self.game = None
-            if _REQ_STOP.search(low):
-                r.add(S["game_stop"], "react", 95)
-                return True
-            return False
-        if g.get("kind") == "quiz":
-            if g.get("more"):
-                if _YES.search(low):
-                    self._quiz_new(r)
-                    return True
-                self.game = None
-                if _NO.search(low):
-                    r.add(S["quiz_bye"], "react", 95)
-                    return True
-                return False
-            words = [lt.lemma_candidates(w) for w in re.findall(r"[a-zA-Z]+", low)]
-            ans = g["answer"]
-            if any(ans in c for c in words):
-                r.add((f"Correct! \"{ans}\" is right!", f"正解!「{ans}」で合ってるよ!"), "react", 95)
-                r.add(S["quiz_more"], "q", 80, "q")
-                g["more"] = True
-                return True
-            g["tries"] = int(g.get("tries", 0)) + 1
-            if g["tries"] >= 2 or _DONT_KNOW.search(low.strip()):
-                r.add((f"Close! The answer is \"{ans}\".", f"おしい! 答えは「{ans}」だよ。"), "react", 95)
-                r.add(S["quiz_more"], "q", 80, "q")
-                g["more"] = True
+            r.add(S["nice"], "react", 90)
+            r.add(S["chain_end"], "react", 90)
+            return True
+        nxt = [x for x in self._chain_words() if x.startswith(w[-1]) and x not in g["used"]]
+        if not nxt:
+            self.game = None
+            r.add(S["chain_lose"], "react", 95)
+            return True
+        mine = self.rng.choice(nxt)
+        g["used"].append(mine)
+        g["need"] = mine[-1]
+        r.add(S["nice"], "react", 80)
+        r.add((f"My word is \"{mine}\". Your turn: a word that starts with \"{mine[-1]}\"!",
+               f"わたしの言葉は「{mine}」。次は「{mine[-1]}」で始まる言葉を!"), "react", 95)
+        return True
+
+    # クイズ(単語・過去形・反対の言葉・複数形)
+    def _quiz_new(self, r: _Reply, kind: str = "vocab", first: bool = False,
+                  carry: Optional[Dict[str, Any]] = None) -> None:
+        carry = carry or {}
+        seen = [str(x) for x in carry.get("seen", [])][-30:]
+        try:
+            item = lg.quiz_item(kind, self.rng, seen)
+        except (IndexError, ValueError):            # 全部出した: また最初から
+            seen = []
+            item = lg.quiz_item(kind, self.rng, seen)
+        self.game = {"kind": "quiz", "qk": kind, "item": item, "tries": 0, "seen": seen + [str(item.get("word", ""))],
+                     **self._carry(carry)}
+        en, ja = item["q"]  # type: ignore[misc]
+        if item["kind"] == "vocab" and not first:
+            en, ja = en.replace("Quiz time! ", ""), ja.replace("クイズ!", "")
+        elif item["kind"] != "vocab" and first:
+            r.add(S["quiz_time"], "react", 90, "game")
+        r.add((en, ja), "q", 97, "game")
+
+    def _quiz_turn(self, raw: str, low: str, g: Dict[str, Any], r: _Reply, ctx: Dict[str, Any]) -> bool:
+        if g.get("more"):                           # 前の形の状態(「もう 1 問?」の答え待ち)
+            g = {"kind": "more", "of": "quiz", "qk": "vocab"}
+            self.game = g
+            return self._more_turn(raw, low, g, r, ctx)
+        item = g.get("item") or {"kind": "vocab", "answers": [g.get("answer", "")], "show": g.get("answer", ""),
+                                 "word": g.get("answer", "")}
+        show = str(item.get("show") or (item.get("answers") or [""])[0])
+        if show and lg.quiz_ok(item, raw):
+            self._score(g, "quiz", True)
+            r.add((f"Correct! \"{show}\" is right!", f"正解!「{show}」で合ってるよ!"), "react", 96, "game")
+            self._end_round(r, g, "quiz", lg.GAME_TEXT["next"])
+            return True
+        if _HINT.search(low) and show:
+            r.add((f"Hint: it starts with \"{show[0]}\".", f"ヒント:「{show[0]}」で始まるよ。"), "react", 95, "game")
+            return True
+        if _GIVE_UP.search(low) or _DONT_KNOW.search(low.strip()):
+            self._score(g, "quiz", False)
+            r.add(lg.GAME_TEXT["give_up"], "react", 96, "game")
+            r.add((f"The answer is \"{show}\".", f"答えは「{show}」だよ。"), "react", 95, "game")
+            self._end_round(r, g, "quiz", lg.GAME_TEXT["next"])
+            return True
+        if len(re.findall(r"[A-Za-z]+", raw)) > 6:
+            return self._leave(r)
+        g["tries"] = int(g.get("tries", 0) or 0) + 1
+        if g["tries"] >= 2:
+            self._score(g, "quiz", False)
+            r.add((f"Good try! The answer is \"{show}\".", f"いい挑戦! 答えは「{show}」だよ。"), "react", 96, "game")
+            self._end_round(r, g, "quiz", lg.GAME_TEXT["next"])
+        else:
+            r.add(lg.GAME_TEXT["quiz_wrong"], "react", 96, "game")
+            if show:
+                r.add((f"Hint: it starts with \"{show[0]}\".", f"ヒント:「{show[0]}」で始まるよ。"), "react", 94, "game")
+        return True
+
+    # なぞなぞ
+    def _riddle_new(self, r: _Reply, carry: Optional[Dict[str, Any]] = None) -> None:
+        i = self._next_i("riddle", len(lg.RIDDLES))
+        self.game = {"kind": "riddle", "i": i, "tries": 0, "hint": False, **self._carry(carry)}
+        r.add(lg.RIDDLES[i]["q"], "q", 97, "game")  # type: ignore[arg-type]
+
+    def _riddle_turn(self, raw: str, low: str, g: Dict[str, Any], r: _Reply, ctx: Dict[str, Any]) -> bool:
+        i = int(g.get("i", 0) or 0)
+        rd = lg.RIDDLES[i % len(lg.RIDDLES)]
+        ans_en, ans_ja = rd["a"]  # type: ignore[misc]
+        if lg.riddle_ok(i, raw):
+            self._score(g, "riddle", True)
+            r.add(lg.GAME_TEXT["riddle_right"], "react", 96, "game")
+            r.add((ans_en, ans_ja), "react", 92, "game")
+            self._end_round(r, g, "riddle", lg.GAME_TEXT["riddle_more"])
+            return True
+        if _HINT.search(low):
+            if g.get("hint"):
+                r.add(S["hint_none"], "react", 95, "game")
             else:
-                r.add((f"Hint: it starts with \"{ans[0]}\".", f"ヒント:「{ans[0]}」で始まるよ。"), "react", 95)
+                g["hint"] = True
+                hen, hja = rd["hint"]  # type: ignore[misc]
+                r.add(("Hint: " + hen, "ヒント: " + hja), "react", 95, "game")
             return True
-        if g.get("kind") == "chain":
-            toks = re.findall(r"[a-zA-Z]+", raw)
-            if not toks:
-                r.add(S["chain_need"], "react", 95)
-                return True
-            if len(toks) > 3:                       # ゲームと関係のない話をしはじめた
-                self.game = None
-                return False
-            w = toks[-1].lower() if len(toks) > 1 and toks[0].lower() in ("um", "my", "ok", "okay", "hmm") else toks[0].lower()
-            need = g.get("need", "")
-            if need and not w.startswith(need):
-                r.add((f"Wait, \"{w}\" doesn't start with \"{need}\"! Try again.",
-                       f"あれ、「{w}」は「{need}」で始まってないよ! もう一度。"), "react", 95)
-                return True
-            if w in g.get("used", []):
-                r.add(S["chain_used"], "react", 95)
-                return True
-            g.setdefault("used", []).append(w)
-            g["rounds"] = int(g.get("rounds", 0)) + 1
-            if g["rounds"] >= 8:
-                self.game = None
-                r.add(S["nice"], "react", 90)
-                r.add(S["chain_end"], "react", 90)
-                return True
-            nxt = [x for x in self._chain_words() if x.startswith(w[-1]) and x not in g["used"]]
-            if not nxt:
-                self.game = None
-                r.add(S["chain_lose"], "react", 95)
-                return True
-            mine = self.rng.choice(nxt)
-            g["used"].append(mine)
-            g["need"] = mine[-1]
-            r.add(S["nice"], "react", 80)
-            r.add((f"My word is \"{mine}\". Your turn: a word that starts with \"{mine[-1]}\"!",
-                   f"わたしの言葉は「{mine}」。次は「{mine[-1]}」で始まる言葉を!"), "react", 95)
+        reveal = (f"The answer is: {ans_en}", f"答えは: {ans_ja}")
+        if _GIVE_UP.search(low) or _DONT_KNOW.search(low.strip()):
+            self._score(g, "riddle", False)
+            r.add(lg.GAME_TEXT["give_up"], "react", 96, "game")
+            r.add(reveal, "react", 95, "game")
+            self._end_round(r, g, "riddle", lg.GAME_TEXT["riddle_more"])
             return True
-        self.game = None
-        return False
+        if len(re.findall(r"[A-Za-z]+", raw)) > 6 and not raw.rstrip().endswith("?"):
+            return self._leave(r)
+        g["tries"] = int(g.get("tries", 0) or 0) + 1
+        if g["tries"] >= 3:
+            self._score(g, "riddle", False)
+            r.add(reveal, "react", 96, "game")
+            self._end_round(r, g, "riddle", lg.GAME_TEXT["riddle_more"])
+        else:
+            r.add(lg.GAME_TEXT["riddle_wrong"], "react", 96, "game")
+        return True
+
+    # 20 の質問
+    def _twenty_new(self, r: _Reply, carry: Optional[Dict[str, Any]] = None) -> None:
+        i = self._next_i("twenty", len(lg.THINGS))
+        self.game = {"kind": "twenty", "i": i, "asked": 0, "hints": 0, **self._carry(carry)}
+        r.add(lg.GAME_TEXT["twenty_start"], "react", 96, "game")
+        r.add(lg.TWENTY_HELP, "react", 92, "game")
+
+    @staticmethod
+    def _thing_ja(name: str) -> str:
+        for names, ja, _f, _h in lg.THINGS:
+            if name in names.split("|"):
+                return ja
+        return lj.word_ja(name)
+
+    def _twenty_turn(self, raw: str, low: str, g: Dict[str, Any], r: _Reply, ctx: Dict[str, Any]) -> bool:
+        i = int(g.get("i", 0) or 0) % len(lg.THINGS)
+        names, ja, _feats, hints = lg.THINGS[i]
+        main = names.split("|")[0]
+        if _GIVE_UP.search(low):
+            self._score(g, "twenty", False)
+            r.add(lg.GAME_TEXT["give_up"], "react", 96, "game")
+            self._end_round(r, g, "twenty", (f"The answer was \"{_a(main)}\". Want to play again?",
+                                             f"答えは「{ja}」だったよ。もう一回やる?"))
+            return True
+        if _HINT.search(low):
+            k = int(g.get("hints", 0) or 0)
+            if k < len(hints):
+                g["hints"] = k + 1
+                r.add(("Hint: " + hints[k][0], "ヒント: " + hints[k][1]), "react", 95, "game")
+            else:
+                r.add(S["hint_none"], "react", 95, "game")
+            return True
+        res, val = lg.twenty_answer(i, raw)
+        if res == "unknown":
+            if len(raw.split()) > 7 and not raw.rstrip().endswith("?"):
+                return self._leave(r)
+            r.add(lg.GAME_TEXT["twenty_unknown"], "react", 95, "game")
+            r.add(lg.TWENTY_HELP, "react", 90, "game")
+            return True
+        n = g["asked"] = int(g.get("asked", 0) or 0) + 1
+        if res == "right":
+            self._score(g, "twenty", True)
+            qs = "question" if n == 1 else "questions"
+            r.add((f"You got it! It's {_a(val)}! You needed {n} {qs}.", f"当たり! 答えは{ja}! {n} 問で当てたね。"),
+                  "react", 97, "game")
+            self._end_round(r, g, "twenty", lg.GAME_TEXT["again"])
+            return True
+        if res == "wrong":
+            line = (f"No, it's not {_a(val)}. That's question {n}.", f"ちがうよ、{self._thing_ja(val)}じゃない。これで {n} 問目。")
+        elif res == "yes":
+            line = (f"Yes! That's question {n}.", f"うん、そう! これで {n} 問目。")
+        else:
+            line = (f"No. That's question {n}.", f"ちがうよ。これで {n} 問目。")
+        r.add(line, "react", 96, "game")
+        if n >= 20:
+            self._score(g, "twenty", False)
+            r.add((f"That's 20 questions! The answer was \"{_a(main)}\".", f"20 問になったよ! 答えは「{ja}」だったんだ。"),
+                  "react", 95, "game")
+            self._end_round(r, g, "twenty", lg.GAME_TEXT["again"])
+        return True
+
+    # 早口言葉
+    def _twister_new(self, r: _Reply, carry: Optional[Dict[str, Any]] = None) -> None:
+        i = self._next_i("twister", len(lg.TWISTERS))
+        self.game = {"kind": "twister", "i": i, "tries": 0, **self._carry(carry)}
+        r.add(lg.TWISTERS[i], "q", 97, "game")
+
+    def _twister_turn(self, raw: str, low: str, g: Dict[str, Any], r: _Reply, ctx: Dict[str, Any]) -> bool:
+        tw = lg.TWISTERS[int(g.get("i", 0) or 0) % len(lg.TWISTERS)]
+        if re.search(r"\b(?:skip|next|another)\b", low):
+            self._twister_new(r, g)
+            return True
+        if _GIVE_UP.search(low) or _NO.search(low):
+            r.add(S["twister_try"], "react", 95, "game")
+            self._end_round(r, g, "twister", lg.GAME_TEXT["twister_more"])
+            return True
+        score = lg.twister_score(tw[0], raw)
+        if score >= 0.95:
+            self._score(g, "twister", True)
+            r.add(lg.GAME_TEXT["twister_perfect"], "react", 96, "game")
+            self._end_round(r, g, "twister", lg.GAME_TEXT["twister_more"])
+            return True
+        if score < 0.6 and any(t[0] != tw[0] and lg.twister_score(t[0], raw) >= 0.8 for t in lg.TWISTERS):
+            r.add(lg.GAME_TEXT["twister_other"], "react", 96, "game")       # 別の早口言葉を言った
+            r.add(tw, "react", 90, "game")
+            return True
+        if score < 0.3 and len(raw.split()) > 4:
+            return self._leave(r)
+        g["tries"] = int(g.get("tries", 0) or 0) + 1
+        if g["tries"] >= 3:
+            self._score(g, "twister", False)
+            r.add(S["twister_try"], "react", 95, "game")
+            self._end_round(r, g, "twister", lg.GAME_TEXT["twister_more"])
+        elif score >= 0.6:
+            r.add(lg.GAME_TEXT["twister_close"], "react", 96, "game")
+        else:
+            r.add(lg.GAME_TEXT["twister_try"], "react", 96, "game")
+            r.add(tw, "react", 90, "game")
+        return True
+
+    # ならべかえ
+    def _anagram_new(self, r: _Reply, carry: Optional[Dict[str, Any]] = None) -> None:
+        carry = carry or {}
+        words = lg.anagram_words()
+        seen = [str(x) for x in carry.get("seen", [])][-30:]
+        pool = [w for w in words if w[0] not in seen] or words
+        en, ja = self.rng.choice(pool)
+        letters = lg.scramble(en, self.rng)
+        self.game = {"kind": "anagram", "word": en, "ja": ja, "letters": letters, "tries": 0, "hint": 0,
+                     "seen": (seen + [en])[-30:], **self._carry(carry)}
+        r.add((f"Unscramble these letters: \"{letters}\"", f"文字をならべかえて単語にしてね:「{letters}」"), "q", 97, "game")
+
+    def _anagram_turn(self, raw: str, low: str, g: Dict[str, Any], r: _Reply, ctx: Dict[str, Any]) -> bool:
+        word, ja = str(g.get("word", "")), str(g.get("ja", ""))
+        toks = [t.lower() for t in re.findall(r"[A-Za-z]+", raw)]
+        if word and word in toks:
+            self._score(g, "anagram", True)
+            r.add(lg.GAME_TEXT["anagram_right"], "react", 96, "game")
+            self._end_round(r, g, "anagram", lg.GAME_TEXT["next"])
+            return True
+        if _HINT.search(low):
+            k = int(g.get("hint", 0) or 0)
+            g["hint"] = k + 1
+            if k == 0 and ja:
+                r.add((f"Hint: it means \"{ja}\" in Japanese.", f"ヒント: 日本語で「{ja}」という意味だよ。"), "react", 95, "game")
+            elif k <= 1 and word:
+                r.add((f"Hint: it starts with \"{word[0]}\".", f"ヒント:「{word[0]}」で始まるよ。"), "react", 95, "game")
+            else:
+                r.add(S["hint_none"], "react", 95, "game")
+            return True
+        reveal = (f"The answer was \"{word}\".", f"答えは「{word}」だよ。")
+        if _GIVE_UP.search(low) or _DONT_KNOW.search(low.strip()):
+            self._score(g, "anagram", False)
+            r.add(lg.GAME_TEXT["give_up"], "react", 96, "game")
+            r.add(reveal, "react", 95, "game")
+            self._end_round(r, g, "anagram", lg.GAME_TEXT["next"])
+            return True
+        if len(toks) > 5:
+            return self._leave(r)
+        g["tries"] = int(g.get("tries", 0) or 0) + 1
+        if g["tries"] >= 3:
+            self._score(g, "anagram", False)
+            r.add(reveal, "react", 96, "game")
+            self._end_round(r, g, "anagram", lg.GAME_TEXT["next"])
+        else:
+            r.add(lg.GAME_TEXT["anagram_wrong"], "react", 96, "game")
+        return True
 
     # --- 話しかける・設定の試し ------------------------------------------------
     def _app_note(self, note: str, ctx: Dict[str, Any]) -> str:
@@ -2212,7 +3778,7 @@ class LocalLLM:
             if schema is DebriefResult:
                 return local_teach.debrief(text)
             if schema is ReadingPassage:
-                r = local_teach.reading_from(system, text, self.read_titles, self.rng)
+                r = local_teach.reading_from(system, text, self.read_titles, self.rng, time.localtime().tm_mon)
                 self.read_titles = (self.read_titles + [r.title])[-20:]
                 self.save_state()
                 return r

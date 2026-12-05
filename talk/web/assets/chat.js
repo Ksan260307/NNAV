@@ -218,6 +218,42 @@ async function showHints(wrap, text) {
   } catch (e) { /* ヒントは出なくても話せる */ }
 }
 
+/** ローカル版: 遊び・頼みごとをボタンで。押すと英語の文をそのまま送る(英語での頼み方の見本にもなる) */
+const QUICK = [
+  ["😂 ジョーク", "Tell me a joke!"],
+  ["❓ クイズ", "Quiz me!"],
+  ["🔤 しりとり", "Let's play word chain!"],
+  ["🤔 なぞなぞ", "Tell me a riddle!"],
+  ["🎯 20 の質問", "Let's play 20 questions!"],
+  ["👅 早口言葉", "Give me a tongue twister!"],
+  ["🔀 ならべかえ", "Let's play unscramble!"],
+  ["💬 フレーズ", "Teach me a useful phrase!"],
+  ["🔄 話題を変える", "Let's change the topic."],
+  ["🐢 やさしく", "Please speak more simply."],
+];
+function setupQuick() {
+  const row = $("quickRow");
+  if (!row || !state.local || !store.get("quick", true)) return;
+  row.replaceChildren();
+  for (const [label, en] of QUICK) {
+    const b = el("button", "chip-btn quick", label);
+    b.type = "button";
+    b.title = `「${en}」と送ります`;
+    b.addEventListener("click", () => { if (!state.busy) send(en, "text"); });
+    row.appendChild(b);
+  }
+  const off = el("button", "act hint-off", "×");
+  off.type = "button";
+  off.title = "このボタンの列を出さない(設定は この PC に保存)";
+  off.addEventListener("click", () => {
+    store.set("quick", false);
+    row.hidden = true;
+    toast("ボタンの列を止めました。設定画面の「声」の欄から戻せます");
+  });
+  row.appendChild(off);
+  row.hidden = false;
+}
+
 /** たくさん話したら、会話のふり返り(学ぶ → AI 先生)をすすめる */
 function suggestDebrief() {
   const line = el("div", "sys");
@@ -1153,7 +1189,9 @@ async function init() {
     if (state.local) {
       sysLine("ローカル版で動いています(Claude を使いません)。ナビは 30 の話題で質問し、気持ち・したこと・予定に反応して、"
         + "間違いは正しい形で言い直します。「What can you do?」で、できること(クイズ・しりとり・ジョーク・フレーズ)を聞けます。"
-        + "💡 で答え方のヒント、📖 で意味を調べられます。学ぶ画面のロールプレイ・読み物・質問箱もローカルで使えます。");
+        + "💡 で答え方のヒント、📖 で意味を調べられます。学ぶ画面のロールプレイ・読み物・質問箱もローカルで使えます。"
+        + "入力欄の上のボタンで、ジョーク・クイズ・しりとりなどをすぐ始められます(押すと英語の頼み方がそのまま送られます)。");
+      setupQuick();
     }
   } catch (e) {
     sysLine("読み込みに失敗しました: " + e.message);

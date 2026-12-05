@@ -780,40 +780,186 @@ RULES.insert(0, ("past tense", r"\b(I|we|they|you|he|she|my (?:mother|father|mom
                                r"[\w']+){0,5}?)\s+(" + _PAST_TIME + r")\b",
                  lambda m: f"{m.group(1)} {_NOW_PAST[m.group(2).lower()]}{m.group(3) or ''} {m.group(4)}",
                  "yesterday / last week / 〜 ago のような過去の話は過去形です(I went to Kyoto last week)。", _now_past_ok))
+
+# ---------------------------------------------------------------------------
+# 第 2 弾の決まり(ローカル版の充実 第 2 弾): be 動詞の形・過去の時が前にある文・its と it's など
+# ---------------------------------------------------------------------------
+_PREPS = ("near", "with", "to", "for", "about", "like", "than", "from", "of", "at", "by", "behind", "beside", "and",
+          "around", "without", "after", "before", "between", "among", "against", "toward", "towards")
+_PAST_TIME_HEAD = (r"Yesterday|Last\s+(?:night|week|weekend|month|year|summer|winter|spring|fall|Sunday|Monday|Tuesday|"
+                   r"Wednesday|Thursday|Friday|Saturday)|(?:\d+|two|three|four|five|a few|several)\s+(?:days?|weeks?|"
+                   r"months?|years?)\s+ago")
+_PP_PAST = dict(_PERFECT_PAST, taken="took", written="wrote", made="made", come="came", got="got", gotten="got",
+                read="read", heard="heard", tried="tried", watched="watched", played="played", finished="finished",
+                started="started", cooked="cooked", traveled="traveled", studied="studied", worked="worked",
+                stayed="stayed", enjoyed="enjoyed", called="called", climbed="climbed", given="gave", left="left",
+                slept="slept", spent="spent", won="won", told="told")
+_ITS_ADJ = ("difficult", "hard", "easy", "fun", "good", "great", "nice", "bad", "hot", "cold", "warm", "cool", "late",
+            "early", "true", "ok", "okay", "fine", "interesting", "boring", "expensive", "cheap", "beautiful",
+            "delicious", "important", "possible", "impossible", "necessary", "different", "time", "sunny", "cloudy",
+            "rainy", "windy", "amazing", "crowded", "busy", "far", "free", "closed", "raining", "snowing", "getting",
+            "my turn", "your turn", "a pity", "a shame", "a good idea", "a great idea")
+_ITS_NOUN = ("own", "tail", "name", "color", "colour", "size", "eyes", "ears", "nose", "legs", "wings", "body",
+             "shape", "price", "owner", "leaves", "roof", "population", "capital city", "fur", "paws", "babies")
+
+
+def _were_ok(text: str, m: "re.Match[str]") -> bool:
+    """If I were you / I wish I were / as it were は正しい。前置詞のあと(about it were …)も見ない。"""
+    clause = re.split(r"[.!?;,]", text[:m.start()].lower())[-1]
+    if re.search(r"\b(?:if|wish|wished|as|though|suppose|imagine|rather|whether)\b", clause):
+        return False
+    return not (set(_prev(text, m)) & set(_PREPS))
+
+
+def _subject_ok(text: str, m: "re.Match[str]") -> bool:
+    """the man behind you is … / one of you is … のように、前置詞のあとの you / it は主語ではない。"""
+    return not (set(_prev(text, m)) & set(_PREPS + ("make", "let", "help", "see", "watch", "hear", "thank")))
+
+
+def _time_first_past(m: "re.Match[str]") -> str:
+    return f"{m.group(1)}{m.group(2)}{m.group(3)} {_NOW_PAST[m.group(4).lower()]}"
+
+
+def _time_first_perfect(m: "re.Match[str]") -> str:
+    subj, verb = m.group(3), m.group(4).lower()
+    if verb == "been to":
+        past = "went to"
+    elif verb == "been":
+        past = "was" if subj.lower() in ("i", "he", "she") else "were"
+    else:
+        past = _PP_PAST[verb]
+    return f"{m.group(1)}{m.group(2)}{subj} {past}"
+
+
+RULES += [
+    ("was / were", r"\b(we|they|you)\s+was\b", lambda m: f"{m.group(1)} were",
+     "we / they / you のあとは were です(We were tired)。", _subject_ok),
+    ("was / were", r"\b(I|he|she|it)\s+were\b", lambda m: f"{m.group(1)} was",
+     "I / he / she / it のあとは was です(I was busy)。If I were you のような「もしも」の文は were のままです。", _were_ok),
+    ("have / has", r"\b(I|you|we|they)\s+has\b", lambda m: f"{m.group(1)} have",
+     "I / you / we / they のあとは have です(I have a dog)。", _subject_ok),
+    ("be verb", r"\b(I)\s+(is|are)\b", lambda m: "I am", "I のあとは am です(I am happy)。",
+     _prev_not("section", "chapter", "part", "war", "type", "level", "phase", "volume", "grade")),
+    ("be verb", r"\b(he|she|it)\s+are\b", lambda m: f"{m.group(1)} is", "he / she / it のあとは is です(She is kind)。",
+     _subject_ok),
+    ("be verb", r"\b(we|they)\s+is\b", lambda m: f"{m.group(1)} are", "we / they のあとは are です(They are busy)。",
+     _subject_ok),
+    ("be verb", r"\b(you)\s+is\b(?!\s+(?:not\s+)?(?:a|an|the|my|your)\s+(?:word|pronoun)\b)", lambda m: "you are",
+     "you のあとは are です(You are kind)。", _subject_ok),
+    ("past tense", r"\b(" + _PAST_TIME_HEAD + r")(,?\s+)(I|we|they|you|he|she|my (?:mother|father|mom|dad|brother|sister|"
+                   r"wife|husband|son|daughter|friend|boss))\s+(" + _alt(_NOW_PAST) + r")\b",
+     _time_first_past, "yesterday / last week / 〜 ago の話は過去形です(Yesterday I went to the park)。", None),
+    ("past tense", r"\b(" + _PAST_TIME_HEAD + r")(,?\s+)(I|we|they|you|he|she)(?:\s+(?:have|has)|'ve)\s+(been to|been|"
+                   + _alt(_PP_PAST) + r")\b",
+     _time_first_perfect, "yesterday / last week のような過去の時と一緒なら、現在完了ではなく過去形です(Yesterday I went to Tokyo)。",
+     None),
+    ("its / it's", r"\bits\s+((?:so|very|really|too|a little|kind of|pretty|quite|super|been|going to)\s|(?:"
+                   + _alt(_ITS_ADJ) + r")\b(?=\s*[.,!?]|\s*$|\s+(?:to|for|because|and|but|when|that|today|now|here|"
+                   r"there|outside|in|so|very|again)\b))",
+     lambda m: f"it's {m.group(1)}".rstrip() + (" " if m.group(1).endswith(" ") else ""),
+     "「それは〜だ」は it's(it is)です。its は「その〜」(its name)。", None),
+    ("its / it's", r"\bit's\s+(" + _alt(_ITS_NOUN) + r")\b", lambda m: f"its {m.group(1)}",
+     "「その〜」は its です(its name / its own)。it's は it is のことです。", None),
+    ("crowded", r"\b(is|was|are|were|so|very|really|too|be|been|it's|that's|always|getting|got)\s+crowd\b(?!s)",
+     lambda m: f"{m.group(1)} crowded", "「混んでいる」は crowded です(crowd は「人ごみ」)。", None),
+    ("was born", r"\b(I|he|she|we|they|you)\s+(?:am\s+|is\s+|are\s+)?born\b(?!\s+(?:to be|again)\b)",
+     lambda m: f"{m.group(1)} {'was' if m.group(1).lower() in ('i', 'he', 'she') else 'were'} born",
+     "「生まれた」は I was born です(born だけでは言いません)。",
+     _prev_not("was", "were", "wasn't", "weren't", "is", "are", "am", "be", "been", "being")),
+    ("can", r"\b(do|does)\s+(you|he|she|they|we|I)\s+can\b", lambda m: f"can {m.group(2)}",
+     "「〜できますか」は Can you 〜? です(Do you can 〜? とは言いません)。", None),
+    ("ask a question", r"\b(can|could|may)\s+I\s+have\s+(a|one|another|some)\s+(questions?)\b",
+     lambda m: f"{m.group(1)} I ask {m.group(2)} {m.group(3)}", "「質問してもいいですか」は Can I ask a question? です。", None),
+    ("not any", r"\b(don't|doesn't|didn't|do not|does not|did not|can't|cannot|won't)\s+(have|need|want|know|see|eat|get|"
+                r"find|hear|buy)\s+no\b(?!\s*,)",
+     lambda m: f"{m.group(1)} {m.group(2)} any", "否定の文では no ではなく any を使います(I don't have any money)。", None),
+    ("for + period", r"\bduring\s+((?:\d+|an?|one|two|three|four|five|six|seven|eight|nine|ten|a few|several|many)\s+"
+                     r"(?:minutes?|hours?|days?|weeks?|months?|years?))\b",
+     lambda m: f"for {m.group(1)}", "「〜の間(長さ)」は for です(for two weeks)。during は during the summer のように使います。",
+     None),
+    ("look forward to", r"\b(I'm|I am|we're|we are)\s+look\s+forward\b", lambda m: f"{m.group(1)} looking forward",
+     "「楽しみにしている」は I'm looking forward to 〜 です。", None),
+]
+
+# 大文字の決まり(英作文の添削・「合ってる?」と聞かれたときだけ。会話の言い直しには使わない)
+_LANGS = ("english", "japanese", "chinese", "korean", "french", "spanish", "german", "italian", "thai", "vietnamese")
+_DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+_MONTHS_LOW = ("january", "february", "april", "june", "july", "august", "september", "october", "november", "december")
+
+
+def _i_ok(text: str, m: "re.Match[str]") -> bool:
+    """i.e. やリストの (i) は見ない。"""
+    return not re.match(r"\.\w|\)", text[m.end():m.end() + 2])
+
+
+_ABBR = ("e.g.", "i.e.", "etc.", "mr.", "mrs.", "ms.", "dr.", "st.", "vs.", "a.m.", "p.m.", "no.")
+
+
+def _start_ok(text: str, m: "re.Match[str]") -> bool:
+    """文の始め(Mr. や a.m. のあとは文の始めではない)。"""
+    before = text[:m.start()].rstrip()
+    return not before or before.split()[-1].lower() not in _ABBR
+
+
+CASE_RULES: List[Tuple[str, str, Replace, str, Optional[Callable[[str, "re.Match[str]"], bool]]]] = [
+    ("capital I", r"(?<![\w'-])i(?![\w-])", "I", "「わたし」の I は、文のどこでも大文字で書きます。", _i_ok),
+    ("capital letters", r"\b(" + "|".join(_LANGS) + r")\b", lambda m: m.group(1).capitalize(),
+     "言語の名前は大文字で始めます(English / Japanese)。", None),
+    ("capital letters", r"\b(" + "|".join(_DAYS) + r")(s?)\b", lambda m: m.group(1).capitalize() + m.group(2),
+     "曜日の名前は大文字で始めます(Monday)。", None),
+    ("capital letters", r"\b(" + "|".join(_MONTHS_LOW) + r")\b", lambda m: m.group(1).capitalize(),
+     "月の名前は大文字で始めます(April)。", None),
+    ("capital letters", r"(?:^|(?<=[.!?] ))([a-z][a-z']*)\b", lambda m: m.group(1)[0].upper() + m.group(1)[1:],
+     "文の始めは大文字で書きます(But it's difficult.)。", _start_ok),
+]
 _COMPILED = [(lab, re.compile(rx, re.I), rep, why, guard) for lab, rx, rep, why, guard in RULES]
+_CASE_COMPILED = [(lab, re.compile(rx), rep, why, guard) for lab, rx, rep, why, guard in CASE_RULES]
 
 
-def check(text: str, limit: int = 3) -> List[Dict[str, str]]:
-    """見つけた間違い(多くて limit 個)。重なる場所は最初の決まりだけ使う。"""
-    text = " ".join(str(text or "").replace("’", "'").split())
-    out: List[Dict[str, str]] = []
-    used: List[Tuple[int, int]] = []
-    for lab, rx, rep, why, guard in _COMPILED:
+def _find(text: str, limit: int, case: bool) -> List[Tuple[int, int, Dict[str, str]]]:
+    out: List[Tuple[int, int, Dict[str, str]]] = []
+    for lab, rx, rep, why, guard in _COMPILED + (_CASE_COMPILED if case else []):
+        is_case = lab in ("capital I", "capital letters")
         for m in rx.finditer(text):
             if guard is not None and not guard(text, m):
                 continue
-            if any(m.start() < b and a < m.end() for a, b in used):
+            if any(m.start() < b and a < m.end() for a, b, _ in out):
                 continue
             fixed = rep(m) if callable(rep) else m.expand(rep)
-            fixed = _keep_case(m.group(0), fixed)
-            if fixed.lower() == m.group(0).lower():
+            if not is_case:
+                fixed = _keep_case(m.group(0), fixed)
+            if fixed == m.group(0) or (not is_case and fixed.lower() == m.group(0).lower()):
                 continue
-            out.append({"original": m.group(0), "corrected": fixed, "pattern": lab, "explanation": why})
-            used.append((m.start(), m.end()))
+            out.append((m.start(), m.end(), {"original": m.group(0), "corrected": fixed, "pattern": lab,
+                                             "explanation": why}))
             if len(out) >= limit:
                 return out
     return out
 
 
-def fix(text: str) -> str:
-    """見つけた間違いを直した文(ローカル版の言い直しに使う)。直したあとに見つかる間違いも直す(3 回まで)。"""
+def check(text: str, limit: int = 3, case: bool = False) -> List[Dict[str, str]]:
+    """見つけた間違い(多くて limit 個)。重なる場所は最初の決まりだけ使う。
+
+    case=True なら大文字の決まり(i → I・english → English・monday → Monday)も見る。"""
+    text = " ".join(str(text or "").replace("’", "'").split())
+    return [c for _a, _b, c in _find(text, limit, case)]
+
+
+def fix(text: str, case: bool = False) -> str:
+    """見つけた間違いを直した文(ローカル版の言い直しに使う)。直したあとに見つかる間違いも直す(3 回まで)。
+
+    直すところがなければ、渡された文をそのまま返す。"""
+    orig = text
+    text = " ".join(str(text or "").replace("’", "'").split())
+    changed = False
     for _ in range(3):
-        found = check(text, limit=10)
+        found = _find(text, 10, case)
         if not found:
             break
         before = text
-        for c in found:
-            text = text.replace(c["original"], c["corrected"], 1)
+        for a, b, c in sorted(found, key=lambda x: -x[0]):      # 後ろから直す(位置がずれないように)
+            text = text[:a] + c["corrected"] + text[b:]
         if text == before:
             break
-    return text
+        changed = True
+    return text if changed else orig

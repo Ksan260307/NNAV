@@ -1694,8 +1694,11 @@ def test_learning(tmp: str) -> None:
           r.startswith("Oh, your boss wants you to finish a report? ") and r2.startswith("Oh, he goes to school every day? ")
           and "Nice!" not in r, r + " / " + r2)
     r = lo.respond("I played tennis with my friends.", ctx, [])
-    check("ローカル版: したことに反応し、ときどきフレーズを教える", "you played tennis!" in r and "here's a useful phrase" in r, r)
-    refl = lo.reflect("", "operator: I played tennis with my friends.\nnavi: " + r)
+    check("ローカル版: したことに反応する(深掘りの質問の途中には、フレーズをはさまない)",
+          "you played tennis!" in r and "useful phrase" not in r, r)
+    r = lo.respond("It was fun.", ctx, [])
+    check("ローカル版: フレーズは次の機会に教える", "here's a useful phrase" in r, r)
+    refl = lo.reflect("", "operator: It was fun.\nnavi: " + r)
     check("ローカル版: 教えたフレーズは振り返りの「教えた表現」に", len(refl.taught_expressions) == 1
           and refl.taught_expressions[0] in r and not refl.corrections)
     refl = lo.reflect("", "operator: She don't like it.\nnavi: Oh?")
@@ -2041,7 +2044,7 @@ def test_learning_plus(tmp: str) -> None:
 
     r = c.post("/api/learn/write", json={"text": "Yesterday I go to there. He like it.", "topic": "today"}).json()
     e = r["entry"]
-    check("API: 英作文の添削(直した文・直したところ・ひとこと)", e["corrected"] == "Yesterday I go there. He likes it."
+    check("API: 英作文の添削(直した文・直したところ・ひとこと)", e["corrected"] == "Yesterday I went there. He likes it."
           and sorted(x["corrected"] for x in e["corrections"]) == ["He likes", "go there"] and e["comment"]
           and e["topic"] == "today" and "今日あったこと" in fake.last_coach[0], str(e))
     check("API: 英作文は 3 語以上・2000 字まで", c.post("/api/learn/write", json={"text": "Hi there"}).status_code == 400
@@ -4406,6 +4409,355 @@ def test_local_mode(tmp: str) -> None:
                                                                    "Hi, I'm Ken."))
 
 
+def test_local_mode2(tmp: str) -> None:
+    """ローカル版の充実(第 2 弾): 答えを読む・知っていること・季節の行事・相談・言葉の質問・ゲーム・文法・質問箱・読み物・
+    画面・道具。日付を決めて確かめる(季節の行事が入らない 5 月 20 日)。"""
+    print("[local mode 2]")
+    import io as _io
+    import random as _random
+    from contextlib import redirect_stdout
+
+    from talk import grammar
+    from talk import learn as lr
+    from talk import learn_ai as la
+    from talk import learn_content as lc
+    from talk import local_answer as lans
+    from talk import local_games as lg
+    from talk import local_ja as lj
+    from talk import local_know as lk
+    from talk import local_talk as lt
+    from talk import local_teach as lte
+    from talk import local_words as lw
+    from talk.local_llm import STATE_VERSION, LocalLLM
+
+    os.makedirs(tmp, exist_ok=True)
+    base = {"navi": "Rock", "user": "Ken", "likes": "", "catch": [], "mood": "", "max": 3, "text": "", "date": "2026-05-20"}
+
+    def talk(*lines: str, seed: int = 1, **kw: object) -> list:
+        lo = LocalLLM(seed=seed)
+        ctx = {**base, **kw}
+        return [lo.respond(x, ctx, []) for x in lines]
+
+    def one(line: str, **kw: object) -> str:
+        return talk(line, **kw)[0]
+
+    # --- 習慣・時刻・仕事・英語の悩み(言われたことは聞き返さない)---
+    r = one("I go jogging every morning.")
+    check("会話2: 習慣をほめて、知っていることをひとこと・場所を聞く", "That's a great habit." in r
+          and "Where do you usually go jogging?" in r and "What do you do every morning?" not in r, r)
+    r = one("I usually get up at 6.")
+    check("会話2: 起きる時刻を言ったら、時刻に反応する(When do you wake up? と聞き返さない)",
+          "That's a good time to get up." in r and "wake up?" not in r, r)
+    check("会話2: 寝る時刻にも反応する", "That's a good time to go to bed." in one("I go to bed at 11."))
+    r = one("I work from home.")
+    check("会話2: 在宅勤務に反応する(働いているか学生かを聞き返さない)", "you work from home!" in r
+          and "Do you work, or are you a student?" not in r, r)
+    check("会話2: 2 語の仕事(software engineer)も仕事として受け取る",
+          one("I'm a software engineer.").startswith("Oh, you're a software engineer!"))
+    ck = [k for k, _ in lans.covered_keys("I made a mistake at work today.")]
+    check("会話2: 「at work」「my boss」も働いている印にする(働いているか学生かを聞き返さない。want to work は別)",
+          "work_or_study" in ck and "work_or_study" in [k for k, _ in lans.covered_keys("My boss is so strict.")]
+          and not lans.covered_keys("I want to work abroad."), str(ck))
+    r = one("My English is bad.")
+    check("会話2: 英語の悩みには、はげます", "you're getting better every day" in r, r)
+    r = one("I stayed home.")
+    check("会話2: 家にいた → のんびり・家で何をしたか", "Staying home sounds relaxing!" in r and "What did you do at home?" in r, r)
+    r = one("I'm reading Harry Potter.")
+    check("会話2: 読んでいる本を知っていれば、ひとこと(本を読むかを聞き返さない)",
+          "Harry Potter is a classic!" in r and "Do you read books?" not in r, r)
+    r = one("I've been studying English for two years.")
+    check("会話2: 「〜し続けている」をほめる", "Keep it up!" in r, r)
+
+    # --- 体調・困ったこと・よい知らせ(調子の合わない反応をしない)---
+    r = one("I had a fight with my friend.")
+    check("会話2: けんかは食べ物にしない(Yum と言わない)", "Yum" not in r and "make up" in r, r)
+    r = one("I have a headache.")
+    check("会話2: 頭痛を「はい」と読まない・運動の話にしない", "headache goes away" in r and "exercise" not in r, r)
+    check("会話2: かぜ → お大事に", "take care" in one("I caught a cold."))
+    check("会話2: 眠れない → ひとつ工夫を", "warm milk" in one("I can't sleep."))
+    busy = [one(t) for t in ("My boss gave me a lot of work today.", "I had so much homework yesterday.",
+                             "I worked late last night.")]
+    check("会話2: 忙しい話(仕事・宿題がたくさん・遅くまで働いた)に「Nice!」「Sounds good!」と言わない",
+          busy[0].startswith("That sounds like a lot of work!") and busy[1].startswith("That sounds like a lot of work!")
+          and busy[2].startswith("You worked so hard! You must be tired.")
+          and not any(re.search(r"\b(?:Nice|Great|Sounds good)\b", b) for b in busy)
+          and "a lot of work" not in one("I don't have a lot of work today."), str(busy))
+    bad = [one(t) for t in ("It rained all day.", "My computer crashed.", "My train was crowded.",
+                            "I got a bad score on my test.", "My friend moved away.")]
+    check("会話2: よくないこと(雨ばかり・こわれた・満員電車・悪い点・友だちが遠くへ)に、明るい返事(Nice! / Oh, cool!)をしない",
+          bad[0].startswith("Oh no, that's a lot of rain!") and bad[1].startswith("Oh no! That's too bad.")
+          and bad[2].startswith("Ugh, crowded trains") and bad[3].startswith("Oh no. Don't be too hard on yourself.")
+          and bad[4].startswith("Oh, that's sad. You must miss your friend.")
+          and not any(re.search(r"\b(?:Nice|Cool|Great|Ooh)\b", b) for b in bad), str(bad))
+    r = one("I'm moving next month.")
+    r2 = one("I'm going on a business trip next week.")
+    check("会話2: 近い予定の進行形(I'm moving next month.)は予定として受ける(right now? Nice! と言わない)",
+          r.startswith("Oh, you're moving next month? That's a big change!") and "right now" not in r
+          and "business trip next week? Have a great trip!" in r2, str([r, r2]))
+    happy = [one(t) for t in ("I made a new friend.", "Our team won!", "It's my day off today.")]
+    check("会話2: うれしいこと(新しい友だち・チームが勝った・休み)を食べ物にせず、お祝いの質問もしない",
+          happy[0].startswith("That's wonderful! New friends") and happy[1].startswith("Yay!")
+          and happy[2].startswith("Nice! Enjoy your day off!")
+          and not any(re.search(r"\b(?:Yum|eat|celebrate)\b", h) for h in happy), str(happy))
+    negs = [one(t) for t in ("I can't eat natto.", "I didn't go anywhere.", "I never cook.")]
+    check("会話2: できないこと(I can't swim.)だけに「いつかやってみたい?」・I can't wait! → わくわく・"
+          "I can't decide what to eat. → おすすめ・打ち消しの文の相づちに Nice! を使わない",
+          "Would you like to try someday?" in one("I can't swim.") and one("I can't wait!").startswith("I can tell you're excited!")
+          and one("I can't decide what to eat.").startswith("How about")
+          and not any(re.search(r"\b(?:Nice|Sounds good|Oh, cool|Great)\b", n) or "try someday" in n for n in negs), str(negs))
+    r = one("I cooked dinner for my family.")
+    v = one("I made a video.")
+    check("会話2: 料理を作ってあげた → 何を作ったか(ヒントも)・食べ物でないものを作った話を食べ物にしない",
+          "That's so nice! What did you make?" in r and lt.answer_hints(r)[0]["en"] == "I made ___."
+          and not re.search(r"\b(?:Yum|eat)\b", v), str([r, v]))
+    check("会話2: 昇進 → おめでとう", one("I got a promotion!").startswith("Congratulations on your promotion!"))
+    check("会話2: 誕生日 → Happy birthday", one("Today is my birthday!").startswith("Happy birthday!"))
+    r = one("I want to quit my job.")
+    check("会話2: 仕事をやめたい → 大きな決断・大丈夫?(Have a great trip! にしない)", "big decision" in r
+          and "Is everything okay?" in r, r)
+    r = one("I want to live abroad.")
+    check("会話2: 海外に住みたい → 大きな夢(旅行の話にしない)", "big dream" in r and "trip" not in r, r)
+    r = one("I'm thinking about moving to Tokyo.")
+    check("会話2: 引っ越しを考えている", "thinking about moving to Tokyo? That's exciting!" in r, r)
+    r = talk("My boss is terrible.", "Yes.")
+    check("会話2: 人の悪口・つらい話 → 話を聞こうか?・はい → 聞くよ(質問を重ねない)",
+          "Do you want to talk about it?" in r[0] and r[1] == "Of course. I'm listening.", str(r))
+    check("会話2: 話を聞こうか?・いいえ → ここにいるよ", talk("My boss is terrible.", "No.")[1] == "Okay. I'm here if you need me.")
+    r = one("Should I quit my job?")
+    check("会話2: 迷いの相談 → 背中を押して、心配なことを聞く", "Is there anything you're worried about?" in r, r)
+
+    # --- 好み・家族・評価の文 ---
+    check("会話2: 家族の好き(My son likes soccer.)", "your son likes soccer!" in one("My son likes soccer."))
+    r = one("I play the guitar.")
+    check("会話2: 楽器を弾く → どれくらい続けているか", "you play the guitar!" in r and "How long have you been playing?" in r, r)
+    check("会話2: A より B が好き(prefer)", "you prefer cats to dogs!" in one("I prefer cats to dogs."))
+    r = one("My favorite singer is Taylor Swift.")
+    check("会話2: 好きな人は it でなく名前で聞く", "What do you like about Taylor Swift?" in r, r)
+    r = one("I watched a movie yesterday. It was really boring.")
+    check("会話2: 2 つ目の文(つまらなかった)も読む(Was it good? と聞かない)", "it was boring?" in r and "Was it good?" not in r, r)
+    check("会話2: 自分の猫がかわいい → 名前を聞く", "What's its name?" in one("My cat is so cute."))
+    r = one("I live in Yokohama.")
+    check("会話2: 住んでいる町を知っていれば、ひとこと", "you live in Yokohama!" in r and "Chinatown" in r, r)
+
+    # --- 相づち・はい/いいえ・覚えていること ---
+    check("会話2: 「Maybe.」は Nice! にしない", one("Maybe.").startswith("Maybe? That's okay!"))
+    check("会話2: 考え中(Hmm, let me think.)には待つ", one("Hmm, let me think.") == "Take your time.")
+    r = one("I'm good, thanks. And you?")
+    check("会話2: And you? にはナビ自身の調子で答える", r.startswith("Good to hear!") and "Me?" in r, r)
+    check("会話2: 名前を覚えているか聞かれたら答える", "You're Ken." in one("Do you remember my name?"))
+    r = talk("I go to bed at 11.", "Nothing much.")[1]
+    check("会話2: 「ない」の答えのあとに、前の質問を受ける質問(How did you get into it?)をしない",
+          "How did you get into it?" not in r and r.startswith("That's okay!"), r)
+    r = talk("I go to bed at 11.", "Nothing much.", "Yes.")[2]
+    check("会話2: はいの答えのくり返しで any を some に(try any new hobbies → some)", "any" not in r.split("!")[0], r)
+    lo = LocalLLM(seed=1)
+    lo.asked = ["How often do you eat it?"]
+    check("会話2: 同じような質問(How often do you eat it? と Do you eat it often?)を続けない",
+          lo._similar_asked("Do you eat it often?") and not lo._similar_asked("What's your favorite food?"))
+
+    # --- 短い答えを読む(local_answer)---
+    a = lans.react("What's your favorite food?", "Sushi.")
+    check("答え: 食べ物の答えに、知っていることでひとこと", a and a["known"] and a["react"][0][0].startswith("Oh, sushi!"), str(a))
+    a = lans.react("Where do you want to go?", "Hawaii!")
+    check("答え: 行きたい場所 → そこで何をしたいか", a and a["q"] and "do there" in a["q"][0], str(a))
+    a = lans.react("Do you have any pets?", "Yes, a dog.")
+    check("答え: Yes, a dog. → 犬を飼っている・名前を聞く(you have any pets にしない)",
+          a and a["react"][0][0].startswith("Oh, you have a dog!") and a["q"] and "name" in a["q"][0], str(a))
+    a = lans.react("What do you like to do in your free time?", "Food.")
+    check("答え: 文の始めの大文字は小文字に(Oh, food!)", a and a["react"][0][0].startswith("Oh, food!"), str(a))
+    check("答え: 「I am agree」の a を冠詞と読まない・文の答えは短い答えにしない",
+          lans.value_of("I am agree with you.") == "" and lans.value_of("I work from home.") == "")
+    a = lans.react("What's your favorite food?", "6")
+    check("答え: 数だけの答えを食べ物にしない", not a or "6" not in a["react"][0][0], str(a))
+    check("答え: 43 種類の答え(食べ物・場所・時刻・回数・人・理由…)", len(lans.SLOTS) >= 40, str(len(lans.SLOTS)))
+
+    # --- 知っていること・季節の行事 ---
+    check("知っていること: 食べ物 70・場所 80(47 都道府県と世界)以上・16 種類", len(lk.FOODS) >= 70 and len(lk.PLACES) >= 80
+          and len(lk.TABLES) >= 16, str((len(lk.FOODS), len(lk.PLACES))))
+    check("知っていること: 47 都道府県がそろう", all(lk.lookup("place", p) for p in (
+        "Hokkaido", "Aomori", "Okinawa", "Kagoshima", "Tottori", "Shimane", "Kochi", "Tochigi", "Saga", "Yamanashi")))
+    check("季節の行事: 18 の行事と日付の窓", len(lk.EVENTS) >= 18 and [e["id"] for e in lk.events_on(12, 5)] == ["christmas"]
+          and lk.events_on(5, 20) == [])
+    r = one("Merry Christmas!")
+    check("季節の行事: 時期でないあいさつには「まだ先だよ」", "still a long way off" in r, r)
+    r = one("Merry Christmas!", date="2026-12-05")
+    check("季節の行事: 時期のあいさつには、あいさつを返して予定を聞く", r.startswith("Merry Christmas!") and "plans" in r, r)
+    r = one("Happy new year!", date="2026-01-01")
+    check("季節の行事: 元日 → 今年の目標", r.startswith("Happy New Year!") and "goal for this year" in r, r)
+
+    # --- おすすめ・相談 ---
+    r = talk("Can you recommend something?", "Food.")
+    check("おすすめ: 何のおすすめかを聞いて(できないと言わない)、答えに合わせてすすめる",
+          "What kind of recommendations?" in r[0] and "can't" not in r[0] and r[1].startswith("How about"), str(r))
+    check("おすすめ: レストランをすすめて → 食べ物", one("Can you recommend a good restaurant?").startswith("How about"))
+    hs = [h["en"] for h in lt.answer_hints(r[0])] + [h["en"] for h in lt.answer_hints(one("Let's play a game!"))]
+    r2 = talk("Let's play a game!", "How about riddles?")
+    check("答え方のヒント: 3 つ以上から選ぶ質問に「I like both!」を出さない(How about ___? で答えられる)",
+          "I like both!" not in hs and hs.count("How about ___?") == 2 and r2[1].startswith("Here's a riddle"), str(hs + r2))
+    r = talk("Quiz me!", "I'm hungry.")
+    check("ゲーム: クイズの途中の関係ない話(I'm hungry.)は答えにせず、ゲームを休んで話す",
+          r[1].startswith("Okay, let's take a break from the game.") and "eat" in r[1], str(r))
+
+    # --- 会話の中の言葉の質問 ---
+    check("言葉: ちがい(see と watch)", "\"See\" means" in one("What's the difference between see and watch?"))
+    check("言葉: 過去形", "\"went\"" in one("What's the past tense of go?"))
+    check("言葉: 反対の言葉", "\"cold\"" in one("What's the opposite of hot?"))
+    check("言葉: 発音(大文字が強いところ)", "KUMF-ter-bul" in one("How do you pronounce comfortable?"))
+    check("言葉: 上達のコツは 2 つ", "Another tip:" in one("How can I improve my English?"))
+    check("言葉: 言い回しの意味(awkward)", "気まずい" in one("What does awkward mean?"))
+    check("言葉: 不規則動詞 120・反対の言葉 250・発音 80・ちがい 34 以上", len(lw.IRREGULAR_VERBS) >= 120
+          and len(lw.ANTONYMS) >= 250 and len(lw.PRONOUNCE) >= 80 and len(lw.DIFFERENCES) >= 34 and len(lw.MEANINGS) >= 50)
+    check("言葉: 知らない語に作った過去形を言わない", lw.verb_forms("xyzzy") is None and lw.answer("xyzzy の過去形") is None)
+
+    # --- ゲーム ---
+    r = talk("Let's play 20 questions!", "Is it an animal?", "Can it fly?", "Is it a penguin?")
+    check("ゲーム: 20 の質問(はい・いいえで答え、当てたら何問で当てたか)", r[1] == "Yes! That's question 1."
+          and r[2] == "No. That's question 2." and r[3].startswith("You got it! It's a penguin!"), str(r))
+    r = talk("Tell me a riddle!", "A needle!")
+    check("ゲーム: なぞなぞ(答えのゆれも正解)", r[1].startswith("That's right!"), str(r))
+    r = talk("Let's play unscramble!", "hint")
+    check("ゲーム: ならべかえ(ヒントは日本語の意味)", r[1].startswith("Hint: it means"), str(r))
+    check("ゲーム: 「不規則動詞のクイズ」は過去形のクイズ", "past tense of" in one("Quiz me on irregular verbs!"))
+    r = talk("Give me a tongue twister!", "She sells seashells by the seashore.")
+    check("ゲーム: 早口言葉で別の早口言葉を言ったら、ほめて今の早口言葉にもどる(ゲームを終えない)",
+          "different tongue twister" in r[1] and "break from the game" not in r[1], str(r))
+    check("ゲーム: なぞなぞ 20・早口言葉 15・20 の質問 30 以上・クイズ 4 種類", len(lg.RIDDLES) >= 20 and len(lg.TWISTERS) >= 15
+          and len(lg.THINGS) >= 30 and len(lg.QUIZ_KINDS) == 4)
+    check("ゲーム: ジョーク 40・「どっちがいい?」30", len(lt.JOKES) >= 40 and len(lt.RATHER) >= 30)
+    check("ゲーム: 「Would you rather?」で質問する", one("Would you rather?").startswith("Would you rather"))
+    r = talk("Would you rather?", "The sunset.")
+    check("ゲーム: 「どっちがいい?」の答えに、理由は 1 回だけ聞く", r[1] == "Good choice! Why's that?", str(r))
+    r = talk("Let's play 20 questions!", "What should I ask?", "Is it an animal?")
+    check("ゲーム: 遊び方を聞かれたら説明して、ゲームを続ける(ゲームを終えない)",
+          r[1].startswith("Ask me yes-or-no questions") and r[2] == "Yes! That's question 1.", str(r))
+    check("会話2: 間違えた → だれでも間違える", "Everyone makes mistakes" in one("I made a mistake.")
+          and "I hope you got there okay." in one("The train was late."))
+
+    # --- 日本語 → 英語・翻訳 ---
+    check("日本語: おやすみ → Good night.(休みにしない)", "\"Good night.\"" in one("おやすみ"))
+    check("日本語: もったいない → What a waste!", "\"What a waste!\"" in one("もったいない"))
+    check("翻訳: 季節の読み物の文も訳せる", lj.sentence_ja("Today I went to see the cherry blossoms with my friends.")
+          == "今日は友だちとお花見に行きました。")
+    _new_en = [en for mod in (lg, lk, lans, lw) for en in mod.english_lines()]
+    _no_ja = [en for en in _new_en if not lj.sentence_ja(en)]
+    check(f"翻訳: ナビの新しい文({len(_new_en)} 文。ゲーム・知っていること・答え・言葉)はすべて日本語訳つき",
+          len(_new_en) > 300 and not _no_ja, str(_no_ja[:3]))
+    _bad_en = [(en, grammar.check(en, 3)) for en in _new_en if grammar.check(en, 3)]
+    check("文法: ナビの新しい文に、決まりの指摘が出ない", not _bad_en, str(_bad_en[:3]))
+
+    # --- 文法(第 2 弾)---
+    pairs = [("We was happy.", "We were happy."), ("Yesterday I go to the park.", "Yesterday I went to the park."),
+             ("It was so crowd.", "It was so crowded."), ("I born in Osaka.", "I was born in Osaka."), ("Let's going!", "Let's go!"),
+             ("I went to home.", "I went home."), ("Do you can swim?", "Can you swim?"), ("They is my friends.", "They are my friends."),
+             ("I has a dog.", "I have a dog."), ("I'm look forward to it.", "I'm looking forward to it."),
+             ("I don't have no money.", "I don't have any money."), ("I went there during three days.", "I went there for three days."),
+             ("Can I have a question?", "Can I ask a question?"), ("Its very cold today.", "It's very cold today."),
+             ("I went to there.", "I went there.")]
+    bad = [(a, grammar.fix(a)) for a, want in pairs if grammar.fix(a) != want]
+    check(f"文法2: 新しい決まり({len(pairs)} 文)", not bad, str(bad))
+    check("文法2: 正しい文(If I were you・hometown・home page)を間違いにしない",
+          not any(grammar.check(x) for x in ("If I were you, I would go.", "I like my hometown.", "Check the home page.",
+                                              "As it were, we were lucky.", "I wish I were taller.")))
+    check("文法2: 大文字の決まりは添削と質問箱だけ(会話の言い直しでは見ない)", grammar.check("i like english.") == []
+          and grammar.fix("i like english. but its difficult.", case=True) == "I like English. But it's difficult.")
+    check("文法2: 曜日・月の名前は大文字に(may・march はそのまま)",
+          grammar.fix("We met on monday in june.", case=True) == "We met on Monday in June."
+          and grammar.fix("You may go.", case=True) == "You may go.")
+    check("文法2: 決まりは 165 個以上", len(grammar.RULES) >= 165, str(len(grammar.RULES)))
+
+    # --- 英作文の添削 ---
+    sysw = lr.write_system("Navi", "A2", "free", "日本語")
+    c = lte.coach(sysw, "Hi Lisa,\nThank you for your email. I'm fine. I started a new job last month. It's busy, but I'm happy.\n"
+                        "Best,\nKen")
+    check("添削2: メールの形(宛名・結び)をほめる", c.comment.startswith("Thanks for the email!") and "メールの形" in c.good_points[0],
+          str((c.comment, c.good_points)))
+    c = lte.coach(sysw, "i like english. but its difficult for me.")
+    check("添削2: 大文字・its も直し、英語の悩みにははげます", c.corrected_text == "I like English. But it's difficult for me."
+          and "making progress" in c.comment, str((c.corrected_text, c.comment)))
+
+    # --- 質問箱(第 2 弾)---
+    def ans(q: str) -> str:
+        return lte.ask(q, "").answer
+
+    check("質問箱2: 過去形・反対・発音・複数形・似た言葉(日本語の聞き方)", "went" in ans("go の過去形") and "cold" in ans("hot の反対")
+          and "KUMF" in ans("comfortable の発音") and "mice" in ans("mouse の複数形") and "glad" in ans("happy の類義語"))
+    check("質問箱2: 英語の質問に、関係ない文法レッスンを返さない(発音の質問に in/on/at を返さない)",
+          "KUMF" in ans("How do you pronounce comfortable?") and " in / on / at" not in ans("How do you pronounce comfortable?"))
+    check("質問箱2: 例文・ちがい・上達のしかた", "Although" in ans("although の例文") and "make" in ans("make と do の違いは?")
+          and "毎日" in ans("英語が上達するには?"))
+    check("質問箱2: よくある質問は 54 問(メール・used to・もったいない・しょうがない…)", len(lte.FAQ) >= 54
+          and "宛名" in ans("英語のメールの書き方は?") and "It can't be helped." in ans("「しょうがない」は英語で?"), str(len(lte.FAQ)))
+    check("質問箱2: 言い回しの意味の表(awkward)", "気まずい" in ans("What does 'awkward' mean?"))
+    check("質問箱2: 「an hour なのはなぜ?」に a / an の説明", "an hour" in ans("Why is it 'an hour'?"))
+
+    # --- ロールプレイのヒント ---
+    sc = lc.scenario_by_id("cafe")
+    sys_cafe = lr.roleplay_system("Navi", "A2", sc["title"], sc["desc"], sc["role"], [st["task"] for st in sc["steps"]])
+    start = [{"role": "user", "content": "[The role-play starts now. Say your first line as clerk.]"}]
+    first = lte.roleplay_reply(sys_cafe, start)
+    hints = [lte.roleplay_reply(sys_cafe, start + [{"role": "assistant", "content": first}, {"role": "user", "content": x}])
+             for x in ("Can you give me a hint?", "What should I say?", "ヒント", "I'm stuck.")]
+    check("ロールプレイ2: ヒントを頼むと、台本のお手本で言い方を教える", all(h.startswith("Here's a hint: you can say \"") for h in hints),
+          str(hints))
+
+    # --- 読み物(季節)---
+    seasonal = [x for x in lte.READINGS if x.get("months")]
+    check("読み物2: 季節の読み物 6 本(お花見・夏祭り・紅葉・クリスマス・お正月・バレンタイン)・全部で 44 本以上",
+          len(seasonal) == 6 and len(lte.all_readings()) >= 44, str(len(lte.all_readings())))
+
+    def pick(topic: str, kind: str, level: str = "A2") -> str:
+        return lte.reading_from(la.reading_system("Navi", level, kind, False, "日本語"), la.reading_prompt(topic, kind, [], []), [],
+                                _random.Random(1)).title
+
+    check("読み物2: 季節の行事の日本語(クリスマス・お正月・紅葉・夏祭り)で選ぶ",
+          [pick("クリスマス", "article"), pick("お正月", "dialog", "A1"), pick("紅葉", "email"), pick("夏祭り", "story")]
+          == ["Christmas in Japan and Around the World", "Happy New Year!", "Autumn Leaves in Kyoto", "The Summer Festival"])
+    check("読み物2: 話題がなければ、その季節の読み物を選びやすい(レベルが 2 つ離れたものは選ばない)",
+          lte.pick_reading("A2", "article", rng=_random.Random(0), month=12)["id"] == "xmas"
+          and lte.pick_reading("A1", "article", rng=_random.Random(0), month=12)["id"] != "xmas"
+          and lte.pick_reading("A2", "article", rng=_random.Random(0))["id"] != "xmas")
+
+    # --- 会話の流れの保存(版 2)---
+    lo = LocalLLM(seed=1)
+    lo.respond("Quiz me!", base, [])
+    lo.respond("I give up.", base, [])
+    st = lo.state()
+    check("保存2: 版 2(ゲームの点数・話してくれたこと・季節の行事を保存)", STATE_VERSION == 2 and st["version"] == 2
+          and {"scores", "covered", "notes", "events_asked", "depth"} <= set(st) and st["scores"].get("quiz") == [0, 1], str(st.get("scores")))
+
+    # --- 画面 ---
+    web = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "talk", "web")
+    chat_js = open(os.path.join(web, "assets", "chat.js"), encoding="utf-8").read()
+    index = open(os.path.join(web, "index.html"), encoding="utf-8").read()
+    settings = open(os.path.join(web, "settings.html"), encoding="utf-8").read()
+    check("画面2: ローカル版の遊び・頼みごとのボタン(押すと英語の頼み方を送る・設定で止められる)",
+          "setupQuick" in chat_js and "\"Tell me a joke!\"" in chat_js and "\"Let's play word chain!\"" in chat_js
+          and 'id="quickRow"' in index and 'id="quickToggle"' in settings)
+    quick = chat_js.split("const QUICK = [", 1)[1].split("];", 1)[0] if "const QUICK = [" in chat_js else ""
+    sent = re.findall(r'\["[^"]+", "([^"]+)"\]', quick)
+    replies = {en: one(en) for en in sent}
+    check(f"画面2: ボタンで送る {len(sent)} 文に、ローカル版がきちんと応える(わからない・できないと言わない)",
+          len(sent) >= 9 and all(rp and "can't" not in rp and "Oh, really?" not in rp for rp in replies.values()), str(replies))
+
+    # --- ターミナルの道具 ---
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import talk_local_chat
+
+    lines = os.path.join(tmp, "lines.txt")
+    with open(lines, "w", encoding="utf-8") as f:
+        f.write("# コメント\nHi!\n---\nQuiz me!\n")
+    buf = _io.StringIO()
+    with redirect_stdout(buf):
+        talk_local_chat.main(["--probe", lines])
+        talk_local_chat.main(["--answers"])
+        talk_local_chat.know("sushi")
+        talk_local_chat.main(["--stats"])
+    out = buf.getvalue()
+    check("道具2: --probe(--- で新しい会話)・--answers(120 問)・/know・材料の数(ゲーム・知っていること)",
+          "U: Hi!" in out and "-----" in out and "U: Quiz me!" in out and "質問 120 問" in out and "おすし" in out
+          and "なぞなぞ" in out and "知っていること" in out, out[-400:])
+
+
 def main() -> None:
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -4438,6 +4790,7 @@ def main() -> None:
         test_navi_growth(os.path.join(tmp, "t"))
         test_navi_growth2(os.path.join(tmp, "t"))
         test_local_mode(os.path.join(tmp, "u"))
+        test_local_mode2(os.path.join(tmp, "v"))
     finally:
         time.sleep(0.2)
         shutil.rmtree(tmp, ignore_errors=True)
