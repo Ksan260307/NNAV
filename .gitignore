@@ -6,3 +6,4 @@ navi_vocab.json
 navi_tensors.pt
 .venv/
 talk_data*/
+android/out/

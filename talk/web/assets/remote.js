@@ -646,6 +646,9 @@ function spoken(id) {
   if (id) post("/api/remote/spoken", { id }).catch(() => {});
 }
 
+// ほかのアプリ(API)と、スマホのアプリでの会話は、表示だけ(声は、そのアプリが出す)
+const elsewhere = (ev) => ev.origin === "api" || ev.origin === "app";
+
 function onEvent(ev) {
   switch (ev.type) {
     case "chat_user": {
@@ -674,8 +677,7 @@ function onEvent(ev) {
         S.streamId = ev.id;
       }
       S.streamEl.querySelector(".bubble").textContent += ev.text;
-      // ほかのアプリ(API)からの会話は表示だけ(声はそのアプリが出す)
-      if (tts.enabled && tts.unlocked && ev.origin !== "api") { S.speaking = true; markReading(S.streamEl); tts.feed(ev.text); }
+      if (tts.enabled && tts.unlocked && !elsewhere(ev)) { S.speaking = true; markReading(S.streamEl); tts.feed(ev.text); }
       scrollDown();
       break;
     case "chat_done": {
@@ -688,7 +690,7 @@ function onEvent(ev) {
       addActions(w);
       S.streamEl = null;
       if (S.set.autoTr) toggleTranslation(w);
-      if (ev.origin === "api") {
+      if (elsewhere(ev)) {
         // 表示だけ
       } else if (tts.enabled && tts.unlocked) {
         S.speakId = ev.id;

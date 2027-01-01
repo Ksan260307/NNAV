@@ -12,7 +12,7 @@
     <div class="avatar" id="avatar" aria-hidden="true"><span class="eye"></span><span class="eye"></span></div>
     <button type="button" class="who navi-pick" id="naviPick" title="ナビを切り替える・新しいナビを作る"><strong id="naviName">Navi</strong><span class="caret" aria-hidden="true">▾</span></button>
     <nav class="nav">
-      <button class="icon-btn" id="remoteBtn" type="button" title="スマホをコントローラーにする(QR コード)">📱</button>
+      <button class="icon-btn" id="remoteBtn" type="button" title="スマホで使う(QR コード)">📱</button>
       <button class="icon-btn" id="ttsQuick" type="button" title="読み上げ ON/OFF">🔊</button>
       <a class="icon-btn" href="learn.html" title="英語の練習(復習カード・発音・ロールプレイ)">学ぶ</a>
       <a class="icon-btn" href="growth.html">成長</a>
@@ -41,7 +41,31 @@
 </div>
 <dialog class="dlg" id="remoteDlg">
   <div class="dlg-body">
-    <h2>スマホをコントローラーにする</h2>
+    <h2>スマホで使う</h2>
+    <section id="appBox">
+      <h3>アプリで話す <span class="muted small">スマホのマイクと声で、どこでも</span></h3>
+      <div id="appOff">
+        <p class="small">スマホのアプリを、この PC のナビとつなぎます。会話・記憶・学習は、この PC と同じものを使います。</p>
+        <button class="primary" id="appStart" type="button">アプリとつなぐ</button>
+        <p class="muted small">押すと、家の Wi-Fi と Tailscale の側に、アプリ専用の口を開きます。やりとりは暗号にします。</p>
+      </div>
+      <div id="appOn" hidden>
+        <div class="qr" id="appQr"></div>
+        <ol>
+          <li>機器パネルの「配る」の QR コードから、スマホにアプリを入れる(はじめの 1 回だけ)</li>
+          <li>この QR コードを、同じ Wi-Fi のスマホのカメラで読み取る</li>
+          <li>「アプリを開いてつなぐ」→「つなぐ」を押す</li>
+        </ol>
+        <p class="small" id="appLast" role="status"></p>
+        <div class="dlg-actions">
+          <button class="icon-btn" id="appRenew" type="button">QR を作り直す</button>
+          <button class="icon-btn" id="appStop" type="button">アプリからつなげないようにする</button>
+        </div>
+      </div>
+      <p class="small app-error" id="appError" hidden></p>
+    </section>
+    <details class="remote-old">
+    <summary>スマホをリモコンにする <span class="muted small">アプリなし。マイクはこの PC のものを使います</span></summary>
     <div id="remoteOn" hidden>
       <div class="qr" id="qrBox"></div>
       <ol>
@@ -58,6 +82,7 @@
       <p><code>python talk_main.py --remote</code></p>
       <p class="muted small">いつも使うなら <code>talk_data/config.json</code> の <code>remote_enabled</code> を <code>true</code> にします。初回は Windows のファイアウォールの確認が出るので、「プライベート ネットワーク」を許可してください。</p>
     </div>
+    </details>
     <div class="dlg-actions">
       <button class="icon-btn" id="qrReissue" type="button" hidden>QR を作り直す</button>
       <button class="primary" id="remoteClose" type="button">閉じる</button>

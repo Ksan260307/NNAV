@@ -92,6 +92,10 @@ Pages から開いた場合は、画面がこの PC のサーバ (http://127.0.0
   GET  /api/apikeys・POST /api/apikeys・POST /api/apikeys/{id}/delete・POST /api/apikeys/settings  [PC のみ] キーの管理
   GET  /api/remote/events    [スマホ] 会話とマイク状態の変化を SSE で受け取る
 
+  スマホのアプリ(app_link.py。会話画面の 📱 で ON にしたときだけ、port + 1000 の口で答える。中身は暗号)
+  GET  /api/app              [PC のみ] つなぐ口の様子と QR コード
+  POST /api/app              [PC のみ] {"on"} 口を開ける・閉める / {"renew": true} 合言葉を作り直す
+
 安全のため、別オリジンからの接続は allowed_origins に書いたものだけ許可し、
 Host ヘッダは 127.0.0.1 / localhost のみ受け付ける(DNS リバインディング対策)。
 LAN (スマホ) からは、合言葉の Cookie があるときにコントローラー用の画面と API だけ開ける。
@@ -100,6 +104,7 @@ LAN (スマホ) からは、合言葉の Cookie があるときにコントロ�
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import mimetypes
 import os
@@ -121,6 +126,7 @@ from . import hearing
 from . import persona
 from . import voice_catalog
 from .api import CharacterAPI
+from .app_link import AppLink
 from .learn import mount_learning
 from .memory_api import mount_memory
 from .navis import NaviHub, mount_navis
@@ -132,7 +138,7 @@ from .remote import COOKIE, COOKIE_MAX_AGE, RemoteHub, is_loopback
 # 画面 (talk/web) が使う API の版。画面が新しい API を使うようにしたら上げる(common.js の API_VERSION と同じ値)。
 # 画面のファイルは毎回ディスクから読まれるので、コードを更新してサーバを起動し直さないと
 # 「新しい画面 + 古いサーバ」になる。画面はこの値を見て「サーバを起動し直して」と案内する。
-API_VERSION = 16
+API_VERSION = 17
 LOOPBACK_NAMES = {"127.0.0.1", "localhost", "::1"}
 REMOTE_PC_ONLY = {"/api/remote/info", "/api/remote/reissue", "/api/remote/pc", "/api/remote/interim"}
 REMOTE_EVENTS = {"chat_user", "chat_delta", "chat_done", "chat_error", "proactive", "mic_state",
@@ -186,6 +192,11 @@ class MicIn(BaseModel):
 
 class HelloIn(BaseModel):
     speaker: bool = True
+
+
+class AppIn(BaseModel):
+    on: Optional[bool] = None
+    renew: bool = False
 
 
 class InterimIn(BaseModel):
@@ -249,7 +260,19 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
     hub = NaviHub.wrap(navi)
     navi = hub  # type: ignore[assignment]
     cfg = hub.base                            # 設定は全体のもの(ナビごとのファイルは各ナビが持つ)
-    app = FastAPI(title="Navi English Talk")
+    link = AppLink(cfg)                       # スマホのアプリとつなぐ口 (app_link.py)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        await link.start()
+        try:
+            yield
+        finally:
+            await link.stop()
+
+    app = FastAPI(title="Navi English Talk", lifespan=lifespan)
+    link.app = app
+    app.state.link = link
     if studio is not None and hasattr(studio, "on_event"):
         studio.on_event = navi.bus.publish        # ダウンロードの進み具合を設定画面へ
 
@@ -506,7 +529,7 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
         return {"ok": True}
 
     @app.post("/api/chat")
-    def chat(body: ChatIn) -> StreamingResponse:
+    def chat(body: ChatIn, request: Request) -> StreamingResponse:
         text = body.text.strip()
         if not text:
             raise HTTPException(400, "empty message")
@@ -516,12 +539,32 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
         heard = {k: v for k, v in (body.heard or {}).items()
                  if k in ("engine", "model", "chrome", "lid", "original", "maybe_japanese", "unsure")
                  and isinstance(v, str)}
+        origin = "app" if request.scope.get("navi_app") else "pc"     # どちらの画面から送ったか
 
-        def gen():
-            for ev in navi.chat(text, source, alts=alts, segments=segments, overlap=body.overlap,
-                                heard=heard):
+        def talk():
+            for ev in navi.chat(text, source, alts=alts, origin=origin, segments=segments,
+                                overlap=body.overlap, heard=heard):
                 if ev["type"] == "user" and heard.get("lid"):
                     hearlog.update(heard["lid"], final=ev["text"])
+                yield ev
+
+        def to_the_end():
+            """スマホは途中で電波や画面が切れることがある。返事は最後まで作って、会話に残す"""
+            line: queue.Queue = queue.Queue()
+
+            def run() -> None:
+                try:
+                    for ev in talk():
+                        line.put(ev)
+                finally:
+                    line.put(None)
+
+            threading.Thread(target=run, name="navi-app-chat", daemon=True).start()
+            while (ev := line.get()) is not None:
+                yield ev
+
+        def gen():
+            for ev in (to_the_end() if origin == "app" else talk()):
                 yield _sse(ev)
 
         return StreamingResponse(gen(), media_type="text/event-stream",
@@ -842,6 +885,22 @@ def create_app(navi: TalkNavi, trusted_hosts: Optional[List[str]] = None, stt: A
     @app.get("/api/remote/events")
     async def remote_events() -> StreamingResponse:
         return event_stream(REMOTE_EVENTS, who="phone")
+
+    # ------------------------------------------------------------------
+    # スマホのアプリとつなぐ口(app_link.py)。この 2 つは、アプリの側からは開けない
+    # ------------------------------------------------------------------
+    @app.get("/api/app")
+    def app_view() -> Dict[str, Any]:
+        return link.view()
+
+    @app.post("/api/app")
+    async def app_set(body: AppIn) -> Dict[str, Any]:
+        if body.renew:
+            link.renew()
+        if body.on is not None:
+            cfg.update_file(app_enabled=body.on)
+        await link.refresh()
+        return link.view()
 
     # ------------------------------------------------------------------
     # キャラクター会話 API (/v1)。ほかのアプリから使うので、どのオリジンからでも呼べる

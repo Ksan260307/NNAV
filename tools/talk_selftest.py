@@ -3239,7 +3239,7 @@ def test_navi_learning2(tmp: str) -> None:
     from talk.server import API_VERSION, create_app
 
     c = TestClient(create_app(navi, trusted_hosts=["testserver"]))
-    check("API の版 16", API_VERSION == 16 and c.get("/api/health").json()["api"] == 16)
+    check("API の版 17", API_VERSION == 17 and c.get("/api/health").json()["api"] == 17)
     r = c.post("/api/memory/topic/forget", json={"text": "soccer"})
     check("API: 話題を消す", r.status_code == 200 and "soccer" not in mem.topics)
     r = c.post("/api/memory/moment/forget", json={"id": mem.moments[0]["id"]})
@@ -4758,6 +4758,297 @@ def test_local_mode2(tmp: str) -> None:
           and "なぞなぞ" in out and "知っていること" in out, out[-400:])
 
 
+class _AppPhone:
+    """スマホのアプリの代わり(android/app/src/.../Link.java と同じやりとりを Python で書いたもの)"""
+
+    def __init__(self, place: str, word: str) -> None:
+        self.place, self.word = place, word
+        self.head: list = []
+
+    def http(self, method: str, path: str, body: bytes = b"", headers: dict | None = None, cut: int = 0):
+        import http.client
+
+        host, port = self.place.split(":")
+        c = http.client.HTTPConnection(host, int(port), timeout=10)
+        c.request(method, path, body or None, {"Connection": "close", **(headers or {})})
+        r = c.getresponse()
+        out = (r.status, r.read(cut) if cut else r.read())
+        c.close()
+        return out
+
+    def ticket(self) -> str:
+        return json.loads(self.http("GET", "/api/hello")[1])["tickets"][0]
+
+    def post(self, ticket: str, sealed: bytes, cut: int = 0):
+        return self.http("POST", "/api/call", sealed, {"X-Navi-Ticket": ticket}, cut)
+
+    def wrap(self, ticket: str, method: str, path: str, body: bytes = b"", headers: str = "") -> bytes:
+        from talk.app_link import key_for, seal
+
+        ask = f"{method} {path}\nx-navi-device: Test Phone\n{headers}\n".encode() + body
+        return seal(key_for(self.word, "app"), ticket + "/ask", ask)
+
+    def open(self, ticket: str, raw: bytes):
+        """(番号, ヘッダー, 本文の列, 最後まで届いたか)"""
+        from talk.app_link import key_for, unseal
+
+        n = at = 0
+        status, heads, parts, ended = 0, {}, [], False
+        while at + 4 <= len(raw):
+            size = int.from_bytes(raw[at:at + 4], "big")
+            text = unseal(key_for(self.word, "pc"), f"{ticket}/{n}", raw[at + 4:at + 4 + size])
+            if text is None:
+                raise ValueError(f"開けられない {n}")
+            if text[:1] == b"H":
+                lines = text[1:].decode().split("\n")
+                status, self.head = int(lines[0]), lines[1:3]
+                heads = dict(line.split(": ", 1) for line in lines[3:])
+            elif text[:1] == b"D":
+                parts.append(text[1:])
+            else:
+                ended = text == b"E"
+            n, at = n + 1, at + 4 + size
+        return status, heads, parts, ended
+
+    def call(self, method: str, path: str, value=None, body: bytes = b"", headers: str = ""):
+        if value is not None:
+            body, headers = json.dumps(value).encode(), headers + "content-type: application/json\n"
+        ticket = self.ticket()
+        status, raw = self.post(ticket, self.wrap(ticket, method, path, body, headers))
+        if status != 200:
+            return status, raw, False
+        status, self.heads, parts, ended = self.open(ticket, raw)
+        return status, b"".join(parts), ended
+
+
+def test_app_link(tmp: str) -> None:
+    """スマホのアプリとつなぐ口(app_link.py)。本物の HTTP でやりとりする"""
+    print("[app link]")
+    try:
+        import uvicorn
+        from fastapi.testclient import TestClient
+    except Exception as exc:
+        print(f"  skip ({exc})")
+        return
+    import socket
+    import threading
+
+    from talk.app_link import MAX_ASK, TICKET_LIFE, Tickets, crypto_ready, home_addresses, key_for, seal, unseal
+    from talk.server import create_app
+
+    check("暗号の部品がある", crypto_ready())
+    key = key_for("w" * 24, "app")
+    box = seal(key, "m/0", b"hello")
+    check("包んで開ける", unseal(key, "m/0", box) == b"hello" and seal(key, "m/0", b"hello") != box)
+    check("鍵・しるし・中身のどれが違っても開かない", all(x is None for x in (
+        unseal(key_for("w" * 24, "pc"), "m/0", box), unseal(key, "m/1", box),
+        unseal(key, "m/0", box[:-1] + bytes([box[-1] ^ 1])), unseal(key, "m/0", b"short"))))
+    t = Tickets()
+    one = t.new()
+    check("整理券: 自分が渡したものだけ通す", t.good(one) and not t.good(one[:-1] + ("0" if one[-1] != "0" else "1"))
+          and not Tickets().good(one) and not t.good("") and not t.good("x" * 50))
+    check("整理券: 期限がある", not t.good(one, time.time() + TICKET_LIFE + 5) and not t.good(one, time.time() - 60))
+    check("整理券: 1 回だけ", t.use(one) and not t.use(one))
+    for _ in range(600):
+        t.use(t.new(time.time() - TICKET_LIFE - 60), time.time() - TICKET_LIFE - 60)
+    check("整理券: 使ったものの控えは、期限が過ぎたら捨てる。新しい分は忘れない", t.use(t.new()) and len(t._used) < 510 and not t.use(one))
+    check("番地: 家の中と Tailscale だけ", all(a.split(".")[0] in ("10", "172", "192", "100") for a in home_addresses())
+          and len(home_addresses()) <= 2)
+
+    def free() -> int:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
+
+    cfg = Config.load(tmp)
+    cfg.app_port = free()
+    navi = TalkNavi(cfg, llm=FakeLLM())
+    app = create_app(navi)
+    link = app.state.link
+    link.addresses = lambda: ["127.0.0.1"]
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=free(), log_level="error"))
+    threading.Thread(target=server.run, daemon=True).start()
+    wait_for(lambda: server.started, 10)
+    pc = TestClient(app, base_url=f"http://127.0.0.1:{cfg.port}", client=("127.0.0.1", 50031))
+    main = _AppPhone(f"127.0.0.1:{server.config.port}", "")
+    place = f"127.0.0.1:{cfg.app_port}"
+
+    def pc_set(body: dict) -> dict:
+        """本物のサーバの上で(口を開け閉めするのは、サーバの係)"""
+        status, raw = main.http("POST", "/api/app", json.dumps(body).encode(), {"Content-Type": "application/json"})
+        return json.loads(raw) if status == 200 else {"status": status}
+
+    def shut() -> bool:
+        try:
+            _AppPhone(place, "").http("GET", "/api/hello")
+            return False
+        except OSError:
+            return True
+
+    try:
+        v = pc.get("/api/app").json()
+        check("はじめは OFF。口は開いていない", v["on"] is False and "qr" not in v and "url" not in v and shut())
+        v = pc_set({"on": True})
+        check("ON にすると口が開き、QR コードが出る", v.get("on") is True and v["places"] == [place] and v["qr"].startswith("<svg")
+              and not v["error"] and not shut(), str(v)[:200])
+        m = re.fullmatch(rf"http://{re.escape(place)}/pair#k=([\w-]{{20,64}})", v["url"])
+        check("QR コードの行き先に合言葉(# の後ろなので、通信には出ない)", bool(m))
+        check("ON は設定に残る", json.load(open(os.path.join(tmp, "config.json"), encoding="utf-8")).get("app_enabled") is True)
+        word = m.group(1)
+        phone = _AppPhone(place, word)
+
+        status, page = phone.http("GET", "/pair")
+        check("案内のページ", status == 200 and "アプリを開いてつなぐ" in page.decode() and word.encode() not in page)
+        check("案内のページの部品", phone.http("GET", "/assets/pair.js")[0] == 200 and phone.http("GET", "/assets/remote-icon.svg")[0] == 200)
+        check("口からは、画面も API もそのままでは見えない", all(phone.http("GET", p)[0] == 404 for p in
+              ("/", "/index.html", "/api/state", "/api/app", "/api/health", "/assets/chat.js", "/pair/../index.html")))
+        check("よその Web ページからは使えない(名前のすり替え・別のページ)",
+              phone.http("GET", "/api/hello", headers={"Host": "evil.example"})[0] == 403
+              and phone.http("GET", "/api/hello", headers={"Origin": "http://evil.example"})[0] == 403)
+
+        status, body, ended = phone.call("GET", "/")
+        check("画面が暗号で届く", status == 200 and ended and "Navi English Talk" in body.decode()
+              and phone.heads["content-type"].startswith("text/html"), str(status))
+        check("いまの番地と次の整理券が付く", phone.head[0] == place and link.tickets.good(phone.head[1]))
+        status, body, _ = phone.call("GET", "/api/health")
+        check("API が暗号で届く", status == 200 and json.loads(body)["app"] == "navi-english-talk")
+        check("PC の画面に、つながったスマホの名前が出る", pc.get("/api/app").json()["last"]["name"] == "Test Phone")
+        check("? の付いた頼み・日本語の行き先", phone.call("GET", "/api/hints?text=Do%20you%20like%20tea%3F")[0] == 200
+              and phone.call("GET", "/%E3%81%82")[0] == 404)
+        status, body, _ = phone.call("POST", "/api/translate", {"id": "nope"})
+        check("中の API の断り(番号と理由)もそのまま届く", status == 404 and b"detail" in body, f"{status} {body[:100]}")
+
+        seen: list = []
+        q = navi.bus.subscribe()
+        ticket = phone.ticket()
+        status, raw = phone.post(ticket, phone.wrap(ticket, "POST", "/api/chat",
+                                                    json.dumps({"text": "I like green tea", "source": "voice"}).encode(),
+                                                    "content-type: application/json\n"))
+        status, heads, parts, ended = phone.open(ticket, raw)
+        evs = [json.loads(line[6:]) for line in b"".join(parts).decode().splitlines() if line.startswith("data: ")]
+        check("会話: 返事が少しずつ届く", status == 200 and ended and len(parts) > 2 and evs[-1]["type"] == "done"
+              and heads["content-type"].startswith("text/event-stream"), f"{status} {len(parts)}")
+        while not q.empty():
+            seen.append(q.get_nowait())
+        check("PC の画面には「アプリでの会話」として伝わる", {e.get("origin") for e in seen if e["type"].startswith("chat_")} == {"app"})
+        raw_text = raw.decode("latin-1")
+        check("通信に、会話も合言葉も出ない", "tea" not in raw_text and word not in raw_text)
+        check("PC の記録に、会話が残る", any(m["text"] == "I like green tea" for m in pc.get("/api/state").json()["messages"]))
+
+        before = len(navi.history)
+        sealed = phone.wrap(ticket, "POST", "/api/chat", b'{"text": "again"}', "content-type: application/json\n")
+        status, raw = phone.post(ticket, sealed)
+        check("同じ整理券は 2 度使えない", status == 409 and json.loads(raw)["error"] == "used" and len(navi.history) == before)
+        ticket = phone.ticket()
+        bad = _AppPhone(place, "z" * 24)
+        status, raw = bad.post(ticket, bad.wrap(ticket, "GET", "/api/state"))
+        check("合言葉が違えば断る(整理券は使われない)", status == 403 and json.loads(raw)["error"] == "key"
+              and phone.post(ticket, phone.wrap(ticket, "GET", "/api/state"))[0] == 200)
+        status, raw = phone.post("0" * 50, phone.wrap("0" * 50, "GET", "/api/state"))
+        check("知らない整理券は取り直しになる", status == 410 and json.loads(raw)["error"] == "ticket")
+        other = phone.ticket()
+        check("別の整理券に付けかえられない", phone.post(other, phone.wrap(phone.ticket(), "GET", "/api/state"))[0] == 403)
+        try:
+            status, raw = phone.post(phone.ticket(), b"x" * (MAX_ASK + 100))
+        except OSError:
+            status = 413                      # 読み切る前に断って閉じた
+        check("大きすぎる頼みは断る", status == 413, str(status))
+
+        check("つなぐ設定・API キー・コントローラーは、アプリからは開けない", all(phone.call(way, p, {} if way == "POST" else None)[0] == 403 for way, p in (
+            ("GET", "/api/app"), ("POST", "/api/app"), ("GET", "/api/app/"), ("GET", "/%61pi/app"), ("GET", "/api/apikeys"), ("POST", "/api/apikeys"),
+            ("GET", "/api/remote/info"), ("POST", "/api/remote/reissue"), ("GET", "/r/abc"), ("GET", "/v1/characters"))))
+        check("読めない頼みは断る", phone.call("TRACE", "/")[0] == 400 and phone.call("GET", "/../config.json")[0] == 400
+              and phone.call("GET", "http://evil.example/")[0] == 400)
+
+        # スマホの画面が消えるなどで、返事の途中で切れても、会話は最後まで作って残す
+        ticket = phone.ticket()
+        before = len(navi.history)
+        phone.post(ticket, phone.wrap(ticket, "POST", "/api/chat", b'{"text": "cut in the middle"}',
+                                      "content-type: application/json\n"), cut=40)
+        check("途中で切れても、返事は会話に残る", wait_for(lambda: len(navi.history) == before + 2
+              and navi.history[-1]["role"] == "assistant" and navi.history[-1]["text"], 5), str(len(navi.history) - before))
+
+        import http.client
+        ticket = phone.ticket()
+        c = http.client.HTTPConnection("127.0.0.1", cfg.app_port, timeout=5)
+        c.request("POST", "/api/call", phone.wrap(ticket, "GET", "/api/events"), {"X-Navi-Ticket": ticket})
+        r = c.getresponse()
+
+        def frame(n: int) -> bytes:
+            size = int.from_bytes(r.read(4), "big")
+            return unseal(key_for(word, "pc"), f"{ticket}/{n}", r.read(size)) or b""
+
+        first = [frame(0)]
+        navi.bus.publish({"type": "app_test"})
+        for n in range(1, 5):
+            first.append(frame(n))
+            if b"app_test" in first[-1]:
+                break
+        check("知らせ(イベント)が、つないだまま届く", first[0].startswith(b"H200") and b"app_test" in first[-1], str(first)[:200])
+        lines = len(navi.bus._subs) if hasattr(navi.bus, "_subs") else None
+        c.close()
+        r.close()
+        if lines is not None:
+            for _ in range(3):
+                navi.bus.publish({"type": "app_test"})
+            check("スマホが切ると、PC 側も片付ける", wait_for(lambda: len(navi.bus._subs) < lines, 20))
+
+        def stream():
+            """知らせの線を 1 本つなぐ → 切れるまで待つ関数"""
+            t = phone.ticket()
+            line = http.client.HTTPConnection("127.0.0.1", cfg.app_port, timeout=6)
+            line.request("POST", "/api/call", phone.wrap(t, "GET", "/api/events"), {"X-Navi-Ticket": t})
+            got = line.getresponse()
+            got.read(4)
+
+            def cut() -> bool:
+                try:
+                    got.read()
+                except TimeoutError:
+                    return False
+                except (OSError, http.client.HTTPException):
+                    pass
+                return True
+            return cut
+
+        cut = stream()
+        v = pc_set({"renew": True})
+        check("合言葉を作り直すと、つながっていた線もすぐ切れる", cut())
+        check("合言葉を作り直すと、前のスマホはつなぎ直しになる", word not in v["url"] and phone.call("GET", "/api/state")[0] == 403
+              and v["last"] == {})
+        phone.word = link.word
+        check("新しい合言葉でつながる", phone.call("GET", "/api/state")[0] == 200)
+        check("合言葉はデータフォルダにだけ置く(設定の書き出しには入らない)",
+              open(os.path.join(tmp, "app_key"), encoding="utf-8").read() == link.word
+              and link.word not in pc.get("/api/profile/export").text and link.word not in pc.get("/api/health").text)
+        cut = stream()
+        v = pc_set({"on": False})
+        check("OFF にすると、つながっていた線もすぐ切れる", cut())
+        check("OFF にすると口が閉じる", v["on"] is False and shut() and v["places"] == [])
+        phone2 = TestClient(app, base_url="http://192.168.1.20:8765", client=("192.168.1.30", 50032))
+        check("ほかの機械からは、つなぐ設定を開けない", phone2.get("/api/app").status_code >= 400)
+        check("別の Web ページから ON にできない", pc.post("/api/app", content='{"on": true}', headers={"Content-Type": "text/plain"}).status_code == 422
+              and pc.options("/api/app", headers={"Origin": "https://evil.example", "Access-Control-Request-Method": "POST"})
+              .headers.get("access-control-allow-origin") is None and not cfg.app_enabled)
+
+        link.addresses = lambda: []
+        v = pc_set({"on": True})
+        check("Wi-Fi につながっていなければ、理由を出す", "Wi-Fi" in v["error"] and "qr" not in v)
+        link.addresses = lambda: ["127.0.0.1"]
+        with socket.socket() as taken:
+            if os.name != "nt":                 # 切ったばかりの番号を、すぐ使えるように(Linux)
+                taken.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            taken.bind(("127.0.0.1", cfg.app_port))
+            taken.listen()
+            v = pc_set({"on": True})
+            check("番号がほかのプログラムに使われていれば、理由を出す", "開けられませんでした" in v["error"] and "qr" not in v, str(v)[:200])
+        v = pc_set({"on": True})
+        check("空いたら開ける", not v["error"] and v["places"] == [place])
+    finally:
+        server.should_exit = True
+    check("サーバを止めると、口も閉じる", wait_for(shut, 8))
+
+
 def main() -> None:
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -4791,6 +5082,7 @@ def main() -> None:
         test_navi_growth2(os.path.join(tmp, "t"))
         test_local_mode(os.path.join(tmp, "u"))
         test_local_mode2(os.path.join(tmp, "v"))
+        test_app_link(os.path.join(tmp, "w"))
     finally:
         time.sleep(0.2)
         shutil.rmtree(tmp, ignore_errors=True)
