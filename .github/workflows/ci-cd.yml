@@ -53,6 +53,17 @@ jobs:
       - name: Test the reading-aloud queue (voice.js)
         run: node tools/voice_js_test.js
 
+      - name: Test the phone app bridge (shim.js)
+        run: |
+          for f in android/app/www/*.js; do
+            node --check "$f"
+          done
+          node tools/app_shim_test.js
+
+      # アプリの通信の部品を、ランナーに入っている JDK で動かして、本物のサーバとつなぐ
+      - name: Test the phone app link (Link.java)
+        run: python tools/app_link_test.py
+
   # 公開用の画面を作ってアップロードする。
   # アップロード直後に同じジョブで公開すると、まだ成果物が見えず失敗することがあるため、
   # 公開 (deploy) は別ジョブに分けている(GitHub の公式テンプレートと同じ形)。

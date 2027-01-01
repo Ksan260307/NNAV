@@ -14,7 +14,7 @@ const store = {
 
 const DEFAULT_LOCAL = "http://127.0.0.1:8765";
 // この画面が必要とするサーバの API の版(talk/server.py の API_VERSION と同じ値)
-const API_VERSION = 16;
+const API_VERSION = 17;
 const RESTART_HELP = "サーバのプログラムが古いままです。サーバを動かしているターミナルで Ctrl+C を押して止め、"
   + "もう一度 python talk_main.py(いつもの起動のしかた)で起動してから、この画面を再読み込みしてください。";
 const isHosted = () => location.protocol === "file:" || /\.github\.io$/.test(location.hostname);
@@ -26,6 +26,8 @@ const API_BASE = (() => {
 })();
 
 const api = (path) => API_BASE + path;
+// スマホのアプリ(android/)の中で開いているか。通信・マイク・声は、アプリの shim.js が受け持つ
+const IN_APP = !!window.NaviApp;
 
 async function getJSON(path) {
   const r = await fetch(api(path));
@@ -77,6 +79,15 @@ async function checkServer() {
   } catch (e) {
     if (box) {
       box.hidden = false;
+      if (IN_APP) {
+        const again = el("button", "chip-btn", "つなぎ直す");
+        again.type = "button";
+        again.addEventListener("click", () => location.reload());
+        box.replaceChildren(el("strong", "", "PC のナビとの通信が切れました "), again);
+        clearTimeout(checkServer.again);               // 戻ったら、この知らせは自分で消える
+        checkServer.again = setTimeout(checkServer, 5000);
+        return null;
+      }
       box.replaceChildren(
         el("strong", "", "ナビのサーバに接続できません"),
         el("span", "", ` 接続先: ${API_BASE || location.origin}`),

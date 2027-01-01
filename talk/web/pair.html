@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ナビのアプリとつなぐ</title>
+<link rel="icon" href="assets/remote-icon.svg" type="image/svg+xml">
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0 auto; max-width: 420px; padding: 48px 24px; font-family: system-ui, sans-serif; line-height: 1.8; text-align: center; }
+  h1 { font-size: 20px; margin: 20px 0 8px; }
+  a { display: block; margin-top: 24px; padding: 16px; border-radius: 14px; background: #2f6bff; color: #fff; font-weight: 700; text-decoration: none; }
+  a[hidden] { display: none; }
+  small { display: block; margin-top: 20px; opacity: .7; }
+</style>
+</head>
+<body>
+<img src="assets/remote-icon.svg" alt="" width="88" height="88">
+<h1>スマホのアプリと、この PC のナビをつなぐ</h1>
+<p id="say">読み込んでいます…</p>
+<a id="open" hidden>アプリを開いてつなぐ</a>
+<small>アプリは、機器パネルの「配る」の QR コードから入れられます。</small>
+<script src="assets/pair.js"></script>
+</body>
+</html>

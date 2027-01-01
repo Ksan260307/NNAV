@@ -362,6 +362,21 @@ a { color: var(--accent); }
 .qr-url { font-family: ui-monospace, Consolas, monospace; font-size: 12px; word-break: break-all; background: var(--surface-2); padding: 6px 10px; border-radius: 8px; user-select: all; }
 .dlg-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 .dlg code { background: var(--surface-2); padding: 2px 6px; border-radius: 6px; }
+#remoteDlg .dlg-body { max-height: 88vh; overflow-y: auto; }
+#remoteDlg h3 { margin: 0; font-size: 15px; }
+#remoteDlg p { margin: 8px 0; }
+#appOn, #remoteOn { display: flex; flex-direction: column; gap: 10px; }
+#appOn[hidden], #remoteOn[hidden] { display: none; }
+.app-error { color: var(--warn); }
+.remote-old { border-top: 1px solid var(--line); padding-top: 12px; }
+.remote-old summary { cursor: pointer; font-size: 14px; }
+.remote-old[open] summary { margin-bottom: 10px; }
+
+/* スマホのアプリの中(android/)。PC の前でしか使わないものを出さない */
+.in-app #remoteBtn, .in-app #sec-api, .in-app #sec-conn, .in-app a[href="#sec-api"], .in-app a[href="#sec-conn"] { display: none; }
+.in-app .app { height: 100dvh; }
+.in-app .mic { width: 64px; height: 64px; }
+.in-app .mic svg { width: 32px; height: 32px; }
 
 /* 聞き取りの辞書で直したときの小さな知らせ */
 .heard-fix { font-size: 11px; color: var(--muted); margin-top: 3px; }

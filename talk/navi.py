@@ -955,7 +955,7 @@ class TalkNavi:
 
         source = "voice" のときは聞き間違いを直す(hearing.clean_voice: 区間ごとの候補 segments
         から名前・辞書の言葉を含むものを選び、辞書で直し、「my name is ○○」を名前に直す)。
-        alts(文全体の別候補)は Claude に参考として渡す。origin は送ってきた画面 ("pc" / "phone")。
+        alts(文全体の別候補)は Claude に参考として渡す。origin は送ってきた画面 ("pc" / "app" = スマホのアプリ / "phone" = スマホのコントローラー / "api")。
         overlap = 聞き取りの最中にナビの声が流れていた。そのときナビの発言とほぼ同じ文なら、
         マイクがナビの声を拾ったものとして無視する ({"type": "ignored", "reason": "echo"})。
         heard = 聞き取りの情報 {"engine", "model", "chrome", "lid", "original"}。

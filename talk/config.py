@@ -56,6 +56,9 @@ class Config:
     allowed_origins: list = field(default_factory=lambda: ["https://ksan260307.github.io"])
     # スマホをコントローラーにする(同じ Wi-Fi に公開する)。起動時の --remote でも有効になる
     remote_enabled: bool = False
+    # スマホのアプリ(android/)とつなぐ口。会話画面の 📱 で ON にする(talk/app_link.py)。中身は暗号
+    app_enabled: bool = False
+    app_port: int = 0                  # 口の番号。0 = port + 1000
 
     # --- 聞き取り ---------------------------------------------------------
     # whisper = 録音を PC 上の Whisper で書き起こす(正確。初回にモデルをダウンロード)

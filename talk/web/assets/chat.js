@@ -429,6 +429,8 @@ let silenceTimer = null;
 const SILENCE_AFTER_FINAL_MS = 1400;
 const SILENCE_MID_SENTENCE_MS = 3000;
 const SILENCE_AFTER_INTERIM_MS = 2600;
+// 文字が届かなくても「声があった」とみなす長さ(秒)。アプリ(shim.js)は録音だけで聞くので、「Yes.」が落ちないように短め
+const VOICED_MIN = IN_APP ? 0.25 : 0.4;
 // 英文の最後に来ない語(ここで止まったら、まだ続きを考えている)
 const CONTINUES = new Set(("a an the to of in on at for with from about into by as and or but so because " +
   "if when that which who than then my your his her our their its this these those some any very really " +
@@ -500,7 +502,8 @@ function setupRecognition() {
     state.lastError = e.error;
     if (e.error === "not-allowed" || e.error === "service-not-allowed") {
       state.convMode = false;
-      toast("マイクの使用が許可されていません。ブラウザのアドレスバーから許可してください。", 6000);
+      toast(IN_APP ? "マイクの使用が許可されていません。スマホの設定の「アプリ」→「Navi」→「権限」で、マイクを許可してください。"
+        : "マイクの使用が許可されていません。ブラウザのアドレスバーから許可してください。", 6000);
     } else if (e.error === "network") {
       toast("音声認識サービスに接続できません。");
     }
@@ -533,8 +536,8 @@ function setupRecognition() {
     } else if (text) {
       cancelRecording();
       send(text, "voice", alts, segments, { overlap: state.ttsOverlap, heard: { engine: "chrome" } });   // 文字の送信などで止めた
-    } else if (state.convMode && !state.busy && whisper.on && micRec.voicedSec() >= 0.4) {
-      // Chrome は何も返さなかったが、マイクには声があった(認識サービスの不調・強いなまり など)。
+    } else if (state.convMode && !state.busy && whisper.on && micRec.voicedSec() >= VOICED_MIN) {
+      // Chrome は何も返さなかったが、マイクには声があった(認識サービスの不調・強いなまり など。アプリではいつもここ)。
       // 録音を Whisper で書き起こす(Whisper も聞き取れなければ、また聞き取りに戻る)
       finishVoice("", [], [], stopRecording());
     } else if (state.convMode && !state.busy) {
@@ -898,16 +901,19 @@ async function send(text, source, alts = [], segments = [], extra = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// ほかのアプリ(キャラクター API の「ナビ本人」)からの会話: 表示だけ。
-// 読み上げ・聞き取りは変えない(声はそのアプリが出す)
+// ほかの画面(PC ↔ スマホのアプリ)や、ほかのアプリ(キャラクター API の「ナビ本人」)での会話: 表示だけ。
+// 読み上げ・聞き取りは変えない(声は、話しているほうが出す)
 // ---------------------------------------------------------------------------
-const apiChat = { el: null, id: null, last: 0 };
+const apiChat = { el: null, id: null, last: 0, origin: "" };
+const HERE = IN_APP ? "app" : "pc";
+const ELSEWHERE = { api: "🔌 ほかのアプリ(キャラクター API)からの会話です", app: "📱 スマホのアプリでの会話です", pc: "💻 PC の画面での会話です" };
 
 function onApiChat(ev) {
   switch (ev.type) {
     case "chat_user":
-      if (Date.now() - apiChat.last > 5 * 60 * 1000) sysLine("🔌 ほかのアプリ(キャラクター API)からの会話です");
+      if (ev.origin !== apiChat.origin || Date.now() - apiChat.last > 5 * 60 * 1000) sysLine(ELSEWHERE[ev.origin] || ELSEWHERE.api);
       apiChat.last = Date.now();
+      apiChat.origin = ev.origin;
       setMsgId(addMessage({ role: "user", text: ev.text }), ev.id);
       apiChat.el = null;
       break;
@@ -1013,15 +1019,30 @@ $("textInput").addEventListener("keydown", (e) => {
   }
 });
 
+/** イベントが途切れていた間の会話を足す(スマホを閉じていた・Wi-Fi が切れた) */
+async function catchUp() {
+  if (state.busy) return;
+  try {
+    const j = await getJSON("/api/state");
+    if (state.navi && j.navi !== state.navi) { location.reload(); return; }   // その間にナビを切り替えた
+    if (state.busy) return;
+    if (apiChat.el) { apiChat.el.remove(); apiChat.el = null; }
+    for (const m of j.messages) if (!state.msgEls.has(m.id)) addMessage(m);
+  } catch { /* 次につながったときに */ }
+}
+
 function connectEvents() {
-  const es = new EventSource(api("/api/events?role=chat"));
+  // role=chat = PC の画面が開いている(スマホのコントローラーに伝わる)。アプリは別の画面として数える
+  const es = new EventSource(api("/api/events" + (IN_APP ? "" : "?role=chat")));
+  let before = false;
+  es.onopen = () => { if (before) { checkServer(); catchUp(); } before = true; };
   es.onmessage = (m) => {
     const ev = JSON.parse(m.data);
     switch (ev.type) {
       case "reflection": showReflection(ev); break;
       case "chat_user": case "chat_delta": case "chat_done": case "chat_error":
         if (ev.origin === "phone") onPhoneChat(ev);   // この画面から送った会話は send() が表示する
-        else if (ev.origin === "api") onApiChat(ev);
+        else if (ev.origin !== HERE) onApiChat(ev);
         break;
       case "proactive":
         addMessage({ id: ev.id, role: "assistant", text: ev.text, proactive: true, kindJa: ev.kind_ja });
@@ -1084,7 +1105,7 @@ function setPhoneSpeaker(on) {
   if (on === remote.phoneSpeaker) return;
   remote.phoneSpeaker = on;
   $("remoteBtn").classList.toggle("on", on);
-  $("remoteBtn").title = on ? "スマホとつながっています(ナビの声はスマホから)" : "スマホをコントローラーにする(QR コード)";
+  $("remoteBtn").title = on ? "スマホとつながっています(ナビの声はスマホから)" : "スマホで使う(アプリ・コントローラー)";
   if (on) {                          // 声はスマホに任せる
     const resume = state.convMode && !state.busy && !state.listening && tts.pending > 0;
     tts.cancel();                    // 読み終わり待ちの聞き取りも消えるので、必要なら再開する
@@ -1112,15 +1133,45 @@ function cancelWait() {
   remote.wait = null;
 }
 
+// --- スマホのアプリとつなぐ(talk/app_link.py) ---
+function showAppLink(j) {
+  $("appOff").hidden = j.on;
+  $("appOn").hidden = !j.qr;
+  // サーバが自分で作った SVG(QR コード)。文字列から組み立てたものではない
+  if ($("appQr").dataset.url !== (j.url || "")) { $("appQr").innerHTML = j.qr || ""; $("appQr").dataset.url = j.url || ""; }
+  const at = j.last && j.last.ts;
+  $("appLast").textContent = at ? `✔ ${j.last.name} とつながりました(${new Date(at * 1000).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" })})`
+    : "スマホからの接続を待っています…";
+  $("appError").hidden = !j.error;
+  $("appError").textContent = j.error || "";
+}
+async function setAppLink(body) {
+  try { showAppLink(await sendJSON("POST", "/api/app", body)); } catch (e) { toast("変えられませんでした: " + e.message); }
+}
+/** 窓が開いている間は、スマホがつながったかを見直す */
+async function watchAppLink() {
+  while ($("remoteDlg").open) {
+    try { showAppLink(await getJSON("/api/app")); } catch { /* 次でもう一度 */ }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+}
+$("appStart").addEventListener("click", () => setAppLink({ on: true }));
+$("appStop").addEventListener("click", () => setAppLink({ on: false }));
+$("appRenew").addEventListener("click", () => {
+  if (confirm("QR コードを作り直すと、いまつないでいるスマホのアプリは、つなぎ直しが要ります。作り直しますか?")) setAppLink({ renew: true });
+});
+
 async function openRemoteDialog() {
   const dlg = $("remoteDlg");
   try {
+    showAppLink(await getJSON("/api/app"));
     showRemoteInfo(await getJSON("/api/remote/info"));
   } catch (e) {
     toast("サーバに接続できません: " + e.message);
     return;
   }
   dlg.showModal();
+  watchAppLink();
 }
 
 function showRemoteInfo(info) {
@@ -1168,7 +1219,7 @@ async function init() {
   setupRecognition();
   const ok = await checkServer();
   if (!ok) return;
-  remote.enabled = !!ok.remote;
+  remote.enabled = !!ok.remote && !IN_APP;   // コントローラーが動かすのは PC の画面だけ
   state.local = ok.llm === "local";
   naviPicker.mount($("naviPick"));
   // Whisper が使えるサーバなら録音する(準備中でも録音し、届かなければ Chrome の結果を使う)
@@ -1178,6 +1229,7 @@ async function init() {
   try {
     const j = await getJSON("/api/state");
     $("naviName").textContent = j.name;
+    state.navi = j.navi;
     document.title = `${j.name} — Navi English Talk`;
     naviPicker.paint($("avatar"), j.hue);
     tts.readings = j.readings || [];
